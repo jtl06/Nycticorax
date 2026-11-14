@@ -1,5 +1,5 @@
 {
-  "version": 29,
+  "version": 30,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -20,6 +20,48 @@
     }
   },
   "cases": [
+    {
+      "id": "fixture-report-receipt-1", "mode": "fixtures",
+      "scenario_id": "report-receipt", "scenario_turn": 1,
+      "prompt": "Show NVDA and AMD as a watchlist image.",
+      "description": "Run the real market_report handler and retain its actual numeric receipt for follow-ups.",
+      "context": {"market_watchlist": "GOOG, MSFT"},
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"], "max_tool_calls": 1, "grounding_required": true,
+        "answer_regex": ["\\bNVDA\\b", "\\bAMD\\b"],
+        "forbidden_answer_regex": ["\\b(?:GOOG|MSFT)\\b"],
+        "metric_equals": {"market_report_symbol_count": 2, "market_report_success_count": 2},
+        "max_answer_chars": 900
+      }
+    },
+    {
+      "id": "fixture-report-receipt-2", "mode": "fixtures",
+      "scenario_id": "report-receipt", "scenario_turn": 2,
+      "prompt": "overnight then",
+      "description": "Preserve the actual delivered report basket rather than the saved defaults.",
+      "context": {"market_watchlist": "GOOG, MSFT"},
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"], "max_tool_calls": 1, "grounding_required": true,
+        "answer_regex": ["\\bNVDA\\b", "\\bAMD\\b", "(?i)overnight"],
+        "forbidden_answer_regex": ["\\b(?:GOOG|MSFT)\\b"],
+        "metric_equals": {"market_report_symbol_count": 2, "market_report_success_count": 2},
+        "max_answer_chars": 900
+      }
+    },
+    {
+      "id": "fixture-report-receipt-3", "mode": "fixtures",
+      "scenario_id": "report-receipt", "scenario_turn": 3,
+      "prompt": "just AMD this time",
+      "description": "Narrow the prior actual report without restoring either old basket.",
+      "context": {"market_watchlist": "GOOG, MSFT"},
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"], "max_tool_calls": 1, "grounding_required": true,
+        "answer_regex": ["\\bAMD\\b"],
+        "forbidden_answer_regex": ["\\b(?:NVDA|GOOG|MSFT)\\b"],
+        "metric_equals": {"market_report_symbol_count": 1, "market_report_success_count": 1},
+        "max_answer_chars": 700
+      }
+    },
     {
       "id": "fixture-watchlist-session-quote",
       "mode": "fixtures",

@@ -134,7 +134,7 @@ def render_market_report_images(report: MarketReport, *, index: int = 1) -> list
 
 
 def _receipt_report(item: object) -> MarketReport | None:
-    if not isinstance(item, dict) or item.get("display") != "image":
+    if not isinstance(item, dict) or item.get("display") != "image" or item.get("view", "quotes") != "quotes":
         return None
     rows = item.get("rows")
     session = item.get("requested_session")

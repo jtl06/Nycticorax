@@ -31,8 +31,8 @@ def register_testing_commands(bot: Any, *, guild: Any = None) -> None:
             await respond("You need `Manage Server` permission to test changelog posting.")
             return
         async with bot.database.session() as session:
-            channel_id = await bot._get_changelog_channel_id(session, guild_id=interaction.guild.id)
-            previous_snapshot = await bot._get_last_changelog_snapshot(session, guild_id=interaction.guild.id)
+            channel_id = await bot._changelog_service.get_channel_id(session, guild_id=interaction.guild.id)
+            previous_snapshot = await bot._changelog_service.get_last_snapshot(session, guild_id=interaction.guild.id)
         announcement = build_changelog_announcement(
             bot.settings,
             previous_snapshot=previous_snapshot,
@@ -47,7 +47,7 @@ def register_testing_commands(bot: Any, *, guild: Any = None) -> None:
                 "No changelog channel is configured for this server. Use `/config changelog` first."
             )
             return
-        sent = await bot._post_changelog_announcement(channel_id, announcement.content)
+        sent = await bot._changelog_service.post_announcement(channel_id, announcement.content)
         if not sent:
             await respond("Failed to post the changelog test message.")
             return

@@ -58,7 +58,7 @@ def register_config_commands(bot: Any, *, guild: Any = None) -> None:
             )
             return
         async with bot.database.session() as session:
-            await bot._set_changelog_channel_id(
+            await bot._changelog_service.set_channel_id(
                 session,
                 guild_id=interaction.guild.id,
                 channel_id=channel.id if channel is not None else None,

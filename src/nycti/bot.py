@@ -46,7 +46,6 @@ from nycti.discord.message_pipeline import handle_discord_message
 from nycti.discord.progress import DiscordResponseProgress
 from nycti.discord.reply_delivery import (
     DiscordReplyDelivery,
-    send_interaction_reply_chunks,
     send_message_reply_chunks,
 )
 from nycti.discord.rate_limits import (
@@ -292,7 +291,7 @@ class NyctiBot(commands.Bot):
         if self.settings.error_debug_channel_id is not None and self._daily_log_summary_task is None:
             self._daily_log_summary_task = asyncio.create_task(self._run_daily_log_summary_loop())
         if self._startup_changelog_task is None:
-            self._startup_changelog_task = asyncio.create_task(self._post_startup_changelog())
+            self._startup_changelog_task = asyncio.create_task(self._changelog_service.post_startup())
 
     async def on_ready(self) -> None:
         LOGGER.info("Logged in as %s (%s)", self.user, self.user.id if self.user else "unknown")
@@ -336,25 +335,6 @@ class NyctiBot(commands.Bot):
         if telemetry_writer is not None:
             await telemetry_writer.close()
         await super().close()
-
-    async def _post_startup_changelog(self) -> None:
-        await self._changelog_service.post_startup()
-
-    async def _post_changelog_announcement(self, channel_id: int, content: str) -> bool:
-        return await self._changelog_service.post_announcement(channel_id, content)
-
-    async def _get_last_changelog_snapshot(self, session, *, guild_id: int) -> str | None:
-        return await self._changelog_service.get_last_snapshot(session, guild_id=guild_id)
-
-    async def _get_changelog_channel_id(self, session, *, guild_id: int) -> int | None:
-        return await self._changelog_service.get_channel_id(session, guild_id=guild_id)
-
-    async def _set_changelog_channel_id(self, session, *, guild_id: int, channel_id: int | None) -> None:
-        await self._changelog_service.set_channel_id(
-            session,
-            guild_id=guild_id,
-            channel_id=channel_id,
-        )
 
     async def _run_reminder_poll_loop(self) -> None:
         await self.wait_until_ready()
@@ -1071,20 +1051,6 @@ class NyctiBot(commands.Bot):
             progress=progress,
             market_receipts_json=market_receipts_json,
         )
-
-    async def _send_interaction_reply_chunks(
-        self,
-        interaction: discord.Interaction,
-        text: str,
-        *,
-        ephemeral: bool = False,
-    ) -> None:
-        await send_interaction_reply_chunks(
-            interaction,
-            text,
-            ephemeral=ephemeral,
-        )
-
 
 async def _try_send_typing_once(channel: object) -> None:
     if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:

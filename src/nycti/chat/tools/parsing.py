@@ -99,6 +99,11 @@ def parse_tool_query_list_arguments(
     payload = parse_json_object_payload(arguments)
     if payload is None:
         return None
+    return _query_list(payload, field=field, alternate_field=alternate_field, max_items=max_items)
+
+
+def _query_list(payload: dict[str, object], *, field: str = "query",
+                alternate_field: str = "queries", max_items: int = 4) -> list[str] | None:
     queries: list[str] = []
     raw_queries = payload.get(alternate_field)
     if isinstance(raw_queries, list):
@@ -122,7 +127,7 @@ def parse_tool_query_list_arguments(
 
 def parse_web_search_arguments(arguments: str, *, max_items: int = 4) -> WebSearchToolArguments | None:
     payload = parse_json_object_payload(arguments)
-    queries = parse_tool_query_list_arguments(arguments, max_items=max_items)
+    queries = _query_list(payload, max_items=max_items) if payload is not None else None
     if payload is None or not queries:
         return None
     topic = (_optional_string(payload, "topic") or "").casefold() or None
@@ -212,7 +217,11 @@ def parse_tool_symbol_list_arguments(
     payload = parse_json_object_payload(arguments)
     if payload is None:
         return None
+    return _symbol_list(payload, field=field, alternate_field=alternate_field, max_items=max_items)
 
+
+def _symbol_list(payload: dict[str, object], *, field: str = "symbol",
+                 alternate_field: str = "symbols", max_items: int = 10) -> list[str] | None:
     symbols: list[str] = []
     raw_symbols = payload.get(alternate_field)
     if isinstance(raw_symbols, list):
@@ -252,7 +261,7 @@ def parse_price_history_arguments(arguments: str) -> PriceHistoryToolArguments |
         return None
     if raw_symbols and payload.get("symbol"):
         return None
-    symbols = parse_tool_symbol_list_arguments(arguments, max_items=21)
+    symbols = _symbol_list(payload, max_items=21)
     if not symbols or len(symbols) > 20:
         return None
     mode = (_optional_string(payload, "mode") or "recent").casefold()
@@ -284,7 +293,7 @@ def parse_price_history_arguments(arguments: str) -> PriceHistoryToolArguments |
 
 def parse_annual_performance_arguments(arguments: str) -> AnnualPerformanceToolArguments | None:
     payload = parse_json_object_payload(arguments)
-    symbols = parse_tool_symbol_list_arguments(arguments, max_items=5)
+    symbols = _symbol_list(payload, max_items=5) if payload is not None else None
     if payload is None or not symbols:
         return None
     raw_start_year = _optional_string(payload, "start_year") or ""
@@ -317,20 +326,8 @@ def parse_channel_context_arguments(arguments: str) -> ChannelContextToolArgumen
         multiplier = 1
     if multiplier < 1 or multiplier > 3:
         return None
-    expand_raw = payload.get("expand", False)
-    if isinstance(expand_raw, bool):
-        expand = expand_raw
-    elif isinstance(expand_raw, str):
-        normalized = expand_raw.strip().lower()
-        if normalized in {"true", "1", "yes"}:
-            expand = True
-        elif normalized in {"false", "0", "no", ""}:
-            expand = False
-        else:
-            return None
-    elif expand_raw is None:
-        expand = False
-    else:
+    expand = _optional_bool(payload.get("expand"))
+    if expand is None:
         return None
     return ChannelContextToolArguments(mode=mode, multiplier=multiplier, expand=expand)
 
@@ -395,20 +392,8 @@ def parse_browser_extract_arguments(arguments: str) -> BrowserExtractToolArgumen
     if not url:
         return None
     query = _optional_string(payload, "query")
-    headed_raw = payload.get("headed", False)
-    if isinstance(headed_raw, bool):
-        headed = headed_raw
-    elif isinstance(headed_raw, str):
-        normalized = headed_raw.strip().lower()
-        if normalized in {"true", "1", "yes"}:
-            headed = True
-        elif normalized in {"false", "0", "no", ""}:
-            headed = False
-        else:
-            return None
-    elif headed_raw is None:
-        headed = False
-    else:
+    headed = _optional_bool(payload.get("headed"))
+    if headed is None:
         return None
     return BrowserExtractToolArguments(url=url, query=query, headed=headed)
 
@@ -445,35 +430,18 @@ def _optional_string(payload: dict[str, object], field: str) -> str | None:
     return str(value).strip() or None
 
 
-def _optional_string_list(
-    payload: dict[str, object],
-    field: str,
-    *,
-    max_items: int,
-    max_chars: int,
-) -> tuple[bool, list[str]]:
-    """Parse a nullable bounded string list and return (valid, values)."""
-
-    raw_values = payload.get(field)
-    if raw_values is None:
-        return True, []
-    if not isinstance(raw_values, list) or len(raw_values) > max_items:
-        return False, []
-    values: list[str] = []
-    seen: set[str] = set()
-    for raw_value in raw_values:
-        if not isinstance(raw_value, str):
-            return False, []
-        value = raw_value.strip()
-        if not value:
-            continue
-        value = value[:max_chars]
-        key = value.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        values.append(value)
-    return True, values
+def _optional_bool(value: object) -> bool | None:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes"}:
+            return True
+        if normalized in {"false", "0", "no", ""}:
+            return False
+    return None
 
 
 def _split_symbol_tokens(value: str) -> list[str]:

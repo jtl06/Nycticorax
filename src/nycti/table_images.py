@@ -7,6 +7,12 @@ import textwrap
 import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont
+from nycti.markdown_tables import (
+    is_table_header as _looks_like_markdown_table_header,
+    is_table_separator as _looks_like_table_separator,
+    is_table_row as _looks_like_table_row,
+    split_table_cells as _split_table_cells,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,30 +315,6 @@ def _line_height(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont) -> int:
 def _text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
     bbox = draw.textbbox((0, 0), text, font=font)
     return bbox[2] - bbox[0]
-
-
-def _looks_like_markdown_table_header(lines: list[str], index: int) -> bool:
-    if index + 1 >= len(lines):
-        return False
-    header = lines[index].strip()
-    separator = lines[index + 1].strip()
-    if not _looks_like_table_row(header):
-        return False
-    return _looks_like_table_separator(separator)
-
-
-def _looks_like_table_separator(line: str) -> bool:
-    return bool(re.fullmatch(r"\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?", line.strip()))
-
-
-def _looks_like_table_row(line: str) -> bool:
-    stripped = line.strip()
-    return stripped.count("|") >= 2 and not stripped.startswith("```")
-
-
-def _split_table_cells(line: str) -> list[str]:
-    stripped = line.strip().strip("|")
-    return [cell.strip() for cell in stripped.split("|")]
 
 
 def _clean_cell(text: str) -> str:

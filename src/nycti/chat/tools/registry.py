@@ -140,13 +140,21 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             "session filter. Show the available session accurately without asking the user to rephrase. "
             "Use a specific session only for explicit session-only comparisons or historical requests; "
             "never relabel overnight prices as AH. "
-            "For questions needing interpretation, valuation or catalysts, use quote and research instead. "
+            "Set view=performance for daily price returns, drawdown for close vs the selected range high "
+            "(not an all-time high), or valuation for market caps ranked within the requested basket and currency. "
+            "Analysis views are compact text, regular daily data only, up to 20 symbols and one year; "
+            "missing coverage stays unavailable. Valuation is NOT a global company ranking. "
+            "For questions needing interpretation or catalysts, use quote and research instead. "
             "Successful reports are delivered verbatim; all-unavailable reports return for recovery."
         ),
         parameters=_object_schema({
             "symbols": {"type": "array", "items": {"type": "string"}, "maxItems": 40,
                         "description": "Empty/null uses the saved watchlist; otherwise quote exactly these symbols."},
             "session": {"type": "string", "enum": ["latest", "regular", "pre", "post", "overnight"]},
+            "view": {"type": "string", "enum": ["quotes", "performance", "drawdown", "valuation"],
+                     "description": "Default quotes. Other views calculate and render numeric basket analysis."},
+            "period": {"type": "string", "enum": ["1w", "1mo", "3mo", "6mo", "ytd", "1y"],
+                       "description": "Analysis range, default 1mo. Price returns are not dividend-reinvested returns."},
             "display": {"type": "string", "enum": ["image", "text"], "description": "Default image; choose text only when the user requests a text list."},
             "finish": {"type": "boolean", "description": "True for a price-only update: send the report without another model call. False if additional analysis/work remains."},
         }, required=("finish",)),

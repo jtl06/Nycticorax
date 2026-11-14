@@ -190,29 +190,32 @@ async def build_market_report(
     semaphore = asyncio.Semaphore(10)
     deadline = time.monotonic() + 20.0
 
-    async def bounded_call(client, method: str, symbol: str):
-        if client is None:
-            return None
-        remaining = min(8.0, deadline - time.monotonic())
-        if remaining <= 0:
-            return None
-        try:
-            return await asyncio.wait_for(getattr(client, method)(symbol), timeout=remaining)
-        except Exception:
-            # Each provider/symbol fails independently; do not leak HTTP bodies or credentials.
-            return None
-
     async def fetch(symbol: str) -> QuoteRow:
         async with semaphore:
-            quote, snapshot = await asyncio.gather(
-                bounded_call(primary, "get_market_quote", symbol),
-                bounded_call(yahoo, "get_market_snapshot", symbol),
-            )
+            quote, snapshot = await fetch_quote_inputs(
+                symbol, primary=primary, yahoo=yahoo, timeout=min(8.0, deadline - time.monotonic()))
             return select_quote_row(
-                symbol, quote if isinstance(quote, TwelveDataQuote) else None,
-                snapshot if isinstance(snapshot, YahooMarketSnapshot) else None,
+                symbol, quote, snapshot,
                 requested_session=requested_session, now=now,
             )
 
     rows = await asyncio.gather(*(fetch(symbol) for symbol in dict.fromkeys(symbols)))
     return MarketReport(tuple(rows), requested_session)
+
+
+async def fetch_quote_inputs(symbol: str, *, primary, yahoo, timeout: float = 8.0
+                             ) -> tuple[TwelveDataQuote | None, YahooMarketSnapshot | None]:
+    """Independent bounded failures; cancellation still propagates to the caller."""
+    async def call(client, method):
+        if client is None or timeout <= 0:
+            return None
+        try:
+            return await asyncio.wait_for(getattr(client, method)(symbol), timeout=timeout)
+        except Exception:
+            return None
+
+    quote, snapshot = await asyncio.gather(call(primary, "get_market_quote"), call(yahoo, "get_market_snapshot"))
+    return (
+        quote if isinstance(quote, TwelveDataQuote) and quote.symbol.upper() == symbol.upper() else None,
+        snapshot if isinstance(snapshot, YahooMarketSnapshot) and snapshot.symbol.upper() == symbol.upper() else None,
+    )

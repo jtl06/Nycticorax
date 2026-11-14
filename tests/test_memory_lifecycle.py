@@ -69,8 +69,8 @@ class _QueuedExtractor:
         self.candidates = candidates
         self.settings = settings or _settings()
 
-    async def extract(self, **_kwargs):  # type: ignore[no-untyped-def]
-        return self.candidates.pop(0), None
+    async def extract_many(self, **_kwargs):  # type: ignore[no-untyped-def]
+        return [self.candidates.pop(0)], None
 
 
 class _UnusedLLMClient:
@@ -1108,15 +1108,17 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
         service: MemoryService,
         session: AsyncSession,
     ) -> tuple[Memory | None, object | None]:
-        return await service.maybe_store_memory(
-            session,
+        candidates, result = await service.generate_memory_candidates(
+            current_message="durable memory update", recent_context="",
+        )
+        memory = await service.store_memory_candidate(
+            session, candidate=candidates[0],
             user_id=1,
             guild_id=10,
             channel_id=20,
             source_message_id=30,
-            current_message="durable memory update",
-            recent_context="",
         )
+        return memory, result
 
 
 if __name__ == "__main__":

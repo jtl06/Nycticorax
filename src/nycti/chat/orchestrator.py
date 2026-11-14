@@ -309,7 +309,6 @@ class ChatOrchestrator:
                     run=run,
                     call_model=call_model,
                     chat_model=chat_model,
-                    messages=run.messages,
                     initial_turn=turn,
                     initial_max_tokens=turn_max_tokens,
                     continuation_max_tokens=active_output_budget.continuation_tokens,

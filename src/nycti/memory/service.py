@@ -412,78 +412,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
             user_id=usage_user_id,
         )
 
-    async def maybe_store_memory(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: int,
-        guild_id: int | None,
-        channel_id: int | None,
-        source_message_id: int | None,
-        current_message: str,
-        recent_context: str,
-        visibility: MemoryVisibility | str | None = None,
-    ) -> tuple[Memory | None, object | None]:
-        if not await self.is_enabled(session, user_id):
-            return None, None
-        candidate, llm_result = await self.extractor.extract(
-            current_message=current_message,
-            recent_context=recent_context,
-        )
-        if candidate is None:
-            return None, llm_result
-        memory = await self.store_memory_candidate(
-            session,
-            user_id=user_id,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            source_message_id=source_message_id,
-            candidate=candidate,
-            visibility=visibility,
-        )
-        should_generate_embedding = bool(
-            memory is not None
-            and candidate.summary.strip()
-            and await self.memory_embedding_target_is_current(
-                session,
-                memory_id=memory.id,
-                user_id=user_id,
-                expected_summary=candidate.summary,
-            )
-        )
-        if should_generate_embedding and memory is not None:
-            embedding_result = await self.generate_memory_storage_embedding(candidate.summary)
-            if embedding_result is not None:
-                await self.attach_memory_embedding(
-                    session,
-                    memory_id=memory.id,
-                    user_id=user_id,
-                    embedding=embedding_result.embedding,
-                )
-                await record_usage(
-                    session,
-                    usage=embedding_result.usage,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                )
-        return memory, llm_result
-
-    async def generate_memory_candidate(
-        self,
-        *,
-        current_message: str,
-        recent_context: str,
-        correction_context: bool = False,
-    ) -> tuple[MemoryCandidate | None, LLMResult | None]:
-        """Classify one message without touching a database session."""
-
-        return await self.extractor.extract(
-            current_message=current_message,
-            recent_context=recent_context,
-            correction_context=correction_context,
-        )
-
     async def generate_memory_candidates(
         self,
         *,
@@ -493,19 +421,11 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
     ) -> tuple[list[MemoryCandidate], LLMResult | None]:
         """Classify one message into one or more independently keyed facts."""
 
-        extract_many = getattr(self.extractor, "extract_many", None)
-        if callable(extract_many):
-            return await extract_many(
-                current_message=current_message,
-                recent_context=recent_context,
-                correction_context=correction_context,
-            )
-        candidate, result = await self.generate_memory_candidate(
+        return await self.extractor.extract_many(
             current_message=current_message,
             recent_context=recent_context,
             correction_context=correction_context,
         )
-        return ([candidate] if candidate is not None else []), result
 
     async def generate_memory_storage_embedding(
         self,

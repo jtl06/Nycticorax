@@ -115,6 +115,7 @@ async def send_message_reply_chunks(
                 return DiscordReplyDelivery((), complete=False)
             raise
         return DiscordReplyDelivery((sent,), complete=True)
+    sent_messages = []
     if progress_message is not None:
         try:
             edited = await progress_message.edit(
@@ -127,19 +128,7 @@ async def send_message_reply_chunks(
         except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
                 return DiscordReplyDelivery((), complete=False)
-            try:
-                sent = await message.reply(
-                    chunks[0],
-                    mention_author=False,
-                    files=files,
-                    allowed_mentions=allowed_mentions,
-                )
-            except discord.HTTPException as reply_exc:
-                if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(reply_exc):
-                    return DiscordReplyDelivery((), complete=False)
-                raise
-            sent_messages = [sent]
-    else:
+    if not sent_messages:
         try:
             sent = await message.reply(
                 chunks[0],

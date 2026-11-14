@@ -26,16 +26,16 @@ class _UnusedLLMClient:
 
 
 class _CandidateExtractor:
-    async def extract(self, **_kwargs):  # type: ignore[no-untyped-def]
+    async def extract_many(self, **_kwargs):  # type: ignore[no-untyped-def]
         return (
-            MemoryCandidate(
+            [MemoryCandidate(
                 summary="Calls broken deploys moon launches",
                 category="lore",
                 confidence=0.95,
                 tags=["deploy"],
                 source_excerpt="We always call broken deploys moon launches.",
                 suggested_visibility=MemoryVisibility.LORE,
-            ),
+            )],
             None,
         )
 
@@ -369,14 +369,15 @@ class MemoryVisibilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     embedding_model=None,
                 )
 
-                memory, _ = await service.maybe_store_memory(
-                    session,
+                candidates, _ = await service.generate_memory_candidates(
+                    current_message="We always call broken deploys moon launches.", recent_context="",
+                )
+                memory = await service.store_memory_candidate(
+                    session, candidate=candidates[0],
                     user_id=1,
                     guild_id=10,
                     channel_id=20,
                     source_message_id=30,
-                    current_message="We always call broken deploys moon launches.",
-                    recent_context="",
                 )
 
                 self.assertIsNotNone(memory)

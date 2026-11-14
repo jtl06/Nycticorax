@@ -7,17 +7,13 @@ from nycti.llm.provider_policy import ProviderErrorKind, classify_provider_error
 from nycti.llm.types import LLMProviderAttempt
 
 
-def should_fail_over_chat_model(exc: Exception) -> bool:
-    return classify_provider_error(exc) in {
+def should_fail_over_chat_model(kind: ProviderErrorKind) -> bool:
+    return kind in {
         ProviderErrorKind.DEPLOYMENT,
         ProviderErrorKind.RATE_LIMIT,
         ProviderErrorKind.ACCESS_DENIED,
         ProviderErrorKind.TRANSIENT,
     }
-
-
-def is_deterministic_model_unavailable_error(exc: Exception) -> bool:
-    return classify_provider_error(exc) == ProviderErrorKind.DEPLOYMENT
 
 
 def should_retry_busy_foreground_chat(feature: str, exc: Exception) -> bool:

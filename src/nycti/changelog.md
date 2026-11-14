@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-11-13 - Recovered cleanup and market report regressions
+- recover the uncommitted cleanup in a persistent isolated worktree; remove obsolete memory write paths,
+  repeated JSON/boolean parsing, Markdown table parsers, changelog forwarding, reply-send duplication,
+  redundant continuation state and repeated provider-error classification.
+- carry typed quote/history outcomes through diagnostics instead of inferring success from formatted prose;
+  retain partial provider recovery, symbol identity, fresh extended-session checks and valuation metadata.
+- add bounded performance, range-drawdown and basket-valuation report views using existing providers;
+  calculate numeric comparisons in code, retain missing rows and coverage dates, and avoid unverified ATH
+  or global-ranking claims. Quote images and optional text output remain unchanged.
+- add conversation regressions carrying actual generated replies and public receipts between turns, including
+  partial failures, session corrections, changed watchlists and narrower baskets; add short live replay cases.
+
 ## 2026-11-05 - Backup authentication recovery
 - repair the production backup secret using the backup bucket's Railway variable reference;
   preserve safe provider error codes, operation names and HTTP status across the isolated

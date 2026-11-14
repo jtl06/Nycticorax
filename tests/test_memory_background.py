@@ -44,11 +44,11 @@ class _FakeMemoryService:
     async def is_enabled(self, _session, _user_id: int) -> bool:
         return self.enabled
 
-    async def generate_memory_candidate(self, **kwargs):
+    async def generate_memory_candidates(self, **kwargs):
         self.assert_no_active_session()
         self.extraction_calls += 1
         self.correction_contexts.append(bool(kwargs.get("correction_context")))
-        return SimpleNamespace(summary="Prefers dark mode"), None
+        return [SimpleNamespace(summary="Prefers dark mode")], None
 
     async def store_memory_candidate(self, _session, *, user_id: int, **_kwargs):
         self.store_users.append(user_id)
@@ -106,7 +106,7 @@ class _BlockingMemoryService(_FakeMemoryService):
         self.active_extractions = 0
         self.max_active_extractions = 0
 
-    async def generate_memory_candidate(self, **_kwargs):
+    async def generate_memory_candidates(self, **_kwargs):
         self.assert_no_active_session()
         self.extraction_calls += 1
         self.active_extractions += 1
@@ -119,7 +119,7 @@ class _BlockingMemoryService(_FakeMemoryService):
             await self.release_extraction.wait()
         finally:
             self.active_extractions -= 1
-        return SimpleNamespace(summary="Prefers dark mode"), None
+        return [SimpleNamespace(summary="Prefers dark mode")], None
 
 
 class _MultiCandidateMemoryService(_FakeMemoryService):

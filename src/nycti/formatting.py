@@ -5,6 +5,11 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
+from nycti.markdown_tables import (
+    is_table_header as _looks_like_markdown_table_header,
+    is_table_row as _looks_like_table_row,
+    split_table_cells as _split_table_cells,
+)
 
 if TYPE_CHECKING:
     from nycti.db.models import ChannelAlias, Memory, Reminder
@@ -508,26 +513,6 @@ def _split_large_block(text: str, limit: int) -> list[str]:
     if current:
         chunks.append(current)
     return chunks or [text[:limit]]
-
-
-def _looks_like_markdown_table_header(lines: list[str], index: int) -> bool:
-    if index + 1 >= len(lines):
-        return False
-    header = lines[index].strip()
-    separator = lines[index + 1].strip()
-    if not _looks_like_table_row(header):
-        return False
-    return bool(re.fullmatch(r"\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)+\s*\|?", separator))
-
-
-def _looks_like_table_row(line: str) -> bool:
-    stripped = line.strip()
-    return stripped.count("|") >= 2 and not stripped.startswith("```")
-
-
-def _split_table_cells(line: str) -> list[str]:
-    stripped = line.strip().strip("|")
-    return [cell.strip() for cell in stripped.split("|")]
 
 
 def _render_discord_table_block(lines: list[str]) -> str:

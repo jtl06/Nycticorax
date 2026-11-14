@@ -22,7 +22,6 @@ from nycti.llm.provider_policy import (
     failover_cooldown_seconds,
 )
 from nycti.llm.provider_attempts import (
-    is_deterministic_model_unavailable_error as _is_deterministic_model_unavailable_error,
     is_transient_provider_error as is_transient_provider_error,
     offset_provider_attempts as _offset_provider_attempts,
     provider_label as _provider_label,
@@ -296,11 +295,11 @@ class OpenAIClient:
             except Exception as exc:
                 last_error = exc
                 error_kind = classify_provider_error(exc)
-                if _is_deterministic_model_unavailable_error(exc):
+                if error_kind == ProviderErrorKind.DEPLOYMENT:
                     self._mark_chat_model_unhealthy(candidate_model, error_kind)
                 if (
                     candidate_index + 1 < len(candidate_models)
-                    and _should_fail_over_chat_model(exc)
+                    and _should_fail_over_chat_model(error_kind)
                 ):
                     self._mark_chat_model_unhealthy(candidate_model, error_kind)
                     LOGGER.warning(
@@ -311,7 +310,7 @@ class OpenAIClient:
                     )
                     continue
                 if (
-                    _should_fail_over_chat_model(exc)
+                    _should_fail_over_chat_model(error_kind)
                     and self._can_use_cross_provider_fallback(model=model, feature=feature)
                 ):
                     self._mark_chat_model_unhealthy(candidate_model, error_kind)
@@ -499,13 +498,13 @@ class OpenAIClient:
                 except Exception:
                     pass
                 error_kind = classify_provider_error(exc)
-                if _is_deterministic_model_unavailable_error(exc):
+                if error_kind == ProviderErrorKind.DEPLOYMENT:
                     self._mark_chat_model_unhealthy(candidate_model, error_kind)
-                if candidate_index + 1 < len(candidates) and _should_fail_over_chat_model(exc):
+                if candidate_index + 1 < len(candidates) and _should_fail_over_chat_model(error_kind):
                     self._mark_chat_model_unhealthy(candidate_model, error_kind)
                     continue
                 if (
-                    _should_fail_over_chat_model(exc)
+                    _should_fail_over_chat_model(error_kind)
                     and self._can_use_cross_provider_fallback(model=model, feature=feature)
                 ):
                     self._mark_chat_model_unhealthy(candidate_model, error_kind)

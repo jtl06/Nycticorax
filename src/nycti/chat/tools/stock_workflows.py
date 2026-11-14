@@ -10,6 +10,7 @@ from sqlalchemy import select
 from nycti.chat.run_state import ToolExecutionResult, ToolStatus
 from nycti.db.models import UserSettings
 from nycti.market_reports import build_market_report
+from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
 from nycti.market_receipts import RECEIPT_KEY, report_receipt
 
 class WatchlistDatabase(Protocol):
@@ -76,10 +77,12 @@ class MarketReportArguments:
     session: str
     finish: bool = False
     display: str = "image"
+    view: str = "quotes"
+    period: str = "1mo"
 
 
 def parse_market_report(arguments: str) -> MarketReportArguments | None:
-    value = _payload(arguments, {"symbols", "session", "finish", "display"})
+    value = _payload(arguments, {"symbols", "session", "finish", "display", "view", "period"})
     if value is None:
         return None
     raw_symbols = value.get("symbols")
@@ -89,7 +92,15 @@ def parse_market_report(arguments: str) -> MarketReportArguments | None:
     display = value.get("display") if value.get("display") is not None else "image"
     if symbols is None or not isinstance(finish, bool) or not isinstance(session, str) or session not in {"latest", "regular", "pre", "post", "overnight"} or not isinstance(display, str) or display not in {"image", "text"}:
         return None
-    return MarketReportArguments(symbols, session, finish, display)
+    view = value.get("view", "quotes")
+    period = value.get("period", "1mo")
+    if not isinstance(view, str) or view not in {"quotes", "performance", "drawdown", "valuation"}:
+        return None
+    if not isinstance(period, str) or period not in PERIODS:
+        return None
+    if view != "quotes" and (len(symbols) > ANALYSIS_MAX_SYMBOLS or session not in {"latest", "regular"}):
+        return None
+    return MarketReportArguments(symbols, session, finish, display, view, period)
 
 
 class StockWorkflowMixin:
@@ -151,13 +162,18 @@ class StockWorkflowMixin:
         if not symbols:
             reply = "Your watchlist is empty or disabled. Which symbols should I quote?"
             return ToolExecutionResult(reply, ToolStatus.EMPTY, direct_reply=reply, terminal=payload.finish)
-        report = await build_market_report(
-            symbols, requested_session=payload.session,
-            primary=self.market_data_client, yahoo=self.yahoo_finance_client,
-        )
+        if payload.view != "quotes" and len(symbols) > ANALYSIS_MAX_SYMBOLS:
+            return ToolExecutionResult("Analysis supports at most 20 symbols. Select a smaller basket.", ToolStatus.ERROR)
+        if payload.view == "quotes":
+            report = await build_market_report(
+                symbols, requested_session=payload.session,
+                primary=self.market_data_client, yahoo=self.yahoo_finance_client,
+            )
+        else:
+            report = await build_market_analysis(symbols, view=payload.view, period=payload.period, executor=self)
         reply = report.render()
         evidence = report.render(include_timestamps=True)
-        if not report.success_count:
+        if not report.success_count and payload.view == "quotes":
             evidence += (
                 "\nNo usable prices returned. Do not repeat the same request. For a current update, "
                 "use session=latest with the same explicit symbols when another session is available; "
@@ -169,11 +185,13 @@ class StockWorkflowMixin:
             evidence, ToolStatus.OK if report.success_count else ToolStatus.ERROR,
             metrics={
                 "market_report_symbol_count": len(symbols),
+                "market_report_view": payload.view,
                 "market_report_success_count": report.success_count,
                 "market_report_unavailable_count": len(symbols) - report.success_count,
-                "stock_quote_symbols": ", ".join(symbols),
-                "stock_quote_success_symbol_count": report.success_count,
-                **({RECEIPT_KEY: report_receipt(report, display=payload.display)} if report.success_count else {}),
+                **({"stock_quote_symbols": ", ".join(symbols),
+                    "stock_quote_success_symbol_count": report.success_count} if payload.view == "quotes" else {}),
+                **({RECEIPT_KEY: report_receipt(report, display=payload.display if payload.view == "quotes" else "text")}
+                   if report.success_count else {}),
             },
             direct_reply=reply if report.success_count else "",
             terminal=payload.finish and bool(report.success_count),

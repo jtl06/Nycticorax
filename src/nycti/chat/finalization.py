@@ -83,7 +83,6 @@ async def finalize_run(
         run=run,
         call_model=call_model,
         chat_model=chat_model,
-        messages=run.messages,
         initial_turn=turn,
         initial_max_tokens=final_max_tokens,
         continuation_max_tokens=continuation_max_tokens,
@@ -125,7 +124,6 @@ async def continue_once_if_needed(
     run: AgentRun,
     call_model: ModelCall,
     chat_model: str,
-    messages: list[dict[str, object]],
     initial_turn: LLMChatTurn,
     initial_max_tokens: int,
     continuation_max_tokens: int,
@@ -141,7 +139,7 @@ async def continue_once_if_needed(
     run.continuations += 1
     increment_metric(metrics, "chat_length_finish_count")
     continuation_messages = [
-        *messages,
+        *run.messages,
         build_assistant_turn_message(initial_turn),
         {
             "role": "user",

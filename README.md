@@ -200,7 +200,13 @@ For simple price updates, `market_report` reads this saved list or an explicit s
 ten symbols concurrently. It renders exact prices, session/change bases, red/green indicators and unavailable rows
 directly, avoiding a synthesis call. Timestamps remain in tool evidence and diagnostics, but are hidden in displayed
 reports. It supports latest, regular, premarket, after-hours and
-overnight requests; missing requested-session data is explicit. Broader analysis still uses `quote` and research.
+overnight requests; missing requested-session data is explicit. The same tool supports compact text
+`performance`, `drawdown`, and `valuation` views for an explicit or saved basket of up to 20 symbols.
+Performance uses daily closes across a calendar week/month/quarter/half-year/YTD/year range, not total return;
+drawdown compares the latest daily close with the high in that range, never a claimed all-time peak.
+History reuses the bounded Twelve Data/Yahoo recovery path, with unavailable rows for missing comparison dates.
+Valuation ranks only the requested basket within each currency, not an inferred global top ten.
+Interpretation, global company discovery, and catalysts still use research.
 Follow-ups retain the referenced list and session; asking to list a watchlist alone does not fetch live prices.
 Private rows are eligible only for their owner's snapshot, and guild snapshots accept only opted-in `guild_shared`
 or `lore` rows. Automatic extraction writes durable facts; it does not independently rewrite a prose profile.

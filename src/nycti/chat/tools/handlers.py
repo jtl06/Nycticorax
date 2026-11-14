@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import time
 
 from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolStatus
-from nycti.chat.tools.history import HISTORY_SUCCESS_PREFIXES
+from nycti.chat.tools.history import HistoryResult
 from nycti.chat.tools.parsing import (
     AnnualPerformanceToolArguments,
     BrowserExtractToolArguments,
@@ -98,23 +98,25 @@ class RegisteredToolHandlerMixin:
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
-        result = await self._execute_stock_quote_tool(symbols=symbols)
+        results = await self._execute_stock_quote_tool(symbols=symbols)
+        successes = sum(item.success for item in results)
+        quote_status = "ok" if successes == len(symbols) else "mixed" if successes else results[0].status
         metrics = {
             "stock_quote_ms": elapsed_ms(started_at),
             "stock_quote_count": 1,
             "stock_quote_symbol_count": len(symbols),
-            "stock_quote_success_symbol_count": self._stock_quote_success_count(result),
-            "stock_quote_timestamp_count": result.count("Quote time:"),
-            "stock_quote_market_state_count": result.count("market state:"),
-            "stock_quote_valuation_symbol_count": self._stock_quote_valuation_count(result),
-            "market_data_provider": self._stock_quote_provider(result),
+            "stock_quote_success_symbol_count": successes,
+            "stock_quote_timestamp_count": sum(item.timestamp_count for item in results),
+            "stock_quote_market_state_count": sum(item.market_state_count for item in results),
+            "stock_quote_valuation_symbol_count": sum(item.valuation_count for item in results),
+            "market_data_provider": "+".join(sorted({provider for item in results for provider in item.providers})) or "unavailable",
             "stock_quote_symbols": ", ".join(symbols),
-            "stock_quote_status": self._stock_quote_status(result, expected_count=len(symbols)),
-            "stock_quote_error": self._stock_quote_error(result),
+            "stock_quote_status": quote_status,
+            "stock_quote_error": " | ".join(item.warning if item.success else item.content for item in results
+                                            if item.warning or not item.success)[:240],
         }
-        quote_status = str(metrics["stock_quote_status"])
         status = ToolStatus.OK if quote_status in {"ok", "mixed"} else ToolStatus.EMPTY if quote_status == "symbol_suggestions" else ToolStatus.ERROR
-        return ToolExecutionResult(content=result, status=status, metrics=metrics)
+        return ToolExecutionResult(content="\n\n".join(item.content for item in results), status=status, metrics=metrics)
 
     async def _handle_price_history(
         self,
@@ -132,30 +134,28 @@ class RegisteredToolHandlerMixin:
                         interval=payload.interval, outputsize=payload.outputsize,
                         start_date=payload.start_date, end_date=payload.end_date)
                 except (OSError, ValueError, TimeoutError):
-                    return f"Price history for `{symbol}` unavailable after provider recovery."
+                    return HistoryResult(f"Price history for `{symbol}` unavailable after provider recovery.")
 
         tasks = [asyncio.create_task(one(symbol)) for symbol in symbols]
         try:
             done, _ = await asyncio.wait(tasks, timeout=HISTORY_BATCH_TIMEOUT_SECONDS)
-            results = [task.result() if task in done else f"Price history for `{symbol}` unavailable: batch deadline reached."
+            results = [task.result() if task in done else HistoryResult(f"Price history for `{symbol}` unavailable: batch deadline reached.")
                        for symbol, task in zip(symbols, tasks)]
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        result = "\n\n".join(results)
-        successes = sum(item.startswith(HISTORY_SUCCESS_PREFIXES) for item in results)
-        providers = sorted({"yahoo" if item.startswith("Yahoo Finance") else
-                            "stockscan" if item.startswith("Direct market") else "twelvedata"
-                            for item in results if item.startswith(HISTORY_SUCCESS_PREFIXES)})
+        result = "\n\n".join(item.content for item in results)
+        successes = sum(item.success for item in results)
+        providers = sorted({item.provider for item in results if item.success})
         metrics = {
             "price_history_ms": elapsed_ms(started_at),
             "price_history_count": 1,
             "price_history_symbol_count": len(symbols),
             "price_history_success_symbol_count": successes,
             "price_history_failed_symbol_count": len(symbols) - successes,
-            "price_history_fallback_symbol_count": sum(item.startswith(HISTORY_SUCCESS_PREFIXES[1:]) for item in results),
+            "price_history_fallback_symbol_count": sum(item.provider in {"yahoo", "stockscan"} for item in results),
             "market_data_provider": ",".join(providers) or "unavailable",
             "price_history_provider": ",".join(providers) or "unavailable",
             "price_history_symbol": payload.symbol,
@@ -163,7 +163,7 @@ class RegisteredToolHandlerMixin:
             "price_history_mode": payload.mode,
             "price_history_interval": "1day" if payload.mode == "extrema" else payload.interval,
             "price_history_status": "ok" if successes == len(symbols) else "partial" if successes else "http_error",
-            "price_history_error": " | ".join(item for item in results if not item.startswith(HISTORY_SUCCESS_PREFIXES))[:500],
+            "price_history_error": " | ".join(item.content for item in results if not item.success)[:500],
         }
         status = ToolStatus.OK if successes else ToolStatus.ERROR
         return ToolExecutionResult(content=result, status=status, metrics=metrics)
@@ -175,17 +175,18 @@ class RegisteredToolHandlerMixin:
     ) -> ToolExecutionResult:
         start_year = payload.start_year or datetime.now(timezone.utc).year - 6
         started_at = time.perf_counter()
-        result = await self._execute_annual_performance_tool(
+        results = await self._execute_annual_performance_tool(
             symbols=list(payload.symbols),
             start_year=start_year,
         )
-        return _result_from_prefixes(result, {
+        return ToolExecutionResult("\n\n".join(item.content for item in results),
+            ToolStatus.OK if any(item.success for item in results) else ToolStatus.ERROR, metrics={
             "annual_performance_ms": elapsed_ms(started_at),
             "annual_performance_count": 1,
             "annual_performance_symbol_count": len(payload.symbols),
             "annual_performance_symbols": ", ".join(payload.symbols),
             "market_data_provider": "yahoo",
-        }, success_prefixes=("Yahoo Finance annual performance for ",))
+        })
 
     async def _handle_channel_context(
         self,

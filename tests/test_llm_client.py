@@ -41,7 +41,6 @@ class _FakeTransport:
 from nycti.llm.client import (
     OpenAIClient,
     _build_chat_completion_request,
-    _is_deterministic_model_unavailable_error,
     _should_fail_over_chat_model,
     _should_retry_busy_foreground_chat,
     _summarize_provider_error,
@@ -145,11 +144,11 @@ class ChatCompletionRequestTests(unittest.TestCase):
 
     def test_detects_clarifai_nodepool_restriction_as_failover_signal(self) -> None:
         exc = Exception("Model 'Kimi-K2_6' is restricted to shared compute only. This request was routed to dedicated nodepool.")
-        self.assertTrue(_should_fail_over_chat_model(exc))
+        self.assertTrue(_should_fail_over_chat_model(classify_provider_error(exc)))
 
     def test_detects_missing_dedicated_deployment_as_deterministic(self) -> None:
         exc = Exception("Model prediction failed: requires a dedicated deployment but no deployed version was found.")
-        self.assertTrue(_is_deterministic_model_unavailable_error(exc))
+        self.assertEqual(classify_provider_error(exc), ProviderErrorKind.DEPLOYMENT)
 
     def test_deduplicates_chat_model_candidates(self) -> None:
         settings = types.SimpleNamespace(
@@ -421,13 +420,13 @@ class EmbeddingTests(unittest.TestCase):
             )
 
     def test_detects_retryable_chat_model_failure(self) -> None:
-        self.assertTrue(_should_fail_over_chat_model(Exception("Invalid model argument")))
+        self.assertTrue(_should_fail_over_chat_model(classify_provider_error(Exception("Invalid model argument"))))
 
     def test_detects_retryable_provider_connection_error(self) -> None:
         self.assertTrue(
-            _should_fail_over_chat_model(
+            _should_fail_over_chat_model(classify_provider_error(
                 Exception("Error code: 400 - {'description': 'Model prediction failed', 'developer_notes': 'Connection error.'}")
-            )
+            ))
         )
 
     def test_detects_transient_provider_busy_error(self) -> None:
@@ -517,12 +516,12 @@ class EmbeddingTests(unittest.TestCase):
 
     def test_detects_provider_html_403_as_failover_signal(self) -> None:
         self.assertTrue(
-            _should_fail_over_chat_model(
+            _should_fail_over_chat_model(classify_provider_error(
                 Exception(
                     "<html><head><title>403 Forbidden</title></head>"
                     "<body><center><h1>403 Forbidden</h1></center></body></html>"
                 )
-            )
+            ))
         )
 
     def test_provider_policy_distinguishes_tool_auth_and_deployment_errors(self) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
@@ -29,7 +30,7 @@ class _FakeMarketDataClient:
     async def get_market_quote(self, symbol: str, **kwargs):  # type: ignore[no-untyped-def]
         if self.quote_error is not None:
             raise self.quote_error
-        return self.quote_result
+        return replace(self.quote_result, symbol=symbol) if self.quote_result is not None else None
 
     async def search_symbols(self, symbol: str):  # type: ignore[no-untyped-def]
         self.search_calls.append(symbol)
@@ -177,7 +178,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         market_data_client.quote_error = TwelveDataHTTPError("API key is invalid.")
         executor = self._build_executor(market_data_client)
 
-        result = await executor._execute_single_stock_quote_tool(symbol="SPX")
+        result = (await executor._execute_single_stock_quote_tool(symbol="SPX")).content
 
         self.assertEqual(result, "Market quote for `SPX` failed: API key is invalid.")
         self.assertEqual(market_data_client.search_calls, [])
@@ -192,7 +193,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         yahoo_finance_client.quote_result = YahooExtendedHoursQuote(
             symbol="NVDA",
             price=205.50,
-            timestamp=1_776_806_400,
+            timestamp=int(datetime.now(timezone.utc).timestamp()),
             session="post",
             currency="USD",
             exchange_name="NMS",
@@ -274,7 +275,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         ]
         executor = self._build_executor(market_data_client)
 
-        result = await executor._execute_single_stock_quote_tool(symbol="ES=F")
+        result = (await executor._execute_single_stock_quote_tool(symbol="ES=F")).content
 
         self.assertIn("could not quote `ES=F` directly", result)
         self.assertEqual(market_data_client.search_calls, ["ES=F"])
@@ -332,7 +333,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         yahoo_finance_client.quote_result = YahooExtendedHoursQuote(
             symbol="NVDA",
             price=205.50,
-            timestamp=1_776_806_400,
+            timestamp=int(datetime.now(timezone.utc).timestamp()),
             session="post",
             currency="USD",
             exchange_name="NMS",
@@ -342,7 +343,8 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = self._build_executor(market_data_client, yahoo_finance_client)
 
-        result = await executor._execute_single_stock_quote_tool(symbol="NVDA")
+        outcome = await executor._execute_single_stock_quote_tool(symbol="NVDA")
+        result = outcome.content
 
         self.assertNotIn("Last price: USD 200.0000", result)
         self.assertIn(
@@ -358,7 +360,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Regular close (Yahoo): USD 201.0000", result)
         self.assertLess(result.index("After-hours price:"), result.index("Regular close (Yahoo):"))
         self.assertLess(result.index("After-hours price:"), result.index("Twelve Data market quote for:"))
-        self.assertEqual("ok", executor._stock_quote_status(result, expected_count=1))
+        self.assertEqual("ok", outcome.status)
         self.assertIn(
             "Extended-hours change: +4.5000 (+2.24%) vs Yahoo regular close 201.0000",
             result,
@@ -368,17 +370,9 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
             "Provider conflict: Twelve Data close 200.0000 differs from Yahoo regular close 201.0000",
             result,
         )
-        self.assertEqual(1, executor._stock_quote_success_count(result))
-        self.assertEqual("twelvedata+yahoo", executor._stock_quote_provider(result))
+        self.assertTrue(outcome.success)
+        self.assertEqual(("twelvedata", "yahoo"), outcome.providers)
         self.assertEqual(yahoo_finance_client.calls, ["NVDA"])
-
-    def test_valuation_metadata_is_not_a_quote_error(self) -> None:
-        result = (
-            "Twelve Data market quote for: ACME\nLast price: USD 100\n\n"
-            "Yahoo Finance public-company valuation for: ACME\nMarket cap: USD 1B"
-        )
-        self.assertEqual("", ChatToolExecutor._stock_quote_error(result))
-        self.assertIn("failed", ChatToolExecutor._stock_quote_error(result + "\n\nQuote failed: timeout"))
 
     async def test_single_stock_quote_skips_yahoo_when_market_open(self) -> None:
         from nycti.twelvedata.models import TwelveDataQuote
@@ -412,7 +406,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = self._build_executor(market_data_client, yahoo_finance_client)
 
-        result = await executor._execute_single_stock_quote_tool(symbol="NVDA")
+        result = (await executor._execute_single_stock_quote_tool(symbol="NVDA")).content
 
         self.assertIn("Yahoo Finance public-company valuation for: NVDA | NasdaqGS", result)
         self.assertIn("Market cap (regular-price basis): USD 4.8000T", result)
@@ -469,7 +463,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(primary_started.is_set())
         self.assertTrue(yahoo_started.is_set())
-        self.assertIn("Twelve Data market quote for: NVIDIA Corp (NVDA)", result)
+        self.assertIn("Twelve Data market quote for: NVIDIA Corp (NVDA)", result.content)
 
     async def test_single_stock_quote_tries_yahoo_when_market_open_is_unknown(self) -> None:
         from unittest.mock import patch
@@ -511,7 +505,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
             wraps=datetime,
         ) as datetime_mock:
             datetime_mock.now.return_value = datetime(2026, 4, 28, 17, 15, tzinfo=ZoneInfo("America/New_York"))
-            result = await executor._execute_single_stock_quote_tool(symbol="STX")
+            result = (await executor._execute_single_stock_quote_tool(symbol="STX")).content
 
         self.assertIn("Yahoo Finance extended-hours fallback for: STX | NMS", result)
         self.assertIn("After-hours price: USD 579.3100", result)

@@ -187,20 +187,11 @@ class BackgroundMemoryWriter:
         if not enabled:
             return
 
-        generate_many = getattr(self.memory_service, "generate_memory_candidates", None)
-        if callable(generate_many):
-            candidates, memory_result = await generate_many(
-                current_message=current_message,
-                recent_context=recent_context,
-                correction_context=correction_context,
-            )
-        else:
-            candidate, memory_result = await self.memory_service.generate_memory_candidate(
-                current_message=current_message,
-                recent_context=recent_context,
-                correction_context=correction_context,
-            )
-            candidates = [candidate] if candidate is not None else []
+        candidates, memory_result = await self.memory_service.generate_memory_candidates(
+            current_message=current_message,
+            recent_context=recent_context,
+            correction_context=correction_context,
+        )
         embedding_targets: list[tuple[int, Any]] = []
         stored_memories: list[Any] = []
         embedding_stored_count = 0

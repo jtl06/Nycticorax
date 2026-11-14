@@ -21,6 +21,8 @@ def report_receipt(report, *, display: str = "text") -> str:
         "display": display,
         "requested_symbols": [row.symbol for row in report.rows],
         "requested_session": report.requested_session,
+        "view": getattr(report, "view", "quotes"),
+        "period": getattr(report, "period", ""),
         "rows": [{key: (None if isinstance(value, float) and not math.isfinite(value) else value)
                   for key, value in asdict(row).items() if key != "source"}
                  for row in report.rows],
@@ -46,10 +48,12 @@ def _public_receipts(metrics: dict) -> list[dict]:
             continue
         rows = [{key: row[key] for key in (
             "symbol", "price", "currency", "percent", "session", "basis", "timestamp", "reference_price", "unavailable",
-            "regular_price", "regular_percent", "extended_price", "extended_percent", "extended_session"
+            "regular_price", "regular_percent", "extended_price", "extended_percent", "extended_session",
+            "start_date", "end_date", "adjustment", "market_cap", "reference_date"
         ) if key in row} for row in item["rows"][:40] if isinstance(row, dict)]
         receipts.append({"requested_symbols": [row.get("symbol") for row in rows],
-                         "requested_session": item.get("requested_session"), "rows": rows})
+                         "requested_session": item.get("requested_session"),
+                         "view": item.get("view", "quotes"), "period": item.get("period", ""), "rows": rows})
     return receipts
 
 

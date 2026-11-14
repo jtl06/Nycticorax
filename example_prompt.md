@@ -231,9 +231,11 @@ send_msg:
   message: string
 
 market_report:
-  required: symbols, session, display, finish
+  required: symbols, session, view, period, display, finish
   symbols: ['array', 'null'] (max 40)
   session: ['string', 'null'] (latest | regular | pre | post | overnight | None)
+  view: ['string', 'null'] (quotes | performance | drawdown | valuation | None)
+  period: ['string', 'null'] (1w | 1mo | 3mo | 6mo | ytd | 1y | None)
   display: ['string', 'null'] (image | text | None)
   finish: boolean
 

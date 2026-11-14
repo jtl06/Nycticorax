@@ -60,6 +60,118 @@ class Quotes:
 
 
 class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multi_turn_actual_receipts_keep_scope_through_session_and_subset_changes(self):
+        from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
+        from nycti.market_receipts import RECEIPTS_KEY, visible_report_context
+
+        now = datetime.now(timezone.utc)
+        unavailable = {"FAIL"}
+        async def snapshot(symbol):
+            if symbol in unavailable:
+                raise ValueError("offline fixture")
+            return YahooMarketSnapshot(symbol=symbol, currency="USD", regular_price=100,
+                regular_previous_close=90, regular_timestamp=int(now.timestamp()) - 3600,
+                extended_price=102, extended_timestamp=int(now.timestamp()) - 1, extended_session="overnight")
+        self.executor.yahoo_finance_client = SimpleNamespace(get_market_snapshot=snapshot)
+        await self.call("watchlist", {"action": "replace", "symbols": ["GOOG", "MSFT"]})
+        orchestrator = object.__new__(ChatOrchestrator)
+        orchestrator.settings = self.settings
+        orchestrator.tool_runner = ToolRunner(self.executor)
+        orchestrator.agent_budget = AgentBudget()
+        cache = ResponseDiagnosticCache()
+        bot = SimpleNamespace(user=SimpleNamespace(id=777), _response_diagnostic_cache=cache)
+        conversation, delivered = [], []
+        prior_answer = ""
+
+        for index, (prompt, scope, session) in enumerate((
+            ("Quote NVDA, AMD and FAIL.", ["NVDA", "AMD", "FAIL"], "regular"),
+            ("overnight then", None, "overnight"),
+            ("just AMD this time", ["AMD"], "latest"),
+            ("refresh those", None, "latest"),
+        )):
+            receipts = await visible_report_context(bot, list(reversed(delivered)), now=now)
+            expected = scope or json.loads(receipts[1].split("] ", 1)[1])[-1]["requested_symbols"]
+            messages = [*conversation, {"role": "user", "content": "\n".join(receipts)},
+                        {"role": "user", "content": prompt}]
+
+            async def decide(**kwargs):
+                self.assertEqual(messages, kwargs["messages"][:len(messages)])
+                if prior_answer:
+                    self.assertTrue(any(item.get("content") == prior_answer for item in kwargs["messages"]))
+                    self.assertIn('"requested_symbols"', "\n".join(str(item.get("content")) for item in kwargs["messages"]))
+                return LLMChatTurn(text="", raw_text="", reasoning_content="", finish_reason="tool_calls",
+                    usage=LLMUsage("chat_reply", "fixture", 10, 10, 20, 0),
+                    tool_calls=[LLMToolCall(id=f"turn{index}", name="market_report", arguments=json.dumps(
+                        {"symbols": expected, "session": session, "finish": True}))])
+
+            llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decide))
+            orchestrator.llm_client = llm
+            before = len(self.quotes.calls)
+            metrics = {}
+            answer, _ = await orchestrator.run_chat_with_tools(chat_model="fixture", messages=messages,
+                guild_id=9, channel_id=10, user_id=1, source_message_id=100 + index,
+                request_text=prompt, metrics=metrics)
+            self.assertEqual(expected, self.quotes.calls[before:])
+            self.assertEqual(1, llm.complete_chat_turn.await_count)
+            self.assertEqual(1, metrics["server_rendered_reply_count"])
+            self.assertNotIn("GOOG", answer)
+            self.assertNotIn("MSFT", answer)
+            if index < 2:
+                self.assertIn("FAIL: unavailable", answer)
+            if index == 1:
+                self.assertIn("overnight", answer)
+                self.assertNotIn("AH", answer)
+            if index >= 2:
+                self.assertNotIn("NVDA", answer)
+            receipt = json.loads(str(metrics[RECEIPTS_KEY]))[-1]
+            self.assertEqual(expected, receipt["requested_symbols"])
+            cache.record(ResponseDiagnosticSnapshot(captured_at=now, guild_id=9, channel_id=10,
+                source_message_id=100 + index, source_message_url="", source_user_id=1, prompt=prompt,
+                context_lines=(), image_context_lines=(), reply_text=answer, metrics=metrics),
+                bot_message_ids=[200 + index])
+            delivered.append(SimpleNamespace(id=200 + index, author=SimpleNamespace(id=777),
+                guild=SimpleNamespace(id=9), channel=SimpleNamespace(id=10)))
+            conversation.extend([{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}])
+            prior_answer = answer
+            # A changed saved default must not replace the basket in a visible report receipt.
+            await self.call("watchlist", {"action": "replace", "symbols": ["SPY"]})
+
+    async def test_analysis_views_use_history_recovery_and_typed_receipts(self):
+        from nycti.market_receipts import RECEIPT_KEY
+        from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
+        from nycti.twelvedata.models import TwelveDataRateLimitError
+        from nycti.market_analysis import period_start
+        from datetime import timedelta
+        from zoneinfo import ZoneInfo
+
+        today = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")).date()
+        start = period_start(today, "1mo")
+        async def history(symbol, **kwargs):
+            if symbol == "FAIL":
+                raise OSError("fixture failure")
+            return TwelveDataTimeSeries(symbol, None, None, None, "USD", "1day", [
+                TwelveDataTimeSeriesPoint(today.isoformat(), close=90, high=95),
+                TwelveDataTimeSeriesPoint((start + timedelta(days=2)).isoformat(), close=110, high=120),
+                TwelveDataTimeSeriesPoint(start.isoformat(), close=100, high=105),
+            ], provider="Yahoo Finance")
+        self.quotes.get_price_history = AsyncMock(side_effect=TwelveDataRateLimitError("credits exhausted"))
+        alternate = AsyncMock(side_effect=history)
+        self.executor.yahoo_finance_client = SimpleNamespace(get_price_history=alternate)
+        for view, percent in (("performance", -10), ("drawdown", -25)):
+            result = await self.call("market_report", {"symbols": ["AAA", "FAIL"], "view": view,
+                                                     "period": "1mo", "finish": True})
+            self.assertTrue(result.terminal)
+            self.assertEqual(1, result.metrics["market_report_success_count"])
+            receipt = json.loads(str(result.metrics[RECEIPT_KEY]))
+            self.assertEqual(view, receipt["view"])
+            self.assertEqual("text", receipt["display"])
+            self.assertAlmostEqual(percent, receipt["rows"][0]["percent"])
+            self.assertIsNone(receipt["rows"][1]["percent"])
+            self.assertIn("FAIL: unavailable", result.direct_reply)
+            self.assertNotIn("all-time", result.direct_reply)
+        self.assertEqual(4, alternate.await_count)
+        self.assertEqual(4, self.quotes.get_price_history.await_count)
+
     async def test_real_report_receipt_roundtrip_scopes_public_context_and_fetches_again(self):
         from datetime import timedelta
         from nycti.feedback import ResponseDiagnosticSnapshot, ResponseDiagnosticCache, persist_response_diagnostic_snapshot

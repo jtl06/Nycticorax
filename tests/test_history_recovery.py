@@ -10,6 +10,7 @@ from nycti.chat.run_state import AgentPermissions, AgentRun, ToolOutcome, ToolSt
 from nycti.chat.loop_messages import fallback_text
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.parsing import parse_price_history_arguments
+from nycti.chat.tools.history import HistoryResult
 from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
 from nycti.chat.finalization import finalize_run
 from nycti.agent_trace import AgentTrace
@@ -86,7 +87,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.Event().wait()
                 finally:
                     cancelled.append(symbol)
-            return f"Yahoo Finance price history for: {symbol} ({symbol})\n2026-10-23: close 100"
+            return HistoryResult(f"Yahoo Finance price history for: {symbol} ({symbol})\n2026-10-23: close 100", "yahoo")
 
         tool._execute_price_history_tool = one
         with patch("nycti.chat.tools.handlers.HISTORY_BATCH_TIMEOUT_SECONDS", 0.01):
@@ -104,7 +105,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             shares_outstanding=1e10, timezone_name="America/New_York")
         yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot))
         tool = executor(TwelveDataClient(None), yahoo)
-        text = await tool._execute_single_stock_quote_tool(symbol="AAA")
+        text = (await tool._execute_single_stock_quote_tool(symbol="AAA")).content
         self.assertIn("current-session fallback", text)
         self.assertIn("Market cap (regular-price basis): USD 1.0000T", text)
         self.assertIn("Shares outstanding:", text)
