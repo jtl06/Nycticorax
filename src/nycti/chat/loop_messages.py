@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nycti.agent_trace import AgentTrace
+from nycti.chat.evidence_compaction import compact_tool_content
 from nycti.chat.orchestrator_support import (
     first_result_line,
     looks_like_raw_tool_dump,
@@ -72,6 +73,7 @@ def append_tool_outcomes(
     trace: AgentTrace,
 ) -> None:
     for outcome in outcomes:
+        model_content = compact_tool_content(outcome, run.outcomes)
         run.outcomes.append(outcome)
         run.usage_records.extend(outcome.usage_records)
         run.messages.append(
@@ -79,7 +81,7 @@ def append_tool_outcomes(
                 "role": "tool",
                 "tool_call_id": outcome.call_id,
                 "name": outcome.tool_name,
-                "content": outcome.model_content(),
+                "content": model_content,
             }
         )
         trace.add(
@@ -88,6 +90,10 @@ def append_tool_outcomes(
             attrs={"status": outcome.status, "result": first_result_line(outcome.content)},
         )
         if metrics is not None:
+            raw_chars = len(outcome.model_content())
+            metrics["tool_evidence_raw_chars"] = int(metrics.get("tool_evidence_raw_chars", 0)) + raw_chars
+            metrics["tool_evidence_model_chars"] = int(metrics.get("tool_evidence_model_chars", 0)) + len(model_content)
+            metrics["tool_evidence_saved_chars"] = int(metrics.get("tool_evidence_saved_chars", 0)) + raw_chars - len(model_content)
             metrics["tool_call_count"] = int(metrics.get("tool_call_count", 0)) + 1
             for key, value in outcome.metrics.items():
                 if key == RECEIPT_KEY:

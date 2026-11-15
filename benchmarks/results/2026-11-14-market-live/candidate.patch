@@ -1,0 +1,73 @@
+diff --git a/src/nycti/changelog.md b/src/nycti/changelog.md
+index 4aba2cc..e93009e 100644
+--- a/src/nycti/changelog.md
++++ b/src/nycti/changelog.md
+@@ -1,5 +1,10 @@
+ # Changelog
+ 
++## 2026-11-14 - Nullable market report arguments
++- accept null optional report view/period fields from Responses strict tool calls as their documented defaults;
++  retain validation for unsupported values and add the exact rejected live payload as a regression.
++- retain full-precision raw benchmark traces without mistaking decimal fractions for Discord identity leaks.
++
+ ## 2026-11-13 - Recovered cleanup and market report regressions
+ - recover the uncommitted cleanup in a persistent isolated worktree; remove obsolete memory write paths,
+   repeated JSON/boolean parsing, Markdown table parsers, changelog forwarding, reply-send duplication,
+diff --git a/src/nycti/chat/tools/stock_workflows.py b/src/nycti/chat/tools/stock_workflows.py
+index ac5c4e3..5374ca4 100644
+--- a/src/nycti/chat/tools/stock_workflows.py
++++ b/src/nycti/chat/tools/stock_workflows.py
+@@ -92,8 +92,8 @@ def parse_market_report(arguments: str) -> MarketReportArguments | None:
+     display = value.get("display") if value.get("display") is not None else "image"
+     if symbols is None or not isinstance(finish, bool) or not isinstance(session, str) or session not in {"latest", "regular", "pre", "post", "overnight"} or not isinstance(display, str) or display not in {"image", "text"}:
+         return None
+-    view = value.get("view", "quotes")
+-    period = value.get("period", "1mo")
++    view = value["view"] if value.get("view") is not None else "quotes"
++    period = value["period"] if value.get("period") is not None else "1mo"
+     if not isinstance(view, str) or view not in {"quotes", "performance", "drawdown", "valuation"}:
+         return None
+     if not isinstance(period, str) or period not in PERIODS:
+diff --git a/tests/test_benchmark_privacy.py b/tests/test_benchmark_privacy.py
+index 517a57b..342253c 100644
+--- a/tests/test_benchmark_privacy.py
++++ b/tests/test_benchmark_privacy.py
+@@ -4,13 +4,20 @@ import re
+ import unittest
+ 
+ 
++SNOWFLAKE_RE = re.compile(r"(?<!\d)(?<!\d\.)\d{17,20}(?!\d)")
++
++
+ class BenchmarkPrivacyTests(unittest.TestCase):
+     def test_public_benchmark_ids_use_reserved_synthetic_namespace(self):
+         paths = [*Path("benchmarks").rglob("*.json"), *Path("benchmarks").rglob("*.md"),
+                  *Path(".").glob("benchmark*.md"), Path("example_prompt.md")]
+         offenders = []
+         for path in paths:
+-            ids = re.findall(r"(?<!\d)\d{17,20}(?!\d)", path.read_text())
++            ids = SNOWFLAKE_RE.findall(path.read_text())
+             if any(not value.startswith("900000") for value in ids):
+                 offenders.append(str(path))
+         self.assertEqual(offenders, [])
++
++    def test_full_precision_decimal_is_not_a_discord_identity(self):
++        self.assertEqual([], SNOWFLAKE_RE.findall("percent: 0.08999999999999009"))
++        self.assertEqual(["123456789012345678"], SNOWFLAKE_RE.findall("<@123456789012345678>"))
+diff --git a/tests/test_market_analysis.py b/tests/test_market_analysis.py
+index 0b6f1fe..b971b7b 100644
+--- a/tests/test_market_analysis.py
++++ b/tests/test_market_analysis.py
+@@ -80,6 +80,12 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
+     def test_analysis_contract_bounds_and_default_quote_compatibility(self):
+         import json
+         self.assertEqual("quotes", parse_market_report("{}").view)
++        # Responses strict schemas require optional fields with null when unused.
++        live_payload = '{"symbols":["NVDA","AMD"],"session":"latest","view":"quotes","period":null,"display":"image","finish":true}'
++        self.assertEqual("1mo", parse_market_report(live_payload).period)
++        nullable = parse_market_report('{"view":null,"period":null,"session":null,"display":null}')
++        self.assertEqual(("quotes", "1mo", "latest", "image"),
++                         (nullable.view, nullable.period, nullable.session, nullable.display))
+         for value in ('{"view":"unknown"}', '{"view":"performance","period":"max"}',
+                       '{"view":"drawdown","session":"overnight"}',
+                       json.dumps({"view": "performance", "symbols": [f"T{i}" for i in range(21)]})):

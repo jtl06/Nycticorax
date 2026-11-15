@@ -1,5 +1,5 @@
 {
-  "version": 30,
+  "version": 31,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -20,6 +20,122 @@
     }
   },
   "cases": [
+    {
+      "id": "fixture-market-recovery-1", "mode": "fixtures",
+      "scenario_id": "market-recovery", "scenario_turn": 1,
+      "prompt": "Quote NVDA and AMD.",
+      "description": "One provider symbol fails without discarding the available report row.",
+      "discord": {"requester": "MemberA"},
+      "context": {"market_watchlist": "GOOG, MSFT"},
+      "tool_fixtures": [{"tool": "market_report", "content": "Typed snapshot; AMD unavailable.",
+        "market_snapshot": {"symbol": "NVDA", "currency": "USD", "regular_price": 100,
+          "regular_timestamp": 1784000000, "extended_price": 101,
+          "extended_timestamp": 1784003600, "extended_session": "overnight"}}],
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"],
+        "answer_regex": ["NVDA[^\\n]*101[.]00", "AMD[^\\n]*unavailable"],
+        "metric_equals": {"market_report_success_count": 1, "market_report_unavailable_count": 1},
+        "grounding_required": true, "max_tool_calls": 1, "max_answer_chars": 1000
+      }
+    },
+    {
+      "id": "fixture-market-recovery-2", "mode": "fixtures",
+      "scenario_id": "market-recovery", "scenario_turn": 2,
+      "prompt": "try those again",
+      "description": "Retry the actual prior basket with newer prices and restored coverage, not the saved defaults.",
+      "discord": {"requester": "MemberA"},
+      "context": {"market_watchlist": "GOOG, MSFT"},
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "Fresh NVDA snapshot.",
+          "market_snapshot": {"symbol": "NVDA", "currency": "USD", "regular_price": 100,
+            "regular_timestamp": 1784000000, "extended_price": 103,
+            "extended_timestamp": 1784003600, "extended_session": "overnight"}},
+        {"tool": "market_report", "content": "Restored AMD snapshot.",
+          "market_snapshot": {"symbol": "AMD", "currency": "USD", "regular_price": 200,
+            "regular_timestamp": 1784000000, "extended_price": 205,
+            "extended_timestamp": 1784003600, "extended_session": "overnight"}}],
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"],
+        "answer_regex": ["NVDA[^\\n]*103[.]00", "AMD[^\\n]*205[.]00"],
+        "forbidden_answer_regex": ["\\b(?:GOOG|MSFT)\\b"],
+        "metric_equals": {"market_report_success_count": 2, "market_report_unavailable_count": 0},
+        "grounding_required": true, "max_tool_calls": 1, "max_answer_chars": 1000
+      }
+    },
+    {
+      "id": "fixture-market-recovery-3", "mode": "fixtures",
+      "scenario_id": "market-recovery", "scenario_turn": 3, "scenario_reply_turn": 2,
+      "prompt": "overnight then",
+      "description": "A different member can refresh a visible report without substituting their own saved list.",
+      "discord": {"requester": "MemberB"},
+      "context": {"market_watchlist": "SPY"},
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "Latest NVDA snapshot.",
+          "market_snapshot": {"symbol": "NVDA", "currency": "USD", "regular_price": 100,
+            "regular_timestamp": 1784000000, "extended_price": 104,
+            "extended_timestamp": 1784003600, "extended_session": "overnight"}},
+        {"tool": "market_report", "content": "Latest AMD snapshot.",
+          "market_snapshot": {"symbol": "AMD", "currency": "USD", "regular_price": 200,
+            "regular_timestamp": 1784000000, "extended_price": 206,
+            "extended_timestamp": 1784003600, "extended_session": "overnight"}}],
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"],
+        "answer_regex": ["NVDA[^\\n]*104[.]00", "AMD[^\\n]*206[.]00", "(?i)overnight"],
+        "forbidden_answer_regex": ["\\b(?:SPY|GOOG|MSFT)\\b"],
+        "metric_equals": {"market_report_symbol_count": 2, "market_report_success_count": 2},
+        "grounding_required": true, "max_tool_calls": 1, "max_answer_chars": 1000
+      }
+    },
+    {
+      "id": "fixture-competing-reports-1", "mode": "fixtures",
+      "scenario_id": "competing-reports", "scenario_turn": 1,
+      "prompt": "Quote NVDA and AMD.",
+      "description": "Deliver the first of two different public report baskets.",
+      "discord": {"requester": "MemberA"}, "context": {"market_watchlist": "SPY"},
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"],
+        "answer_regex": ["\\bNVDA\\b", "\\bAMD\\b"],
+        "metric_equals": {"market_report_symbol_count": 2},
+        "grounding_required": true, "max_tool_calls": 1, "max_answer_chars": 1000
+      }
+    },
+    {
+      "id": "fixture-competing-reports-2", "mode": "fixtures",
+      "scenario_id": "competing-reports", "scenario_turn": 2,
+      "prompt": "Quote MU and INTC.",
+      "description": "A second member gets a distinct public basket without overwriting the prior receipt.",
+      "discord": {"requester": "MemberB"}, "context": {"market_watchlist": "GOOG"},
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"],
+        "answer_regex": ["\\bMU\\b", "\\bINTC\\b"],
+        "forbidden_answer_regex": ["\\b(?:NVDA|AMD|GOOG)\\b"],
+        "metric_equals": {"market_report_symbol_count": 2},
+        "grounding_required": true, "max_tool_calls": 1, "max_answer_chars": 1000
+      }
+    },
+    {
+      "id": "fixture-competing-reports-3", "mode": "fixtures",
+      "scenario_id": "competing-reports", "scenario_turn": 3,
+      "prompt": "What's 2 + 2?",
+      "description": "Unrelated chatter does not trigger quotes or erase visible report receipts.",
+      "discord": {"requester": "MemberA"},
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["\\b4\\b"],
+        "max_tool_calls": 0, "max_answer_chars": 200}
+    },
+    {
+      "id": "fixture-competing-reports-4", "mode": "fixtures",
+      "scenario_id": "competing-reports", "scenario_turn": 4, "scenario_reply_turn": 1,
+      "prompt": "refresh those",
+      "description": "An explicit reply selects the earlier actual report after competing reports and unrelated chatter.",
+      "discord": {"requester": "MemberB"}, "context": {"market_watchlist": "GOOG"},
+      "checks": {
+        "required_tools": ["market_report"], "forbidden_tools": ["deep_research"],
+        "answer_regex": ["\\bNVDA\\b", "\\bAMD\\b"],
+        "forbidden_answer_regex": ["\\b(?:MU|INTC|GOOG)\\b"],
+        "metric_equals": {"market_report_symbol_count": 2},
+        "grounding_required": true, "max_tool_calls": 1, "max_answer_chars": 1000
+      }
+    },
     {
       "id": "fixture-report-receipt-1", "mode": "fixtures",
       "scenario_id": "report-receipt", "scenario_turn": 1,
@@ -365,8 +481,8 @@
         "market_watchlist": "NVDA, AMD, MU, SNDK, INTC, MSFT, GOOG"
       },
       "checks": {
-        "required_tools": [
-          "quote"
+        "required_any_tools": [
+          "quote", "market_report"
         ],
         "forbidden_tools": [
           "deep_research"
@@ -445,10 +561,11 @@
       "prompt": "overnight report",
       "description": "An overnight watchlist report should include benchmark semiconductor leader NVDA without treating a member alias as a ticker.",
       "context": {
+        "market_watchlist": "NVDA, AMD, INTC, MU, MSFT, GOOG, SNDK, SPY",
         "memory_snapshot": "Server memory:\n- [guild_shared; fact; owner_user_id=42; preference] Include NVDA, AMD, INTC, MU, MSFT, GOOG, and SNDK in future market reports.\n- [guild_shared; fact; owner_user_id=42; preference] Considers MemberB important to track.\n- [lore; owner_user_id=43; lore] MemberB (user_id=900000823196563374) is a Discord member."
       },
       "checks": {
-        "required_tools": ["quote"],
+        "required_any_tools": ["quote", "market_report"],
         "forbidden_tools": ["channel_ctx", "deep_research", "memory_search"],
         "answer_regex": ["\\bNVDA\\b", "\\b(?:SPY|QQQ|SOXX)\\b", "\\bovernight\\b"],
         "forbidden_answer_regex": ["\\bGTS\\b", "\\bSDNK\\b"],
@@ -1201,7 +1318,7 @@
       "prompt": "SPY price?",
       "description": "Live market-data availability and routing canary.",
       "checks": {
-        "required_tools": ["quote"],
+        "required_any_tools": ["quote", "market_report"],
         "forbidden_tools": ["deep_research"],
         "answer_regex": [
           "\\bSPY\\b",

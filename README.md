@@ -208,6 +208,9 @@ History reuses the bounded Twelve Data/Yahoo recovery path, with unavailable row
 Valuation ranks only the requested basket within each currency, not an inferred global top ten.
 Interpretation, global company discovery, and catalysts still use research.
 Follow-ups retain the referenced list and session; asking to list a watchlist alone does not fetch live prices.
+Tool-loop evidence keeps the original results for diagnostics and citation checks. The model-facing copy
+references exact repeated read-result blocks and refreshes one bounded source ledger instead of stacking
+ledgers each round; distinct facts and errors remain intact. Compaction savings are recorded in run metrics.
 Private rows are eligible only for their owner's snapshot, and guild snapshots accept only opted-in `guild_shared`
 or `lore` rows. Automatic extraction writes durable facts; it does not independently rewrite a prose profile.
 Existing profile notes remain viewable/clearable, and `/memory profile_text:<note>` explicitly replaces a note after

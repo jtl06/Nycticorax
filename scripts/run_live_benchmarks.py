@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 import time
 
-from nycti.bot_support import BENCHMARK_USER_ID, build_isolated_benchmark_context
+from nycti.bot_support import build_isolated_benchmark_context
+from nycti.live_benchmark_scenarios import benchmark_actor_id
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.discord.live_benchmarks import format_live_benchmark_batch_report
@@ -174,9 +175,9 @@ async def _run(args: argparse.Namespace) -> bool:
             reply, metrics = await bot._generate_reply(
                 guild_id=None,
                 channel_id=None,
-                user_id=BENCHMARK_USER_ID,
-                user_name="benchmark",
-                user_global_name="benchmark",
+                user_id=benchmark_actor_id(case.discord.requester),
+                user_name=case.discord.requester,
+                user_global_name=case.discord.requester,
                 mentioned_user_ids=[],
                 prompt=case.prompt,
                 context_lines=[],
@@ -292,6 +293,9 @@ def _write_raw_traces(path: Path, result) -> None:  # type: ignore[no-untyped-de
                 "latency_ms": attempt.latency_ms,
                 "prompt": attempt.case.prompt,
                 "description": attempt.case.description,
+                "scenario_id": attempt.case.scenario_id,
+                "scenario_turn": attempt.case.scenario_turn,
+                "scenario_reply_turn": attempt.case.scenario_reply_turn,
                 "fixture_context": asdict(attempt.case.context),
                 "synthetic_discord": asdict(attempt.case.discord),
                 "image_fixture": attempt.case.image_fixture,

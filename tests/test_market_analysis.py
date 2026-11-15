@@ -80,6 +80,12 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
     def test_analysis_contract_bounds_and_default_quote_compatibility(self):
         import json
         self.assertEqual("quotes", parse_market_report("{}").view)
+        # Responses strict schemas require optional fields with null when unused.
+        live_payload = '{"symbols":["NVDA","AMD"],"session":"latest","view":"quotes","period":null,"display":"image","finish":true}'
+        self.assertEqual("1mo", parse_market_report(live_payload).period)
+        nullable = parse_market_report('{"view":null,"period":null,"session":null,"display":null}')
+        self.assertEqual(("quotes", "1mo", "latest", "image"),
+                         (nullable.view, nullable.period, nullable.session, nullable.display))
         for value in ('{"view":"unknown"}', '{"view":"performance","period":"max"}',
                       '{"view":"drawdown","session":"overnight"}',
                       json.dumps({"view": "performance", "symbols": [f"T{i}" for i in range(21)]})):

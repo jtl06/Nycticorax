@@ -20,7 +20,8 @@ from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
     try_discord_request,
 )
-from nycti.bot_support import BENCHMARK_USER_ID, build_isolated_benchmark_context
+from nycti.bot_support import build_isolated_benchmark_context
+from nycti.live_benchmark_scenarios import benchmark_actor_id
 from nycti.error_debug import send_error_debug_message
 from nycti.live_benchmark_storage import (
     LiveBenchmarkAttemptInput,
@@ -287,9 +288,9 @@ async def _run_suite(
         reply, metrics = await bot._generate_reply(
             guild_id=None,
             channel_id=None,
-            user_id=BENCHMARK_USER_ID,
-            user_name="benchmark",
-            user_global_name="benchmark",
+            user_id=benchmark_actor_id(case.discord.requester),
+            user_name=case.discord.requester,
+            user_global_name=case.discord.requester,
             mentioned_user_ids=[],
             prompt=case.prompt,
             context_lines=[],

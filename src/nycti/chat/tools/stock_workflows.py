@@ -92,8 +92,8 @@ def parse_market_report(arguments: str) -> MarketReportArguments | None:
     display = value.get("display") if value.get("display") is not None else "image"
     if symbols is None or not isinstance(finish, bool) or not isinstance(session, str) or session not in {"latest", "regular", "pre", "post", "overnight"} or not isinstance(display, str) or display not in {"image", "text"}:
         return None
-    view = value.get("view", "quotes")
-    period = value.get("period", "1mo")
+    view = value["view"] if value.get("view") is not None else "quotes"
+    period = value["period"] if value.get("period") is not None else "1mo"
     if not isinstance(view, str) or view not in {"quotes", "performance", "drawdown", "valuation"}:
         return None
     if not isinstance(period, str) or period not in PERIODS:

@@ -7,6 +7,7 @@ from typing import Any
 
 from nycti.live_benchmarks import LiveBenchmarkCase, LiveBenchmarkDiscordMessage
 from nycti.message_context import MessageContextCollector
+from nycti.live_benchmark_scenarios import benchmark_actor_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +38,7 @@ async def build_live_benchmark_message_context(
     def author(name: str) -> Any:
         key = name.casefold()
         if key not in authors:
-            author_id = 90_100 + len(authors)
+            author_id = benchmark_actor_id(name)
             authors[key] = SimpleNamespace(
                 id=author_id,
                 name=name,
@@ -62,7 +63,7 @@ async def build_live_benchmark_message_context(
             resolved=referenced,
             cached_message=referenced,
         )
-    current_author = author("benchmark")
+    current_author = author(case.discord.requester)
     current = SimpleNamespace(
         id=9_999,
         content=case.prompt,

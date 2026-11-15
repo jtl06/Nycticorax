@@ -8,12 +8,11 @@ from nycti.chat.action_confirmation import append_authoritative_action_cards
 from nycti.chat.answer_delivery import normalize_discord_answer
 from nycti.chat.evidence import (
     CitationAudit,
-    EvidenceItem,
     EvidenceLedger,
     build_evidence_ledger,
 )
 from nycti.chat.loop_messages import append_assistant_tool_call_message
-from nycti.chat.orchestrator_support import CURRENT_PRICE_REQUEST_RE, increment_metric
+from nycti.chat.orchestrator_support import increment_metric
 from nycti.chat.run_state import (
     AgentRun,
     AnswerProfile,
@@ -36,17 +35,6 @@ _SOURCE_SECTION_RE = re.compile(
     r"[*_]{0,2}\s*:?\s*[*_]{0,2}(?:\s*(?:[-*]\s*)?"
     r"(?:\[[^\]\n]+\]\(https?://[^\s)]+\)|https?://\S+).*)?$"
 )
-_PRECISE_EVIDENCE_TOOLS = frozenset(
-    {
-        "annual_perf",
-        "browser_extract",
-        "price_hist",
-        "calc",
-        "quote",
-        "url_extract",
-        "yt_transcript",
-    }
-)
 _BROAD_QUOTE_COVERAGE_MIN = 8
 
 
@@ -58,22 +46,13 @@ def append_evidence_guidance(
 ) -> None:
     ledger = build_evidence_ledger(run.outcomes)
     _record_ledger_metrics(ledger, metrics)
-    candidate_items = tuple(
-        item
-        for item in ledger.items
-        if _evidence_guidance_quality(item)
-        > run.guided_evidence_quality.get(item.evidence_id, (-10_000, -1))
-    )
-    if not candidate_items:
+    if not ledger.items:
         return
-    rendered = EvidenceLedger(candidate_items).render_bounded_model_guidance(
+    rendered = ledger.render_bounded_model_guidance(
         include_citations=run.evidence_mode == EvidenceMode.CITED,
     )
     if not rendered.items:
         return
-    for item in rendered.items:
-        run.guided_evidence_ids.add(item.evidence_id)
-        run.guided_evidence_quality[item.evidence_id] = _evidence_guidance_quality(item)
     tool_names = {item.tool_name for item in rendered.items}
     decision_lines = [
         "Tool-result decision: if the successful results cover the request, answer now. Call another tool only "
@@ -93,15 +72,14 @@ def append_evidence_guidance(
         )
     if (
         "web" in tool_names
-        and CURRENT_PRICE_REQUEST_RE.search(request_text)
         and "quote" not in run.successful_tools
         and run.answer_plan is not None
         and "quote" in run.answer_plan.eligible_tool_names
     ):
         decision_lines.append(
-            "This is a current-price request. If the web result names a plausible public ticker, call quote next. "
-            "Do not call url_extract, browser_extract, web, or deep_research merely to recheck that ticker or price; "
-            "quote is the authoritative next step."
+            "For a remaining price or valuation requirement with a plausible ticker, call quote next. "
+            "A search-result URL is not a user-supplied page request. Do not call url_extract merely "
+            "to reconfirm a listing before trying the quote tool."
         )
     quote_coverage = max(
         (
@@ -161,13 +139,17 @@ def append_evidence_guidance(
             "to manufacture a more specific cause. Search again only if the first result failed, used the wrong "
             "company/date, or conflicts with another result."
         )
-    run.messages.append(
-        {"role": "user", "content": rendered.text + "\n\n" + " ".join(decision_lines)}
-    )
-
-
-def _evidence_guidance_quality(item: EvidenceItem) -> tuple[int, int]:
-    return (-item.source_count, int(item.tool_name in _PRECISE_EVIDENCE_TOOLS))
+    content = rendered.text + "\n\n" + " ".join(decision_lines)
+    previous = run.evidence_guidance_message
+    if previous is not None:
+        run.messages[:] = [message for message in run.messages if message is not previous]
+    message: dict[str, object] = {"role": "user", "content": content}
+    run.messages.append(message)
+    run.evidence_guidance_message = message
+    if metrics is not None:
+        metrics["evidence_guidance_chars"] = len(content)
+        if previous is not None and previous.get("content") != content:
+            increment_metric(metrics, "evidence_guidance_refresh_count")
 
 
 def request_answer_repair(

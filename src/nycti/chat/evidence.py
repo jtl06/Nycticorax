@@ -201,10 +201,19 @@ class EvidenceLedger:
             ]
         )
         rendered_items: list[EvidenceItem] = []
+        # Raw tool results retain the facts. Spend the bounded guidance space
+        # on source/ID coverage rather than repeating long excerpts.
+        prefixes = [f"- [{item.evidence_id}] tool={item.tool_name}; source={item.source}; excerpt="
+                    for item in self.items]
+        remaining = max_chars - len("\n".join(lines)) - sum(len(prefix) + 1 for prefix in prefixes)
+        excerpt_limit = max(remaining // len(self.items), 0)
         for item in self.items:
+            excerpt = item.excerpt
+            if len(excerpt) > excerpt_limit:
+                excerpt = excerpt[:max(excerpt_limit - 3, 0)] + ("..." if excerpt_limit >= 3 else "")
             line = (
                 f"- [{item.evidence_id}] tool={item.tool_name}; "
-                f"source={item.source}; excerpt={item.excerpt}"
+                f"source={item.source}; excerpt={excerpt}"
             )
             candidate = "\n".join([*lines, line])
             if len(candidate) > max_chars:

@@ -181,10 +181,11 @@ class LiveBenchmarkDiscordContext:
 
     recent_messages: tuple[LiveBenchmarkDiscordMessage, ...] = ()
     reply_chain: tuple[LiveBenchmarkDiscordMessage, ...] = ()
+    requester: str = "benchmark"
 
     @property
     def is_empty(self) -> bool:
-        return not (self.recent_messages or self.reply_chain)
+        return not (self.recent_messages or self.reply_chain or self.requester != "benchmark")
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +211,7 @@ class LiveBenchmarkCase:
     tool_fixtures: tuple[LiveBenchmarkToolFixture, ...] = ()
     scenario_id: str = ""
     scenario_turn: int = 0
+    scenario_reply_turn: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -768,7 +770,7 @@ async def run_live_benchmark_suite(
             attempts.append(attempt)
             if case.scenario_id:
                 history = scenario_history.setdefault(history_key, [])
-                history.append(("benchmark", case.prompt))
+                history.append((case.discord.requester, case.prompt))
                 history.append(
                     (
                         "Nycti",

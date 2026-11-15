@@ -22,13 +22,14 @@ _CASE_KEYS = frozenset(
         "tool_fixtures",
         "scenario_id",
         "scenario_turn",
+        "scenario_reply_turn",
         "checks",
     }
 )
 _CONTEXT_KEYS = frozenset(
     {"personal_profile", "memories", "memory_snapshot", "market_watchlist"}
 )
-_DISCORD_CONTEXT_KEYS = frozenset({"recent_messages", "reply_chain"})
+_DISCORD_CONTEXT_KEYS = frozenset({"recent_messages", "reply_chain", "requester"})
 _DISCORD_MESSAGE_KEYS = frozenset({"author", "content", "minutes_ago"})
 _CHECK_KEYS = frozenset(
     {
@@ -158,6 +159,7 @@ def _parse_case(value: object, *, index: int, mode_defaults: Mapping):  # type: 
         scenario_turn=(
             _optional_nonnegative_int(raw, "scenario_turn", case_id=case_id) or 0
         ),
+        scenario_reply_turn=_optional_nonnegative_int(raw, "scenario_reply_turn", case_id=case_id) or 0,
     )
 
 
@@ -207,6 +209,10 @@ def _parse_tool_fixtures(value: object | None, *, case_id: str):  # type: ignore
 def _validate_scenario_order(cases: tuple) -> None:  # type: ignore[no-untyped-def]
     expected: dict[str, int] = {}
     for case in cases:
+        if case.scenario_reply_turn and (
+            not case.scenario_id or case.scenario_reply_turn >= case.scenario_turn
+        ):
+            raise ValueError(f"Live benchmark case {case.case_id} must reply to an earlier scenario turn")
         if (case.scenario_id or case.tool_fixtures) and case.mode != "fixtures":
             raise ValueError(
                 f"Live benchmark case {case.case_id} scenarios and tool_fixtures require fixtures mode"
@@ -261,6 +267,9 @@ def _parse_discord_context(value: object | None, *, case_id: str):  # type: igno
     label = f"Live benchmark case {case_id} discord"
     raw = _object(value, label)
     _reject_unknown_keys(raw, _DISCORD_CONTEXT_KEYS, label)
+    requester = _optional_string(raw, "requester") or "benchmark"
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", requester) is None or requester.casefold() == "nycti":
+        raise ValueError(f"{label} requester must be a short synthetic actor label")
     recent_messages = _parse_discord_messages(
         raw.get("recent_messages", []), case_id=case_id, field_name="recent_messages"
     )
@@ -287,6 +296,7 @@ def _parse_discord_context(value: object | None, *, case_id: str):  # type: igno
     return LiveBenchmarkDiscordContext(
         recent_messages=recent_messages,
         reply_chain=reply_chain,
+        requester=requester,
     )
 
 

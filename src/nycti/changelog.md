@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-11-14 - Evidence and conversation regression hardening
+- accept either successful typed market reports or quote lookups in price-only benchmark checks;
+  give the overnight fixture its canonical typed watchlist instead of an unconfigured default.
+- keep one refreshed evidence-guidance block and deduplicate only exact repeated read-result blocks;
+  retain distinct facts, errors, raw outcomes, provenance, tool-call pairs and Responses reasoning state.
+- prefer direct quote lookup for plausible supplied/discovered symbols without a semantic routing regex.
+- add strict nullable-schema/parser contracts and replay coverage for partial quote outages, changing prices,
+  different synthetic members, competing reports and replies to earlier actual reports after unrelated chatter.
+  CLI and Discord benchmark adapters use the same synthetic actor identities.
+
+## 2026-11-14 - Nullable market report arguments
+- accept null optional report view/period fields from Responses strict tool calls as their documented defaults;
+  retain validation for unsupported values and add the exact rejected live payload as a regression.
+- retain full-precision raw benchmark traces without mistaking decimal fractions for Discord identity leaks.
+
 ## 2026-11-13 - Recovered cleanup and market report regressions
 - recover the uncommitted cleanup in a persistent isolated worktree; remove obsolete memory write paths,
   repeated JSON/boolean parsing, Markdown table parsers, changelog forwarding, reply-send duplication,

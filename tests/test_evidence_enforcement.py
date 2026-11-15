@@ -54,7 +54,7 @@ class EvidenceEnforcementTests(unittest.TestCase):
         self.assertIn("if the successful results cover the request, answer now", guidance)
         self.assertEqual(message_count, len(run.messages))
 
-    def test_guidance_marks_only_items_that_fit_and_retries_hidden_items(self) -> None:
+    def test_guidance_covers_sources_in_one_compact_refreshable_block(self) -> None:
         run = _run()
         run.outcomes = [
             ToolOutcome(
@@ -71,22 +71,13 @@ class EvidenceEnforcementTests(unittest.TestCase):
         append_evidence_guidance(run, metrics=None)
 
         all_ids = set(build_evidence_ledger(run.outcomes).evidence_ids)
-        first_guided = set(run.guided_evidence_ids)
         first_message = str(run.messages[-1]["content"])
-        self.assertLess(len(first_guided), len(all_ids))
-        self.assertTrue(all(evidence_id in first_message for evidence_id in first_guided))
-
-        previous_guided = first_guided
+        self.assertTrue(all(evidence_id in first_message for evidence_id in all_ids))
+        self.assertLessEqual(len(build_evidence_ledger(run.outcomes).render_model_guidance()), 6000)
         for _ in range(3):
-            if run.guided_evidence_ids == all_ids:
-                break
             append_evidence_guidance(run, metrics=None)
-            newly_guided = run.guided_evidence_ids - previous_guided
-            next_message = str(run.messages[-1]["content"])
-            self.assertTrue(newly_guided)
-            self.assertTrue(all(evidence_id in next_message for evidence_id in newly_guided))
-            previous_guided = set(run.guided_evidence_ids)
-        self.assertEqual(all_ids, run.guided_evidence_ids)
+        self.assertEqual(2, len(run.messages))
+        self.assertEqual(first_message, str(run.messages[-1]["content"]))
 
     def test_precise_refresh_of_guided_source_is_sent_once(self) -> None:
         run = _run()
@@ -117,13 +108,13 @@ class EvidenceEnforcementTests(unittest.TestCase):
         )
         append_evidence_guidance(run, metrics=None)
 
-        self.assertEqual(original_message_count + 1, len(run.messages))
+        self.assertEqual(original_message_count, len(run.messages))
         refreshed_message = str(run.messages[-1]["content"])
         self.assertIn(evidence_id, refreshed_message)
         self.assertIn("richer verified evidence", refreshed_message)
 
         append_evidence_guidance(run, metrics=None)
-        self.assertEqual(original_message_count + 1, len(run.messages))
+        self.assertEqual(original_message_count, len(run.messages))
 
     def test_guidance_marks_composite_and_annual_results_as_self_contained(self) -> None:
         run = _run()
@@ -165,7 +156,8 @@ class EvidenceEnforcementTests(unittest.TestCase):
         guidance = str(run.messages[-1]["content"])
         self.assertIn("call quote next", guidance)
         self.assertIn("Do not call url_extract", guidance)
-        self.assertIn("quote is the authoritative next step", guidance)
+        self.assertIn("For a remaining price or valuation requirement", guidance)
+        self.assertIn("search-result URL is not a user-supplied page request", guidance)
 
     def test_current_price_guidance_does_not_name_an_unavailable_quote_tool(self) -> None:
         run = _run()
