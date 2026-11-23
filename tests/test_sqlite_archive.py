@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import io
+import gzip
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -70,6 +71,13 @@ def test_verified_roundtrip_and_daily_skip(config, source, tmp_path):
     destination = tmp_path / "restored.db"
     restored = restore(client, config, report["key"], destination)
     assert restored["sha256"] == report["sha256"]
+    assert report["key"].endswith(".db.gz")
+    assert report["stored_bytes"] < restored["bytes"]
+    packed, meta, created = client.objects[report["key"]]
+    legacy = report["key"].removesuffix(".gz")
+    client.objects[legacy] = (gzip.decompress(packed), meta, created)
+    assert restore(client, config, legacy, tmp_path / "legacy.db")["sha256"] == restored["sha256"]
+    del client.objects[legacy]
     assert destination.stat().st_mode & 0o777 == 0o600
     with sqlite3.connect(destination) as connection:
         assert connection.execute("SELECT value FROM facts").fetchone() == ("fixture",)
@@ -110,7 +118,21 @@ def test_unverified_upload_does_not_suppress_backup(config, source):
     body, _, created = client.objects[first]
     client.objects[first] = (body, {}, created)
     assert archive(client, config, source, now=NOW)["verified"]
-    assert len(client.objects) == 2
+    assert list(client.deleted) == [first]
+
+
+def test_daily_and_weekly_restore_points(config, source):
+    client = FakeS3()
+    for age in range(1, 38):
+        key = config.prefix + f"20260901T000000000000Z-{age:032x}.db"
+        client.objects[key] = (b"older", {"verified": "true"}, NOW - timedelta(days=age))
+    archive(client, config, source, now=NOW)
+    dates = [stamp.date() for _, _, stamp in client.objects.values()]
+    ages = [(NOW.date() - date).days for date in dates]
+    assert sorted(age for age in ages if age < 7) == list(range(7))
+    older = [date for date in dates if (NOW.date() - date).days >= 7]
+    assert len(older) == len({date.isocalendar()[:2] for date in older}) == 4
+    assert max(ages) <= 30
 
 
 def test_backup_config_is_opt_in_and_secrets_not_in_repr(config):

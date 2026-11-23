@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from uuid import uuid4
 
@@ -18,7 +20,7 @@ from nycti.db.sqlite_transfer import backup_sqlite, new_destination, _verify_sql
 
 MAX_BYTES = 512 * 1024 * 1024
 DAY = 86400
-KEY_PATTERN = re.compile(r"\d{8}T\d{12}Z-[0-9a-f]{32}\.db")
+KEY_PATTERN = re.compile(r"\d{8}T\d{12}Z-[0-9a-f]{32}\.db(?:\.gz)?")
 
 
 def make_client(config):
@@ -61,19 +63,48 @@ def restore(client, config, key, destination):
             checksum = response.get("Metadata", {}).get("sha256", "")
             if not re.fullmatch(r"[0-9a-f]{64}", checksum):
                 raise ValueError("Backup has no valid checksum")
-            if response.get("ContentLength", MAX_BYTES + 1) > MAX_BYTES:
+            compressed = key.endswith(".gz")
+            wire_limit = MAX_BYTES + (1024 * 1024 if compressed else 0)
+            if not 0 < response.get("ContentLength", 0) <= wire_limit:
                 raise ValueError("Backup exceeds size limit")
             size = 0
-            with temporary.open("wb") as output:
-                for chunk in iter(lambda: body.read(1024 * 1024), b""):
-                    size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise ValueError("Backup exceeds size limit")
-                    output.write(chunk)
-        if size != response["ContentLength"] or digest(temporary) != checksum:
+            reader = gzip.GzipFile(fileobj=body, mode="rb") if compressed else nullcontext(body)
+            try:
+                with reader as stream, temporary.open("wb") as output:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        size += len(chunk)
+                        if size > MAX_BYTES:
+                            raise ValueError("Backup exceeds size limit")
+                        output.write(chunk)
+            except (gzip.BadGzipFile, EOFError) as exc:
+                raise ValueError("Invalid compressed backup") from exc
+        if (not compressed and size != response["ContentLength"]) or digest(temporary) != checksum:
             raise ValueError("Backup content verification failed")
         _verify_sqlite(temporary)
     return {"key": key, "sha256": checksum, "bytes": size, "verified": True}
+
+
+def prune(client, config, existing, now):
+    today = now.astimezone(timezone.utc).date()
+    days = {today}  # The caller just verified today's new snapshot.
+    weeks = set()
+    deleted = 0
+    for item in sorted(existing, key=lambda row: row["LastModified"], reverse=True):
+        stamp = item["LastModified"]
+        if stamp > now:
+            continue
+        date = stamp.astimezone(timezone.utc).date()
+        daily = (today - date).days < 7
+        slots, slot = (days, date) if daily else (weeks, date.isocalendar()[:2])
+        if (stamp >= now - timedelta(days=config.retention_days) and slot not in slots
+                and (daily or len(weeks) < 4)):
+            metadata = client.head_object(Bucket=config.bucket, Key=item["Key"])["Metadata"]
+            if metadata.get("verified") == "true":
+                slots.add(slot)
+                continue
+        client.delete_object(Bucket=config.bucket, Key=item["Key"])
+        deleted += 1
+    return deleted
 
 
 def archive(client, config, source, *, force=False, now=None):
@@ -92,25 +123,24 @@ def archive(client, config, source, *, force=False, now=None):
         size, checksum = local.stat().st_size, digest(local)
         if size > MAX_BYTES:
             raise ValueError("Snapshot exceeds 512 MiB safety limit")
-        key = config.prefix + now.strftime("%Y%m%dT%H%M%S%fZ-") + uuid4().hex + ".db"
-        with local.open("rb") as body:
-            client.put_object(Bucket=config.bucket, Key=key, Body=body, ContentLength=size,
-                              ContentType="application/vnd.sqlite3", Metadata={"sha256": checksum})
+        key = config.prefix + now.strftime("%Y%m%dT%H%M%S%fZ-") + uuid4().hex + ".db.gz"
+        packed = local.with_suffix(".db.gz")
+        with local.open("rb") as src, gzip.open(packed, "wb", compresslevel=6) as dst:
+            shutil.copyfileobj(src, dst)
+        stored = packed.stat().st_size
+        with packed.open("rb") as body:
+            client.put_object(Bucket=config.bucket, Key=key, Body=body, ContentLength=stored,
+                              ContentType="application/gzip", Metadata={"sha256": checksum})
         verified = restore(client, config, key, Path(directory) / "download.db")
         if verified["sha256"] != checksum:
             raise ValueError("Uploaded backup differs from local snapshot")
         # Mark the object only after full download, checksum and SQLite checks succeed.
         client.copy_object(Bucket=config.bucket, Key=key,
                            CopySource={"Bucket": config.bucket, "Key": key},
-                           MetadataDirective="REPLACE", ContentType="application/vnd.sqlite3",
+                           MetadataDirective="REPLACE", ContentType="application/gzip",
                            Metadata={"sha256": checksum, "verified": "true"})
-        cutoff = now - timedelta(days=config.retention_days)
-        pruned = 0
-        for item in existing:
-            if item["LastModified"] < cutoff:
-                client.delete_object(Bucket=config.bucket, Key=item["Key"])
-                pruned += 1
-        return {**verified, "pruned": pruned, "next_seconds": DAY}
+        pruned = prune(client, config, existing, now)
+        return {**verified, "stored_bytes": stored, "pruned": pruned, "next_seconds": DAY}
 
 
 def main():

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-22 - Smaller SQLite backups
+- Compress independent daily snapshots, retaining raw snapshot restore compatibility.
+- Keep seven daily and up to four older weekly restore points within the configured age limit.
+
 ## 2026-11-14 - Evidence and conversation regression hardening
 - accept either successful typed market reports or quote lookups in price-only benchmark checks;
   give the overnight fixture its canonical typed watchlist instead of an unconfigured default.

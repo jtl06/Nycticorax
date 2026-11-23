@@ -107,7 +107,10 @@ Use the bucket's matching access key, endpoint, API bucket name and region as we
 
 Uploads use SQLite's online backup API and private temporary files. Every upload is
 downloaded, SHA-256 checked, and integrity/FK checked before it is marked verified
-and old snapshots are deleted. Retention defaults to 30 days and only touches generated
+and old snapshots are deleted. New objects end in `.db.gz`; restore accepts both
+these and legacy `.db` keys and checks the uncompressed database checksum. Keep
+one snapshot per UTC date for the most recent seven dates, then one verified copy
+per older ISO week (up to four). The maximum age defaults to 30 days. Pruning only touches generated
 snapshot names under the configured prefix, never other objects. Failed or interrupted
 verification does not prune old backups. Rehearsal and production use separate prefixes.
 

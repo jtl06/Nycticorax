@@ -122,7 +122,10 @@ File-backed SQLite can use daily off-volume S3 backups: set `SQLITE_BACKUP_ENABL
 `SQLITE_BACKUP_ENDPOINT` (HTTPS), `SQLITE_BACKUP_BUCKET`, `SQLITE_BACKUP_ACCESS_KEY_ID`,
 and `SQLITE_BACKUP_SECRET_ACCESS_KEY`. `SQLITE_BACKUP_REGION` defaults to `auto`,
 `SQLITE_BACKUP_PREFIX` to `nycti/sqlite/production/`, and `SQLITE_BACKUP_RETENTION_DAYS`
-to 30 (7-90 allowed). The Docker image includes the backup extra; local installs use
+to 30 (maximum snapshot age in days, 7-90 allowed). Keep one snapshot per UTC day
+for the last seven days, then one per older calendar week for up to four weeks within
+that age limit. New snapshots are independent gzip files; legacy raw backups still restore.
+The Docker image includes the backup extra; local installs use
 `pip install '.[backup]'`. Each upload is downloaded and checked before old managed snapshots
 are pruned. The SDK runs in a disposable subprocess, not the idle bot. See the migration
 guide for restore commands and the 24-hour recovery-point limit.
