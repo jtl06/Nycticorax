@@ -11,6 +11,15 @@ from nycti.llm.provider_policy import capabilities_for_base_url
 
 
 class ReasoningRequestTests(unittest.TestCase):
+    def test_sol_medium_request_does_not_send_legacy_token_limit(self) -> None:
+        request = _build_chat_completion_request(model="gpt-6.1-sol", messages=[],
+            max_tokens=700, temperature=0.7, capabilities=capabilities_for_base_url(None),
+            reasoning_effort="medium")
+        self.assertEqual(request["max_completion_tokens"], 700)
+        self.assertEqual(request["reasoning_effort"], "medium")
+        self.assertNotIn("max_tokens", request)
+        self.assertNotIn("temperature", request)
+
     def test_provider_switch_models_have_explicit_pricing(self) -> None:
         self.assertIn("gpt-6.1-terra", DEFAULT_PRICING)
         self.assertIn("gpt-5.6-luna", DEFAULT_PRICING)

@@ -125,6 +125,7 @@ def fallback_text(run: AgentRun, raw_text: str = "") -> str:
         outcome = max(successful_outcomes, key=_fallback_outcome_rank)
         return fallback_tool_result(
             outcome.content,
+            tool_name=outcome.tool_name,
             include_sources=run.evidence_mode == EvidenceMode.CITED,
         )
     return "I couldn't generate a clean reply from that request. Try rephrasing it a bit."

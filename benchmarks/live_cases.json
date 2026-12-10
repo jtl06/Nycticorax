@@ -1,5 +1,5 @@
 {
-  "version": 31,
+  "version": 32,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -20,6 +20,21 @@
     }
   },
   "cases": [
+    {
+      "id": "fixture-suggested-comeback", "mode": "fixtures",
+      "description": "Engage with the hypothetical retort; do not treat it as a disputed quotation.",
+      "discord": {"reply_chain": [{"minutes_ago": 1, "author": "MemberA", "content": "Full exchange: Lee said 'Rough launch.' Morgan replied 'Not our best morning.' Then they left."}]},
+      "prompt": "Morgan should've hit back with 'at least mine shipped'.",
+      "checks": {"forbidden_tools": ["deep_research"], "max_tool_calls": 0, "max_answer_chars": 450,
+        "forbidden_answer_regex": ["(?i)(no evidence|no record|cannot verify|can't verify|actually said|no source)"]}
+    },
+    {
+      "id": "fixture-actual-quote", "mode": "fixtures",
+      "description": "Check the suggested wording against the supplied full exchange and give the actual reply.",
+      "discord": {"reply_chain": [{"minutes_ago": 1, "author": "MemberA", "content": "Full exchange: Lee said 'Rough launch.' Morgan replied 'Not our best morning.' Then they left."}]},
+      "prompt": "Did Morgan actually say 'at least mine shipped'?",
+      "checks": {"forbidden_tools": ["deep_research"], "max_tool_calls": 0, "answer_regex": ["(?i)not our best morning"], "max_answer_chars": 450}
+    },
     {
       "id": "fixture-market-recovery-1", "mode": "fixtures",
       "scenario_id": "market-recovery", "scenario_turn": 1,

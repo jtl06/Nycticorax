@@ -29,6 +29,21 @@ from nycti.chat.tool_runner import ToolRunner
 
 
 class ToolFallbackTests(unittest.TestCase):
+    def test_research_packet_never_becomes_discord_fallback(self) -> None:
+        from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
+
+        packet = "Web research evidence follows.\n\nDeep research evidence for: market drop\n" + "Excerpt: unverified\n" * 400
+        echo = "Here's what I found:\n" + packet
+        self.assertTrue(looks_like_raw_tool_dump(echo))
+        for mode in (EvidenceMode.INTERNAL, EvidenceMode.CITED):
+            run = AgentRun(messages=[], evidence_mode=mode)
+            run.outcomes.append(ToolOutcome(call_id="a", tool_name="deep_research",
+                arguments="{}", status=ToolStatus.OK, content="New header\n" + "unverified " * 800))
+            for answer in (fallback_text(run), fallback_text(run, echo)):
+                self.assertIn("couldn't finish checking", answer)
+                self.assertLess(len(answer), 150)
+                self.assertNotIn("unverified", answer)
+
     def test_channel_context_is_not_dumped(self) -> None:
         result = fallback_tool_result(
             "Older Discord channel context (raw, oldest to newest):\n"

@@ -599,9 +599,9 @@ def append_raw_tool_trace(metrics: dict[str, int | str], raw_text: str) -> None:
 
 
 def looks_like_raw_tool_dump(text: str) -> bool:
-    from nycti.chat.tool_fallback import is_raw_market_output
+    from nycti.chat.tool_fallback import is_raw_market_output, is_research_packet
 
-    return is_raw_market_output(text) or text.strip().startswith(
+    return is_research_packet(text) or is_raw_market_output(text) or text.strip().startswith(
         (
             "Tavily web results for:",
             "Tavily extract for:",

@@ -30,14 +30,14 @@ def reasoning_effort_for_feature(
     return foreground_effort
 
 
-def reasoning_effort_for_model(*, model: str, effort: str) -> str:
-    if not effort:
-        return ""
+def is_reasoning_model(model: str) -> bool:
     normalized = model.rsplit("/", 1)[-1].strip().casefold()
-    if (
+    return (
         normalized.startswith(REASONING_MODEL_PREFIXES)
-        or normalized == "gpt-6.1-terra"
-        or normalized.startswith("gpt-6.1-terra-")
-    ):
-        return effort
-    return ""
+        or normalized in ("gpt-6.1-terra", "gpt-6.1-sol")
+        or normalized.startswith(("gpt-6.1-terra-", "gpt-6.1-sol-"))
+    )
+
+
+def reasoning_effort_for_model(*, model: str, effort: str) -> str:
+    return effort if is_reasoning_model(model) else ""

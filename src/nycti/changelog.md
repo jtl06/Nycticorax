@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-10 - Sol request compatibility
+- Use the supported completion-token limit and configured reasoning effort for GPT-6.1 Sol.
+
+## 2026-12-10 - Keep raw research out of Discord
+- Never use a deep-research evidence packet as the user-facing fallback after a timeout,
+  and reject final replies echoing the internal research wrapper.
+
+## 2026-12-10 - Preserve time for the final answer
+- After two completed model turns and successful tools, start the existing evidence-based
+  final answer if another typical turn no longer fits before the finalization reserve.
+- Add paired suggested-comeback and actual-quotation benchmark cases.
+
 ## 2026-11-22 - Smaller SQLite backups
 - Compress independent daily snapshots, retaining raw snapshot restore compatibility.
 - Keep seven daily and up to four older weekly restore points within the configured age limit.

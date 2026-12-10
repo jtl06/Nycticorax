@@ -35,6 +35,7 @@ class StopReason(StrEnum):
     MODEL_TURN_BUDGET = "model_turn_budget"
     TOOL_CALL_BUDGET = "tool_call_budget"
     DEADLINE = "deadline"
+    FINAL_ANSWER_WINDOW = "final_answer_window"
     PROVIDER_ERROR = "provider_error"
 
 
@@ -179,6 +180,14 @@ class AgentRun:
 
     def can_start_model_turn(self) -> bool:
         return self.model_turns < self.budget.max_model_turns and self.work_seconds_remaining() > 0
+
+    def should_finalize_from_evidence(self) -> bool:
+        if not self.successful_tools or self.model_turns < 2:
+            return False
+        # Use completed logical calls, not their duplicate provider-attempt records.
+        times = [s.latency_ms for s in self.step_records
+                 if s.feature == "chat_reply" and s.status == "ok"]
+        return len(times) >= 2 and self.work_seconds_remaining() * 1000 < sum(times[-2:]) / 2
 
     def remaining_tool_calls(self) -> int:
         """Compatibility alias for the remaining weighted tool budget."""

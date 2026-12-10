@@ -17,7 +17,15 @@ def is_raw_market_output(text: str) -> bool:
     return any(marker in text for marker in RAW_MARKET_MARKERS)
 
 
-def fallback_tool_result(tool_result: str, *, include_sources: bool = False) -> str:
+def is_research_packet(text: str) -> bool:
+    return any(marker in text for marker in (
+        "Web research evidence follows.", "Deep research evidence for:", "Economy-model reduction:",
+    ))
+
+
+def fallback_tool_result(tool_result: str, *, include_sources: bool = False, tool_name: str = "") -> str:
+    if tool_name == "deep_research" or is_research_packet(tool_result):
+        return "I found sources, but couldn't finish checking them well enough to give you a reliable answer."
     if is_raw_market_output(tool_result):
         return "I retrieved market data, but couldn't finish the requested analysis. Please retry."
     if tool_result.startswith("Older Discord channel context (raw"):

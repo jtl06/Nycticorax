@@ -184,6 +184,9 @@ class ChatOrchestrator:
             metrics["market_watchlist_symbols"] = ", ".join(market_watchlist_symbols)
             metrics["required_quote_symbols"] = ", ".join(required_quote_symbols)
         while run.can_start_model_turn():
+            if run.should_finalize_from_evidence():
+                run.stop_reason = StopReason.FINAL_ANSWER_WINDOW
+                break
             run.step = AgentStep.MODEL
             await advance_response_progress(progress, ResponseProgressPhase.MODEL)
             active_output_budget = output_budget_for_run(

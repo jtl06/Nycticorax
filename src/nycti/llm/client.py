@@ -33,6 +33,7 @@ from nycti.llm.provider_attempts import (
 from nycti.llm.provider_settings import FallbackProviderSettings
 from nycti.llm.quota_execution import complete_chat_turn_with_quota
 from nycti.llm.reasoning import (
+    is_reasoning_model,
     reasoning_effort_for_feature as _reasoning_effort_for_feature,
     reasoning_effort_for_model as _reasoning_effort_for_model,
 )
@@ -838,7 +839,7 @@ def _build_chat_completion_request(
 ) -> dict[str, object]:
     provider = capabilities or capabilities_for_base_url("https://openai-compatible.invalid/v1")
     effort = _reasoning_effort_for_model(model=model, effort=reasoning_effort)
-    token_field = "max_completion_tokens" if provider.name == "openai" and model.startswith(("gpt-5", "o1", "o3", "o4")) else "max_tokens"
+    token_field = "max_completion_tokens" if provider.name == "openai" and is_reasoning_model(model) else "max_tokens"
     return {
         "model": model,
         "messages": messages,
