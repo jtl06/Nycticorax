@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-11 - Optional Claude text chat
+- Route GPT-6.1 Sol through Responses so reasoning effort and function tools work together.
+- Add opt-in Opus Medium and Fable Low Fast profiles with a shared, persistent
+  32-day rolling spend limit and the existing provider chain as overflow.
+
 ## 2026-12-10 - Sol request compatibility
 - Use the supported completion-token limit and configured reasoning effort for GPT-6.1 Sol.
 

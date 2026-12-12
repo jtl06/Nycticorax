@@ -66,6 +66,8 @@ ECONOMY_ONLY_FEATURES = frozenset({"ambient_addressedness", "deep_research_plan"
 
 
 class OpenAIClient:
+    claude_budget = None
+
     def __init__(
         self,
         settings: Settings,

@@ -571,6 +571,22 @@ DISCORD_AMBIENT_CHANNEL_IDS=123456789012345678,234567890123456789
 DISCORD_AMBIENT_COOLDOWN_SECONDS=30
 ```
 
+### Optional Claude foreground chat
+
+Keep `ANTHROPIC_CHAT_PROFILE` blank to disable. Set `ANTHROPIC_API_KEY` and
+`ANTHROPIC_CREDIT` (whole monthly dollars, e.g. 200), then select
+`opus-medium` or `fable-low-fast`. Enabling sends ordinary guild text chat,
+including selected context and tool results, to Anthropic. Image input, isolated
+benchmarks and background work stay on their existing routes.
+
+Both profiles share one persistent 32-day spending window at 90% of the configured
+credit. Each request reserves estimated input plus maximum output cost, then
+settles against returned usage. Ambiguous failures retain the hold. On insufficient
+budget or provider failure, the rest of that conversation uses the original
+OpenAI and fallback chain. This is a local estimate, not an organization balance:
+other projects, previously spent credit, provider price changes and stale database
+restores are not covered. Set a dedicated workspace spend limit as a backstop.
+
 ## Useful Commands
 
 - `/benchmark suite [mode:<fixtures|canaries|all>] [case_id] [repeats:<1-3>]`: run real-LLM evaluations

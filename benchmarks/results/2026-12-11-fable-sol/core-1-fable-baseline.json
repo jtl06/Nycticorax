@@ -1,0 +1,59 @@
+{
+  "aggregate": {
+    "attempt_count": 3,
+    "check_max_score": 36,
+    "check_rate": 1.0,
+    "check_score": 36,
+    "error_count": 0,
+    "fail_count": 0,
+    "latency_avg_ms": 1025,
+    "latency_max_ms": 1159,
+    "latency_p50_ms": 1067,
+    "latency_p90_ms": 1159,
+    "model_turns_avg": 1.0,
+    "pass_count": 3,
+    "pass_rate": 1.0,
+    "reply_generation_avg_ms": 1023,
+    "skipped_count": 0,
+    "tokens_avg": 7949,
+    "tool_calls_avg": 0.33
+  },
+  "captured_at": "2026-12-12T03:20:44.024212+00:00",
+  "case_ids": [
+    "fixture-active-watchlist",
+    "fixture-actual-quote",
+    "fixture-suggested-comeback"
+  ],
+  "cases": {
+    "fixture-active-watchlist": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1067,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "fixture-actual-quote": {
+      "attempt_count": 1,
+      "latency_avg_ms": 848,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "fixture-suggested-comeback": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1159,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    }
+  },
+  "manifest_version": 32,
+  "mode": "fixtures",
+  "models": [
+    "claude-fable-5-2"
+  ],
+  "schema_version": 1
+}

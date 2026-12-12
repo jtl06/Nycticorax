@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping
 
 from nycti.discord.invocation import InvocationMode
@@ -225,8 +225,15 @@ class Settings:
     io_max_workers: int = 0
     sqlite_backup: BackupConfig | None = None
     maintenance_mode: bool = False
+    anthropic_api_key: str = field(default="", repr=False)
+    anthropic_credit_usd: int = 0
+    anthropic_chat_profile: str = ""
 
     def __post_init__(self) -> None:
+        if self.anthropic_chat_profile not in ("", "opus-medium", "fable-low-fast"):
+            raise ConfigurationError("Invalid ANTHROPIC_CHAT_PROFILE")
+        if self.anthropic_chat_profile and (not self.anthropic_api_key or self.anthropic_credit_usd <= 0):
+            raise ConfigurationError("Claude requires ANTHROPIC_API_KEY and positive ANTHROPIC_CREDIT")
         if self.sqlite_backup is not None:
             from sqlalchemy.engine import make_url
 
@@ -442,6 +449,9 @@ class Settings:
                 False,
             ),
             openai_chat_model=source.get("OPENAI_CHAT_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini",
+            anthropic_api_key=source.get("ANTHROPIC_API_KEY", "").strip(),
+            anthropic_credit_usd=_parse_int(source, "ANTHROPIC_CREDIT", 0),
+            anthropic_chat_profile=source.get("ANTHROPIC_CHAT_PROFILE", "").strip(),
             openai_quick_model=source.get("OPENAI_QUICK_MODEL", "").strip() or None,
             openai_deep_model=source.get("OPENAI_DEEP_MODEL", "").strip() or None,
             openai_chat_model_fallbacks=_parse_csv(source, "OPENAI_CHAT_MODEL_FALLBACKS"),

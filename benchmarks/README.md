@@ -1,11 +1,14 @@
 # Benchmark Results
 
+- [December 11 Fable Low Fast vs Sol Medium](results/2026-12-11-fable-sol/results.md):
+  three paired repetitions with synthetic conversation context and a frozen watchlist.
+
 - [November 14 live market run](results/2026-11-14-market-live/README.md):
   before/after nullable-tool fix, repeated conversations, real-provider canaries,
   accounted spend, and unabridged raw traces.
 - [Latest results](results/latest/results.md) / [raw traces](results/latest/traces.md).
 
-The archived live run predates manifest version 31. Its failures are preserved,
+The November live run predates manifest version 31. Its failures are preserved,
 not rescored using newer checks. Version 31 accepts successful typed market
 reports for quote requests and supplies a canonical overnight watchlist fixture.
 

@@ -1,0 +1,59 @@
+{
+  "aggregate": {
+    "attempt_count": 3,
+    "check_max_score": 36,
+    "check_rate": 1.0,
+    "check_score": 36,
+    "error_count": 0,
+    "fail_count": 0,
+    "latency_avg_ms": 2285,
+    "latency_max_ms": 2663,
+    "latency_p50_ms": 2507,
+    "latency_p90_ms": 2663,
+    "model_turns_avg": 1.0,
+    "pass_count": 3,
+    "pass_rate": 1.0,
+    "reply_generation_avg_ms": 2284,
+    "skipped_count": 0,
+    "tokens_avg": 3970,
+    "tool_calls_avg": 0.33
+  },
+  "captured_at": "2026-12-12T03:21:28.822739+00:00",
+  "case_ids": [
+    "fixture-active-watchlist",
+    "fixture-actual-quote",
+    "fixture-suggested-comeback"
+  ],
+  "cases": {
+    "fixture-active-watchlist": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2507,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "fixture-actual-quote": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2663,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "fixture-suggested-comeback": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1685,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    }
+  },
+  "manifest_version": 32,
+  "mode": "fixtures",
+  "models": [
+    "gpt-6.1-sol"
+  ],
+  "schema_version": 1
+}

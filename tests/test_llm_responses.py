@@ -10,21 +10,27 @@ from nycti.llm.responses_adapter import (
 
 
 class ResponsesAdapterTests(unittest.TestCase):
-    def test_terra_61_routes_only_on_openai(self) -> None:
-        for model in ("gpt-6.1-terra", "gpt-6.1-terra-2026-10-01", "gpt-5.6-terra"):
+    def test_responses_routes_only_on_openai(self) -> None:
+        for model in ("gpt-6.1-terra", "gpt-6.1-terra-2026-10-01", "gpt-5.6-terra",
+                      "gpt-6.1-sol", "gpt-6.1-sol-2026-10-01"):
             self.assertTrue(should_use_responses_api(provider_name="openai", model=model))
             self.assertFalse(should_use_responses_api(provider_name="api.deepinfra.com", model=model))
         self.assertFalse(should_use_responses_api(provider_name="openai", model="gpt-4.1-nano"))
 
     def test_terra_61_parallel_tool_round_trip(self) -> None:
-        model = "gpt-6.1-terra"
-        client = OpenAIClient(_settings(openai_chat_model=model))
+        self._parallel_tool_round_trip("gpt-6.1-terra", "high")
+
+    def test_sol_medium_parallel_tool_round_trip(self) -> None:
+        self._parallel_tool_round_trip("gpt-6.1-sol", "medium")
+
+    def _parallel_tool_round_trip(self, model, effort):
+        client = OpenAIClient(_settings(openai_chat_model=model, openai_reasoning_effort=effort))
         calls = []
 
         async def fake_create(request_kwargs, **_options):
             calls.append(request_kwargs)
             self.assertEqual(model, request_kwargs["model"])
-            self.assertEqual({"effort": "high"}, request_kwargs["reasoning"])
+            self.assertEqual({"effort": effort}, request_kwargs["reasoning"])
             self.assertNotIn("temperature", request_kwargs)
             return {
                 "model": model, "status": "completed",

@@ -142,7 +142,12 @@ class ChatOrchestrator:
         tools = build_chat_tools(answer_plan.eligible_tool_names, promoted_tool_names=answer_plan.promoted_tool_names)
         available_tool_names = tool_names(tools)
         trace = AgentTrace(enabled=metrics is not None)
-        call_model = partial(call_agent_model, llm_client=self.llm_client)
+        foreground = self.llm_client
+        if (getattr(foreground, "claude_budget", None) is not None and guild_id is not None
+                and chat_model == self.settings.openai_chat_model and tool_runner is None):
+            from nycti.llm.claude_chat import ClaudeChat
+            foreground = ClaudeChat(foreground)
+        call_model = partial(call_agent_model, llm_client=foreground)
         run = AgentRun(
             messages=list(messages),
             request_text=request_text,

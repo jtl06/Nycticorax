@@ -35,8 +35,8 @@ def should_use_responses_api(*, provider_name: str, model: str) -> bool:
     normalized = model.casefold()
     return provider_name == "openai" and (
         normalized.startswith("gpt-5.6")
-        or normalized == "gpt-6.1-terra"
-        or normalized.startswith("gpt-6.1-terra-")
+        or normalized in ("gpt-6.1-terra", "gpt-6.1-sol")
+        or normalized.startswith(("gpt-6.1-terra-", "gpt-6.1-sol-"))
     )
 
 

@@ -47,6 +47,14 @@ async def run() -> None:
         else None
     )
     llm_client = OpenAIClient(settings, token_quota=token_quota)
+    if settings.anthropic_chat_profile:
+        from nycti.llm.claude_budget import WINDOW, ClaudeBudget
+        llm_client.claude_budget = ClaudeBudget(database, settings.anthropic_credit_usd)
+        LOGGER.info(
+            "Claude foreground profile=%s credit_usd=%d rolling_limit_usd=%.2f window_days=%d overflow=%s",
+            settings.anthropic_chat_profile, settings.anthropic_credit_usd,
+            llm_client.claude_budget.limit / 1_000_000, WINDOW // 86400, settings.openai_chat_model,
+        )
     attempt = 1
     while True:
         bot = build_nycti_bot(

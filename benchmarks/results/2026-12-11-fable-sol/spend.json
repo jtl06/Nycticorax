@@ -1,0 +1,208 @@
+[
+  {
+    "batch": "core-1-fable",
+    "side": "fable",
+    "reserved": 422224,
+    "charged": 124624,
+    "effort": "low",
+    "status": 200,
+    "inputs": 7414,
+    "outputs": 75,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-1-fable",
+    "side": "fable",
+    "reserved": 422000,
+    "charged": 126192,
+    "effort": "low",
+    "status": 200,
+    "inputs": 7412,
+    "outputs": 95,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-1-fable",
+    "side": "fable",
+    "reserved": 488912,
+    "charged": 151808,
+    "effort": "low",
+    "status": 200,
+    "inputs": 8693,
+    "outputs": 159,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-1-sol",
+    "side": "sol",
+    "reserved": 121555,
+    "charged": 121555,
+    "effort": "medium",
+    "status": 400
+  },
+  {
+    "batch": "core-1-sol",
+    "side": "sol",
+    "reserved": 122075,
+    "charged": 18600,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 3658,
+    "outputs": 31,
+    "speed": null
+  },
+  {
+    "batch": "core-1-sol",
+    "side": "sol",
+    "reserved": 122005,
+    "charged": 18610,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 3656,
+    "outputs": 33,
+    "speed": null
+  },
+  {
+    "batch": "core-1-sol",
+    "side": "sol",
+    "reserved": 142915,
+    "charged": 22975,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 4481,
+    "outputs": 57,
+    "speed": null
+  },
+  {
+    "batch": "core-2-sol",
+    "side": "sol",
+    "reserved": 122075,
+    "charged": 18520,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 3658,
+    "outputs": 23,
+    "speed": null
+  },
+  {
+    "batch": "core-2-sol",
+    "side": "sol",
+    "reserved": 122005,
+    "charged": 18640,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 3656,
+    "outputs": 36,
+    "speed": null
+  },
+  {
+    "batch": "core-2-sol",
+    "side": "sol",
+    "reserved": 142915,
+    "charged": 22975,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 4481,
+    "outputs": 57,
+    "speed": null
+  },
+  {
+    "batch": "core-2-fable",
+    "side": "fable",
+    "reserved": 422224,
+    "charged": 124384,
+    "effort": "low",
+    "status": 200,
+    "inputs": 7414,
+    "outputs": 72,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-2-fable",
+    "side": "fable",
+    "reserved": 422000,
+    "charged": 125552,
+    "effort": "low",
+    "status": 200,
+    "inputs": 7412,
+    "outputs": 87,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-2-fable",
+    "side": "fable",
+    "reserved": 488912,
+    "charged": 151808,
+    "effort": "low",
+    "status": 200,
+    "inputs": 8693,
+    "outputs": 159,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-3-fable",
+    "side": "fable",
+    "reserved": 422224,
+    "charged": 124544,
+    "effort": "low",
+    "status": 200,
+    "inputs": 7414,
+    "outputs": 74,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-3-fable",
+    "side": "fable",
+    "reserved": 422000,
+    "charged": 125392,
+    "effort": "low",
+    "status": 200,
+    "inputs": 7412,
+    "outputs": 85,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-3-fable",
+    "side": "fable",
+    "reserved": 488912,
+    "charged": 151808,
+    "effort": "low",
+    "status": 200,
+    "inputs": 8693,
+    "outputs": 159,
+    "speed": "fast"
+  },
+  {
+    "batch": "core-3-sol",
+    "side": "sol",
+    "reserved": 122075,
+    "charged": 18560,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 3658,
+    "outputs": 27,
+    "speed": null
+  },
+  {
+    "batch": "core-3-sol",
+    "side": "sol",
+    "reserved": 122005,
+    "charged": 18650,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 3656,
+    "outputs": 37,
+    "speed": null
+  },
+  {
+    "batch": "core-3-sol",
+    "side": "sol",
+    "reserved": 142915,
+    "charged": 22975,
+    "effort": "medium",
+    "status": 200,
+    "inputs": 4481,
+    "outputs": 57,
+    "speed": null
+  }
+]
