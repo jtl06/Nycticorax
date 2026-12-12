@@ -173,7 +173,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_detailed_direct_feedback_queues_correction_memory(self) -> None:
         snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
         schedule = Mock()
-        bot = SimpleNamespace(_schedule_memory_extraction=schedule)
+        bot = SimpleNamespace(_background_memory_writer=SimpleNamespace(schedule=schedule))
         message = SimpleNamespace(
             id=12,
             jump_url="https://discord.com/channels/1/2/12",

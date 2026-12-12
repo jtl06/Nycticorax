@@ -485,18 +485,28 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def _propose_send(self, executor, **options):
+        return await executor.execute(
+            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
+            arguments='{"channel":"123","message":"deploy live"}',
+            guild_id=7, channel_id=99, user_id=1, source_message_id=55, **options,
+        )
+
+    async def _propose_reminder(self, executor, remind_at):
+        return await executor.execute(
+            tool_name=CREATE_REMINDER_TOOL_NAME,
+            arguments=f'{{"message":"check NVDA","remind_at":"{remind_at}"}}',
+            guild_id=7, channel_id=99, user_id=1, source_message_id=55,
+        )
+
+    async def _confirm(self, executor, proposal_id, *, user_id=1):
+        return await executor.confirm_action(proposal_id, guild_id=7, channel_id=99, user_id=user_id)
+
     async def test_send_message_tool_only_creates_a_confirmation_proposal(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
 
-        execution = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
+        execution = await self._propose_send(executor)
 
         self.assertIn("Confirmation required", execution.content)
         self.assertIn("Nothing has been executed", execution.content)
@@ -547,31 +557,12 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_bound_user_confirmation_executes_exact_message_once(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
-        proposal = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-            run_id="run-one",
-            step_index=1,
-        )
+        proposal = await self._propose_send(executor, run_id="run-one", step_index=1)
         proposal_id = proposal.content.split("`")[1]
 
         with self.assertRaises(ActionConfirmationError):
-            await executor.confirm_action(
-                proposal_id,
-                guild_id=7,
-                channel_id=99,
-                user_id=2,
-            )
-        confirmed = await executor.confirm_action(
-            proposal_id,
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-        )
+            await self._confirm(executor, proposal_id, user_id=2)
+        confirmed = await self._confirm(executor, proposal_id)
 
         self.assertIn("Sent confirmed message", confirmed)
         self.assertEqual(channel.messages, ["deploy live"])
@@ -582,27 +573,13 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(allowed_mentions.roles)
             self.assertFalse(allowed_mentions.users)
         with self.assertRaises(ActionConfirmationError):
-            await executor.confirm_action(
-                proposal_id,
-                guild_id=7,
-                channel_id=99,
-                user_id=1,
-            )
+            await self._confirm(executor, proposal_id)
 
     async def test_send_message_proposal_rejects_channel_from_another_guild(self) -> None:
         channel = _FakeSendChannel(guild_id=8)
         executor = self._build_executor(channel)
 
-        execution = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-            run_id="run-one",
-            step_index=1,
-        )
+        execution = await self._propose_send(executor, run_id="run-one", step_index=1)
 
         self.assertIn("unknown, outside this server", execution.content)
         self.assertEqual(channel.messages, [])
@@ -620,14 +597,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                 )
                 executor = self._build_executor(channel)
 
-                execution = await executor.execute(
-                    tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-                    arguments='{"channel":"123","message":"deploy live"}',
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                    source_message_id=55,
-                )
+                execution = await self._propose_send(executor)
 
                 self.assertIn("unavailable to the requester/bot", execution.content)
                 self.assertEqual(0, await executor.action_confirmations.pending_count())
@@ -661,14 +631,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
             ):
                 executor = self._build_executor(channel)
 
-                execution = await executor.execute(
-                    tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-                    arguments='{"channel":"123","message":"deploy live"}',
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                    source_message_id=55,
-                )
+                execution = await self._propose_send(executor)
 
                 self.assertIn("unavailable to the requester/bot", execution.content)
                 self.assertEqual(0, await executor.action_confirmations.pending_count())
@@ -677,23 +640,11 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_revoked_permission_stops_confirmed_send(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
-        proposal = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
+        proposal = await self._propose_send(executor)
         proposal_id = proposal.content.split("`")[1]
         channel.requester_allowed = False
 
-        result = await executor.confirm_action(
-            proposal_id,
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-        )
+        result = await self._confirm(executor, proposal_id)
 
         self.assertIn("can no longer view and send", result)
         self.assertEqual([], channel.messages)
@@ -701,24 +652,12 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_send_confirmation_executes_once(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
-        proposal = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
+        proposal = await self._propose_send(executor)
         proposal_id = proposal.content.split("`")[1]
 
         results = await asyncio.gather(
             *(
-                executor.confirm_action(
-                    proposal_id,
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                )
+                self._confirm(executor, proposal_id)
                 for _ in range(2)
             ),
             return_exceptions=True,
@@ -730,22 +669,10 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_send_error_reports_unknown_and_retains_at_most_once_claim(self) -> None:
         channel = _FakeSendChannel(guild_id=7, send_error=RuntimeError("lost ack"))
         executor = self._build_executor(channel)
-        proposal = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
+        proposal = await self._propose_send(executor)
         proposal_id = proposal.content.split("`")[1]
 
-        result = await executor.confirm_action(
-            proposal_id,
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-        )
+        result = await self._confirm(executor, proposal_id)
 
         self.assertIn("status", result)
         self.assertIn("unknown", result)
@@ -763,24 +690,12 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
         )
         remind_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
 
-        proposal = await executor.execute(
-            tool_name=CREATE_REMINDER_TOOL_NAME,
-            arguments=f'{{"message":"check NVDA","remind_at":"{remind_at}"}}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
+        proposal = await self._propose_reminder(executor, remind_at)
 
         self.assertIn("Action: create reminder", proposal.content)
         self.assertEqual([], reminder_service.created)
         proposal_id = proposal.content.split("`")[1]
-        result = await executor.confirm_action(
-            proposal_id,
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-        )
+        result = await self._confirm(executor, proposal_id)
 
         self.assertIn("Reminder `1` created", result)
         self.assertEqual(1, len(reminder_service.created))
@@ -791,12 +706,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, created["user_id"])
         self.assertEqual(55, created["source_message_id"])
         with self.assertRaises(ActionConfirmationError):
-            await executor.confirm_action(
-                proposal_id,
-                guild_id=7,
-                channel_id=99,
-                user_id=1,
-            )
+            await self._confirm(executor, proposal_id)
 
     async def test_reminder_proposal_requires_requester_and_bot_permissions(self) -> None:
         for requester_allowed, bot_allowed in ((False, True), (True, False)):
@@ -818,14 +728,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                 )
                 remind_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
 
-                execution = await executor.execute(
-                    tool_name=CREATE_REMINDER_TOOL_NAME,
-                    arguments=f'{{"message":"check NVDA","remind_at":"{remind_at}"}}',
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                    source_message_id=55,
-                )
+                execution = await self._propose_reminder(executor, remind_at)
 
                 self.assertIn("cannot view and send here", execution.content)
                 self.assertEqual(0, await executor.action_confirmations.pending_count())
@@ -841,24 +744,12 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
             reminder_service=reminder_service,
         )
         remind_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
-        proposal = await executor.execute(
-            tool_name=CREATE_REMINDER_TOOL_NAME,
-            arguments=f'{{"message":"check NVDA","remind_at":"{remind_at}"}}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
+        proposal = await self._propose_reminder(executor, remind_at)
         proposal_id = proposal.content.split("`")[1]
 
         results = await asyncio.gather(
             *(
-                executor.confirm_action(
-                    proposal_id,
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                )
+                self._confirm(executor, proposal_id)
                 for _ in range(2)
             ),
             return_exceptions=True,
@@ -905,12 +796,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                 if revoke_permission:
                     channel.requester_allowed = False
 
-                result = await executor.confirm_action(
-                    proposal_id,
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                )
+                result = await self._confirm(executor, proposal_id)
 
                 expected = "already passed" if expired else "can no longer view and send"
                 self.assertIn(expected, result)
@@ -1089,6 +975,12 @@ class _FakeTavilyClient:
 
 
 class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def _search(self, executor, arguments):
+        return await executor.execute(
+            tool_name=WEB_SEARCH_TOOL_NAME, arguments=arguments,
+            guild_id=None, channel_id=None, user_id=1, source_message_id=None,
+        )
+
     def _build_executor(self, tavily_client: _FakeTavilyClient) -> ChatToolExecutor:
         return ChatToolExecutor(
             database=SimpleNamespace(),
@@ -1107,14 +999,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        execution = await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments='{"queries":["NVDA earnings","AMD earnings","TSMC guidance"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        execution = await self._search(executor, '{"queries":["NVDA earnings","AMD earnings","TSMC guidance"]}')
 
         self.assertEqual(tavily_client.calls, ["NVDA earnings", "AMD earnings", "TSMC guidance"])
         self.assertEqual(tavily_client.depths, ["basic", "basic", "basic"])
@@ -1126,14 +1011,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments='{"query":"best mechanical keyboard switches"}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        await self._search(executor, '{"query":"best mechanical keyboard switches"}')
 
         self.assertEqual(tavily_client.depths, [None])
 
@@ -1141,17 +1019,10 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        execution = await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments=(
+        execution = await self._search(executor, (
                 '{"queries":["沈阳 暴雨 内涝"],"topic":"general",'
                 '"time_range":"week","country":"china"}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+            ))
 
         self.assertEqual(tavily_client.countries, ["china"])
         self.assertEqual(tavily_client.topics, ["general"])
@@ -1161,14 +1032,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments='{"query":"SPCX ticker SpaceX stock"}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        await self._search(executor, '{"query":"SPCX ticker SpaceX stock"}')
 
         self.assertEqual(tavily_client.depths, ["basic"])
         self.assertEqual(tavily_client.topics, ["finance"])
@@ -1178,14 +1042,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments='{"query":"SpaceX and Tesla combined valuation market cap"}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        await self._search(executor, '{"query":"SpaceX and Tesla combined valuation market cap"}')
 
         self.assertEqual(tavily_client.depths, ["basic"])
         self.assertEqual(tavily_client.topics, ["finance"])
@@ -1195,17 +1052,10 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments=(
+        await self._search(executor, (
                 '{"queries":["Tesla market cap in 2020"],'
                 '"topic":null,"time_range":null}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+            ))
 
         self.assertEqual(tavily_client.depths, ["basic"])
         self.assertEqual(tavily_client.topics, ["finance"])
@@ -1215,17 +1065,10 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments=(
+        await self._search(executor, (
                 '{"queries":["historical SpaceX stock valuation"],'
                 '"topic":null,"time_range":null}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+            ))
 
         self.assertEqual(tavily_client.topics, ["finance"])
         self.assertEqual(tavily_client.time_ranges, [None])
@@ -1234,17 +1077,10 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments=(
+        await self._search(executor, (
                 '{"queries":["Tesla stock valuation five years ago versus the past 3 years"],'
                 '"topic":null,"time_range":null}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+            ))
 
         self.assertEqual(tavily_client.topics, ["finance"])
         self.assertEqual(tavily_client.time_ranges, [None])
@@ -1253,17 +1089,10 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         tavily_client = _FakeTavilyClient()
         executor = self._build_executor(tavily_client)
 
-        execution = await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments=(
+        execution = await self._search(executor, (
                 '{"query":"Palworld 1.0 status July 2026",'
                 '"topic":"news","time_range":"month"}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+            ))
 
         self.assertEqual(tavily_client.depths, ["basic"])
         self.assertEqual(tavily_client.topics, ["news"])
@@ -1276,14 +1105,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         executor = self._build_executor(tavily_client)
 
         started_at = time.perf_counter()
-        await executor.execute(
-            tool_name=WEB_SEARCH_TOOL_NAME,
-            arguments='{"queries":["one","two","three"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        await self._search(executor, '{"queries":["one","two","three"]}')
         elapsed = time.perf_counter() - started_at
 
         self.assertLess(elapsed, 0.12)

@@ -4,36 +4,24 @@ import argparse
 import asyncio
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from functools import partial
 import json
-import os
 from pathlib import Path
 import subprocess
-import tempfile
-import time
 
-from nycti.bot_support import build_isolated_benchmark_context
-from nycti.live_benchmark_scenarios import benchmark_actor_id
-from nycti.config import Settings
-from nycti.db.session import Database
 from nycti.discord.live_benchmarks import format_live_benchmark_batch_report
 from nycti.live_benchmarks import (
-    LIVE_BENCHMARK_FIXTURE_NOW,
-    LiveBenchmarkCase,
-    LiveBenchmarkExecution,
     LiveBenchmarkMode,
-    build_live_benchmark_fixture_tool_runner,
-    load_live_benchmark_image_data_uri,
     load_live_benchmark_manifest,
     run_live_benchmark_suite,
 )
-from nycti.live_benchmark_discord import build_live_benchmark_message_context
+from nycti.live_benchmark_discord import execute_benchmark_case
 from nycti.live_benchmark_baseline import (
     compare_live_benchmark_baseline,
     load_live_benchmark_baseline,
     write_live_benchmark_baseline,
 )
-from nycti.llm.client import OpenAIClient
-from nycti.runtime import build_nycti_bot
+from nycti.runtime import isolated_bot
 
 
 def main() -> None:
@@ -124,140 +112,43 @@ async def _run(args: argparse.Namespace) -> bool:
                 case for case in manifest.cases if case.case_id in requested_case_ids
             ),
         )
-    with tempfile.TemporaryDirectory(prefix="nycti-bench-") as temp_dir:
-        base_settings = _load_settings_with_database(
-            f"sqlite+aiosqlite:///{temp_dir}/benchmark.db"
+    async with isolated_bot(
+        model=args.model, reasoning_effort=args.reasoning_effort, service_tier=args.service_tier,
+    ) as bot:
+        result = await run_live_benchmark_suite(
+            execute_case=partial(execute_benchmark_case, bot, manifest),
+            manifest=manifest,
+            mode=args.mode,
+            repeats=args.repeats,
         )
-        settings = replace(
-            base_settings,
-            database_url=f"sqlite+aiosqlite:///{temp_dir}/benchmark.db",
-            error_debug_channel_id=None,
-            persist_bad_bot_diagnostics=False,
-            openai_daily_token_budgets=(),
-            openai_daily_token_fallback_model=None,
-            openai_daily_token_fallback_reasoning_effort=None,
-            openai_chat_model=args.model or base_settings.openai_chat_model,
-            openai_reasoning_effort=(
-                args.reasoning_effort or base_settings.openai_reasoning_effort
-            ),
-            openai_service_tier=(
-                args.service_tier
-                if args.service_tier is not None
-                else base_settings.openai_service_tier
-            ),
-        )
-        database = Database(settings)
-        await database.init_models()
-        llm_client = OpenAIClient(settings)
-        bot = build_nycti_bot(settings=settings, database=database, llm_client=llm_client)
-
-        async def execute_case(case: LiveBenchmarkCase) -> LiveBenchmarkExecution:
-            case_started_at = time.perf_counter()
-            fixture_now = (
-                LIVE_BENCHMARK_FIXTURE_NOW
-                if case.mode == LiveBenchmarkMode.FIXTURES
-                else None
+        _write_results(args.results, result)
+        _write_raw_traces(args.traces, result)
+        comparison_passed = True
+        if args.write_baseline:
+            write_live_benchmark_baseline(args.write_baseline, result)
+            print(f"baseline_written={args.write_baseline}")
+        if args.compare_baseline:
+            comparison = compare_live_benchmark_baseline(
+                result,
+                load_live_benchmark_baseline(args.compare_baseline),
+                latency_tolerance=args.latency_tolerance_percent / 100,
             )
-            message_context = await build_live_benchmark_message_context(
-                case,
-                template_collector=getattr(bot, "_message_context_collector", None),
-                now=fixture_now or datetime.now(timezone.utc),
-            )
-            image_data_uri = load_live_benchmark_image_data_uri(manifest, case)
-            image_attachment_urls = list(message_context.image_attachment_urls)
-            if image_data_uri:
-                image_attachment_urls.append(image_data_uri)
-            image_context_lines = list(message_context.image_context_lines)
-            if image_data_uri:
-                image_context_lines.append(
-                    "- attached benchmark image: packaged vision fixture"
-                )
-            reply, metrics = await bot._generate_reply(
-                guild_id=None,
-                channel_id=None,
-                user_id=benchmark_actor_id(case.discord.requester),
-                user_name=case.discord.requester,
-                user_global_name=case.discord.requester,
-                mentioned_user_ids=[],
-                prompt=case.prompt,
-                context_lines=[],
-                image_attachment_urls=image_attachment_urls,
-                image_context_lines=image_context_lines,
-                source_message_id=None,
-                request_started_at=time.perf_counter(),
-                collect_latency_debug=True,
-                include_memories=False,
-                tool_runner=(
-                    build_live_benchmark_fixture_tool_runner(case.tool_fixtures, market_watchlist_symbols=tuple(
-                        s.strip() for s in case.context.market_watchlist.split(",") if s.strip()))
-                    if case.mode == LiveBenchmarkMode.FIXTURES
-                    else None
-                ),
-                isolated_benchmark=True,
-                isolated_benchmark_now=fixture_now,
-                isolated_benchmark_context=build_isolated_benchmark_context(
-                    now=fixture_now,
-                    personal_profile_block=case.context.personal_profile,
-                    memories_block=case.context.memories,
-                    memory_snapshot_block=case.context.memory_snapshot,
-                    market_watchlist_block=case.context.market_watchlist,
-                ),
-                isolated_benchmark_context_lines=list(
-                    message_context.context_lines
-                ),
-            )
-            combined_metrics = {
-                **(message_context.timing_metrics or {}),
-                **(metrics or {}),
-            }
-            combined_metrics["context_fetch_ms"] = (
-                message_context.timing_metrics or {}
-            ).get("ctx_discord_ms", 0)
-            combined_metrics["end_to_end_ms"] = max(
-                round((time.perf_counter() - case_started_at) * 1000),
-                0,
-            )
-            return LiveBenchmarkExecution(answer=reply, metrics=combined_metrics)
-
-        try:
-            result = await run_live_benchmark_suite(
-                execute_case=execute_case,
-                manifest=manifest,
-                mode=args.mode,
-                repeats=args.repeats,
-            )
-            _write_results(args.results, result)
-            _write_raw_traces(args.traces, result)
-            comparison_passed = True
-            if args.write_baseline:
-                write_live_benchmark_baseline(args.write_baseline, result)
-                print(f"baseline_written={args.write_baseline}")
-            if args.compare_baseline:
-                comparison = compare_live_benchmark_baseline(
-                    result,
-                    load_live_benchmark_baseline(args.compare_baseline),
-                    latency_tolerance=args.latency_tolerance_percent / 100,
-                )
-                comparison_passed = comparison.passed
-                print(
-                    "baseline_comparison="
-                    + ("pass" if comparison.passed else "fail")
-                )
-                for failure in comparison.failures:
-                    print(f"baseline_regression={failure}")
-                for notice in comparison.notices:
-                    print(f"baseline_note={notice}")
+            comparison_passed = comparison.passed
             print(
-                f"batch={result.batch_id} attempts={len(result.attempts)} "
-                f"pass={result.count('pass')} fail={result.count('fail')} "
-                f"error={result.count('error')} skip={result.count('skip')} "
-                f"runtime_s={result.latency_ms / 1000:.1f}"
+                "baseline_comparison="
+                + ("pass" if comparison.passed else "fail")
             )
-            return comparison_passed
-        finally:
-            await bot.close()
-            await database.engine.dispose()
-            await _close_llm_client(llm_client)
+            for failure in comparison.failures:
+                print(f"baseline_regression={failure}")
+            for notice in comparison.notices:
+                print(f"baseline_note={notice}")
+        print(
+            f"batch={result.batch_id} attempts={len(result.attempts)} "
+            f"pass={result.count('pass')} fail={result.count('fail')} "
+            f"error={result.count('error')} skip={result.count('skip')} "
+            f"runtime_s={result.latency_ms / 1000:.1f}"
+        )
+        return comparison_passed
 
 
 def _write_results(path: Path, result) -> None:  # type: ignore[no-untyped-def]
@@ -332,26 +223,6 @@ def _revision() -> str:
         text=True,
     ).stdout.strip()
     return f"{commit} + working tree" if dirty else commit
-
-
-def _load_settings_with_database(database_url: str) -> Settings:
-    previous = os.environ.get("DATABASE_URL")
-    os.environ["DATABASE_URL"] = database_url
-    try:
-        return Settings.from_env()
-    finally:
-        if previous is None:
-            os.environ.pop("DATABASE_URL", None)
-        else:
-            os.environ["DATABASE_URL"] = previous
-
-
-async def _close_llm_client(client: OpenAIClient) -> None:
-    await client.client.close()
-    if client.embedding_client is not client.client:
-        await client.embedding_client.close()
-    if client.fallback_client is not None:
-        await _close_llm_client(client.fallback_client)
 
 
 if __name__ == "__main__":

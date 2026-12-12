@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+from collections import ChainMap
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
+import os
+import tempfile
+
 from nycti.bot import NyctiBot
 from nycti.browser import BrowserClient
 from nycti.channel_aliases import ChannelAliasService
@@ -66,3 +73,35 @@ def build_nycti_bot(
         reminder_service=ReminderService(),
         procedure_memory_service=procedure_memory_service,
     )
+
+
+@asynccontextmanager
+async def isolated_bot(
+    *, model: str | None = None, reasoning_effort: str | None = None, service_tier: str | None = None,
+) -> AsyncIterator[NyctiBot]:
+    """Run a benchmark or smoke request without touching the configured database."""
+    async with AsyncExitStack() as stack:
+        directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="nycti-test-"))
+        # Settings loads .env lazily. Overlay the database without changing process state.
+        base = Settings.from_env(ChainMap({"DATABASE_URL": f"sqlite+aiosqlite:///{directory}/test.db"}, os.environ))
+        settings = replace(
+            base, error_debug_channel_id=None, persist_bad_bot_diagnostics=False,
+            openai_daily_token_budgets=(), openai_daily_token_fallback_model=None,
+            openai_daily_token_fallback_reasoning_effort=None,
+            openai_chat_model=model or base.openai_chat_model,
+            openai_reasoning_effort=reasoning_effort or base.openai_reasoning_effort,
+            openai_service_tier=service_tier if service_tier is not None else base.openai_service_tier,
+        )
+        database = Database(settings)
+        stack.push_async_callback(database.engine.dispose)
+        await database.init_models()
+        client = OpenAIClient(settings)
+        current: OpenAIClient | None = client
+        while current is not None:
+            stack.push_async_callback(current.client.close)
+            if current.embedding_client is not current.client:
+                stack.push_async_callback(current.embedding_client.close)
+            current = current.fallback_client
+        bot = build_nycti_bot(settings=settings, database=database, llm_client=client)
+        stack.push_async_callback(bot.close)
+        yield bot

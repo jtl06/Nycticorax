@@ -2,10 +2,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import time
 from types import SimpleNamespace
 from typing import Any
 
-from nycti.live_benchmarks import LiveBenchmarkCase, LiveBenchmarkDiscordMessage
+from nycti.bot_support import build_isolated_benchmark_context
+from nycti.live_benchmarks import (
+    LIVE_BENCHMARK_FIXTURE_NOW,
+    LiveBenchmarkCase,
+    LiveBenchmarkDiscordMessage,
+    LiveBenchmarkExecution,
+    LiveBenchmarkManifest,
+    LiveBenchmarkMode,
+    build_live_benchmark_fixture_tool_runner,
+    load_live_benchmark_image_data_uri,
+)
+from nycti.timing import elapsed_ms
 from nycti.message_context import MessageContextCollector
 from nycti.live_benchmark_scenarios import benchmark_actor_id
 
@@ -16,6 +28,65 @@ class LiveBenchmarkMessageContext:
     image_attachment_urls: tuple[str, ...] = ()
     image_context_lines: tuple[str, ...] = ()
     timing_metrics: dict[str, int] | None = None
+
+
+async def execute_benchmark_case(bot: Any, manifest: LiveBenchmarkManifest, case: LiveBenchmarkCase) -> LiveBenchmarkExecution:
+    case_started_at = time.perf_counter()
+    fixture_now = (
+        LIVE_BENCHMARK_FIXTURE_NOW
+        if case.mode == LiveBenchmarkMode.FIXTURES
+        else None
+    )
+    message_context = await build_live_benchmark_message_context(
+        case,
+        template_collector=getattr(bot, "_message_context_collector", None),
+        now=fixture_now or datetime.now(timezone.utc),
+    )
+    image_data_uri = load_live_benchmark_image_data_uri(manifest, case)
+    image_attachment_urls = list(message_context.image_attachment_urls)
+    image_context_lines = list(message_context.image_context_lines)
+    if image_data_uri:
+        image_attachment_urls.append(image_data_uri)
+        image_context_lines.append(
+            "- attached benchmark image: packaged vision fixture"
+        )
+    reply, metrics = await bot._generate_reply(
+        guild_id=None,
+        channel_id=None,
+        user_id=benchmark_actor_id(case.discord.requester),
+        user_name=case.discord.requester,
+        user_global_name=case.discord.requester,
+        mentioned_user_ids=[],
+        prompt=case.prompt,
+        context_lines=[],
+        image_attachment_urls=image_attachment_urls,
+        image_context_lines=image_context_lines,
+        source_message_id=None,
+        request_started_at=time.perf_counter(),
+        collect_latency_debug=True,
+        include_memories=False,
+        tool_runner=(
+            build_live_benchmark_fixture_tool_runner(case.tool_fixtures, market_watchlist_symbols=tuple(
+                s.strip() for s in case.context.market_watchlist.split(",") if s.strip()))
+            if case.mode == LiveBenchmarkMode.FIXTURES
+            else None
+        ),
+        isolated_benchmark=True,
+        isolated_benchmark_now=fixture_now,
+        isolated_benchmark_context=build_isolated_benchmark_context(
+            now=fixture_now,
+            personal_profile_block=case.context.personal_profile,
+            memories_block=case.context.memories,
+            memory_snapshot_block=case.context.memory_snapshot,
+            market_watchlist_block=case.context.market_watchlist,
+        ),
+        isolated_benchmark_context_lines=list(message_context.context_lines),
+    )
+    timings = message_context.timing_metrics or {}
+    combined_metrics = {**timings, **(metrics or {})}
+    combined_metrics["context_fetch_ms"] = timings.get("ctx_discord_ms", 0)
+    combined_metrics["end_to_end_ms"] = elapsed_ms(case_started_at)
+    return LiveBenchmarkExecution(answer=reply, metrics=combined_metrics)
 
 
 async def build_live_benchmark_message_context(

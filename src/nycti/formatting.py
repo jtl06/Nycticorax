@@ -5,6 +5,8 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
+
+from nycti.timing import CONTEXT_PROFILE_TIMING_PARTS
 from nycti.markdown_tables import (
     is_table_header as _looks_like_markdown_table_header,
     is_table_row as _looks_like_table_row,
@@ -107,29 +109,7 @@ def format_latency_debug_block(metrics: Mapping[str, int | str]) -> str:
         "chat_total_tokens",
         "end_to_end_ms",
         "context_fetch_ms",
-        "ctx_discord_ms",
-        "ctx_recent_ms",
-        "ctx_reply_ms",
-        "ctx_links_ms",
-        "ctx_anchor_ms",
-        "ctx_msg_format_ms",
-        "ctx_member_write_ms",
-        "ctx_prepare_ms",
-        "ctx_tz_ms",
-        "ctx_mem_flag_ms",
-        "ctx_profile_ms",
-        "ctx_snapshot_ms",
-        "ctx_watchlist_ms",
-        "ctx_chan_alias_ms",
-        "ctx_member_alias_ms",
-        "ctx_member_ids_ms",
-        "ctx_procedure_ms",
-        "ctx_related_auth_ms",
-        "ctx_embed_ms",
-        "ctx_mem_query_ms",
-        "ctx_related_mem_ms",
-        "ctx_prepare_format_ms",
-        "ctx_prompt_ms",
+        *CONTEXT_PROFILE_TIMING_PARTS,
         "channel_context_mode",
         "channel_context_multiplier",
         "channel_context_status",

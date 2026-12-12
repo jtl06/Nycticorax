@@ -162,30 +162,17 @@ def format_available_tool_guidance(
     required_quote_symbols: tuple[str, ...] = (),
 ) -> str:
     names = ", ".join(sorted(available_tool_names)) if available_tool_names else "(none)"
-    promoted_set = {
-        name for name in promoted_tool_names if name in available_tool_names
-    }
-    market_guidance = bool(
-        promoted_set
-        & {
-            STOCK_QUOTE_TOOL_NAME,
-            PRICE_HISTORY_TOOL_NAME,
-            ANNUAL_PERFORMANCE_TOOL_NAME,
-        }
-        or market_watchlist_symbols
-        or required_quote_symbols
-    )
-    web_guidance = WEB_SEARCH_TOOL_NAME in promoted_set or market_guidance
-    url_guidance = EXTRACT_URL_TOOL_NAME in promoted_set
-    channel_guidance = GET_CHANNEL_CONTEXT_TOOL_NAME in promoted_set
+    promoted = [name for name in promoted_tool_names if name in available_tool_names]
+    market_tools = {STOCK_QUOTE_TOOL_NAME, PRICE_HISTORY_TOOL_NAME, ANNUAL_PERFORMANCE_TOOL_NAME}
+    market_guidance = bool(market_watchlist_symbols or required_quote_symbols or market_tools.intersection(promoted))
+    web_guidance = WEB_SEARCH_TOOL_NAME in promoted or market_guidance
+    url_guidance = EXTRACT_URL_TOOL_NAME in promoted
     lines = [
         "Available tools this turn:\n"
         f"- {names}",
         "Answer when the supplied information covers the request. Call tools only to fill a material gap; "
-        "batch independent reads. Stop when the requested facts are supported. "
-        "Do not repeat calls or emit textual/XML markup.",
+        "batch independent reads. Never emit textual/XML tool markup.",
     ]
-    promoted = [name for name in promoted_tool_names if name in available_tool_names]
     if promoted:
         lines.append(
             "Likely relevant (nonbinding hint): "
@@ -226,37 +213,26 @@ def format_available_tool_guidance(
             "Deep mode gives more room for careful work, not a required tool sequence. Use direct tools in "
             "parallel for independent inputs. Use deep_research only for a complex web question."
         )
-    if STOCK_QUOTE_TOOL_NAME in available_tool_names and market_guidance:
-        lines.append(
-            "An all-caps ticker-form token in a stock or price request is an explicit ticker even without '$': call "
-            "quote before web. Use web first only to resolve an unnamed company's listing, find catalysts, or fill "
-            "fields missing from quote."
-        )
     if WEB_SEARCH_TOOL_NAME in available_tool_names and web_guidance:
         lines.extend(
             [
-                "For live/current asks such as 'how did X do today', news, releases, schedules, IPO/public status, "
-                "or valuation, use web instead of model memory and compare dates.",
-                "For volatile company-status facts, use current evidence. For earnings, prefer investor-relations "
-                "releases, SEC filings, or transcripts; never construct source URLs.",
+                "For live/current asks ('how did X do today', IPO/public status, schedules) and volatile company-status facts, "
+                "use current evidence, not model memory. Prefer investor-relations releases, filings or transcripts for earnings.",
                 "For requested local or non-English research, query in that language, set country to the English "
                 "country name with topic=general, and translate the evidence.",
-                "For market or sector catalysts, use topic=finance and prefer established financial/news sources.",
+                "For catalysts use topic=finance and established news sources. Separate facts from forecasts. "
+                "For deals or control, do not infer what transferred unless evidence says so; label predictions.",
             ]
         )
     if STOCK_QUOTE_TOOL_NAME in available_tool_names and market_guidance:
         lines.append(
-            "For current price asks with a ticker-form symbol, call quote directly, even if unfamiliar. "
+            "For current price asks with a ticker-form symbol, call quote before web. All caps in a stock "
+            "request is an explicit ticker even without '$'. "
             "Treat 'what's AAPL?' or 'what's USD/JPY?' as a quote unless clearly definitional. Pass FX pairs as "
             "BASE/QUOTE. Batch all known requested symbols. For a company name without a ticker, verify its public "
-            "listing with web; never invent a symbol by uppercasing the company name. Trust quote identity and time."
-        )
-        lines.append(
-            "If a batched quote is partial, retry only the failed symbols once before answering."
-        )
-        lines.append(
-            "Quote answers: lead with symbol, active-session price, and percent move. For baskets, cover all "
-            "requested symbols and name leaders/laggards."
+            "listing with web; never invent a symbol by uppercasing the company name. Trust quote identity and time. "
+            "For partial quotes retry only the failed symbols once. Lead with symbol, session price and percent move; "
+            "cover the basket and name leaders/laggards."
         )
         if market_watchlist_symbols:
             lines.append(
@@ -285,17 +261,13 @@ def format_available_tool_guidance(
         )
         if WEB_SEARCH_TOOL_NAME in available_tool_names:
             lines.append(
-                "For one company use one batched web request in "
+                "For a single-company catalyst use one batched web request in "
                 "the same turn: one catalyst and one same-session market or sector query. If no catalyst surfaces, "
                 "say so; do not search again merely to force a cause. For groups, establish breadth and cause via "
                 "benchmark, constituents, and search. Request both in the same turn when possible; over 10 symbols, "
                 "use multiple disjoint quote calls in that same turn. Do not generalize one company/article."
             )
-    if market_guidance and available_tool_names & {
-        STOCK_QUOTE_TOOL_NAME,
-        PRICE_HISTORY_TOOL_NAME,
-        ANNUAL_PERFORMANCE_TOOL_NAME,
-    }:
+    if market_guidance and market_tools & available_tool_names:
         lines.append(
             "Use the market tool matching the requested horizon. Do not add a current quote to a historical or "
             "annual result unless the user requested current data or the specialized result is incomplete."
@@ -314,26 +286,17 @@ def format_available_tool_guidance(
             "For combined public/private valuations, combine market data with a current sourced private valuation; "
             "ignore token pages unless the user asks about a token."
         )
-    if WEB_SEARCH_TOOL_NAME in available_tool_names and web_guidance:
+    if url_guidance:
+        lines.append("For an exact URL, extract it before broad search; never invent source URLs.")
+    if GET_CHANNEL_CONTEXT_TOOL_NAME in promoted:
         lines.append(
-            "Separate facts from forecasts. For deals or control, do not infer what transferred unless evidence says "
-            "so; label predictions."
-        )
-    if EXTRACT_URL_TOOL_NAME in available_tool_names and url_guidance:
-        lines.append("For an exact URL, extract it before broad search; do not guess or construct a source URL.")
-    if GET_CHANNEL_CONTEXT_TOOL_NAME in available_tool_names and channel_guidance:
-        lines.extend(
-            [
-                "For quote or attribution questions about Discord conversation, treat human messages as the source. "
-                "A prior Nycti paraphrase is not proof that another member said it.",
-            ]
+            "For Discord attribution treat human messages as the source. A prior Nycti paraphrase is not proof."
         )
     if (
         BROWSER_EXTRACT_TOOL_NAME in available_tool_names
-        and (BROWSER_EXTRACT_TOOL_NAME in promoted_set or url_guidance)
+        and (BROWSER_EXTRACT_TOOL_NAME in promoted or url_guidance)
     ):
         lines.append("Use browser_extract only after normal url_extract fails on a JavaScript-heavy or blocked page.")
-    lines.append("Use the provided local date/time for freshness and relative dates.")
     action_tools = sorted(available_tool_names & ACTION_TOOL_NAMES)
     if "watchlist" in available_tool_names:
         lines.append(
@@ -345,10 +308,7 @@ def format_available_tool_guidance(
         )
     if "market_report" in available_tool_names and market_guidance:
         lines.append(
-            "For a simple market/watchlist price update, prefer market_report: empty symbols uses the saved list; "
-            "explicit symbols select the requested subset. Follow the tool's session-selection contract. The server prints exact "
-            "prices and colored direction markers. For mixed research, discuss only the additional analysis; "
-            "the rendered rows and watchlist receipt are delivered automatically, so do not repeat or rewrite them."
+            "Market reports render automatically. For mixed requests add only analysis; don't repeat rows or receipts."
         )
     if action_tools:
         lines.append(

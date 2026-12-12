@@ -1,22 +1,7 @@
 import unittest
-import sys
-import types
 from types import SimpleNamespace
 
 from nycti.formatting import IMAGE_ANALYSIS_UNAVAILABLE, NO_IMAGE_ANALYSIS
-
-fake_openai = types.ModuleType("openai")
-
-
-class AsyncOpenAI:  # pragma: no cover - import shim for unit tests
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.embeddings = types.SimpleNamespace(create=None)
-        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=None))
-
-
-fake_openai.AsyncOpenAI = AsyncOpenAI
-sys.modules.setdefault("openai", fake_openai)
 
 from nycti.llm.client import LLMResult, LLMUsage
 from nycti.vision import VisionContextService

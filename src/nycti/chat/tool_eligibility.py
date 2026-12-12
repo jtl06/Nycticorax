@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 
 from nycti.chat.run_state import (
@@ -81,84 +82,38 @@ def select_answer_plan(
     default_budget: AgentBudget | None = None,
     depth_override: AnswerProfile | str | None = None,
 ) -> tuple[AnswerPlan, AgentPermissions]:
-    base_budget = default_budget or AgentBudget()
-    profile, reason, explicit = _select_profile(
-        request_text=request_text,
-        depth_override=depth_override,
-    )
-    tool_request_text = request_text
-    depth_match = DEPTH_OVERRIDE_RE.match(request_text)
-    if depth_match is not None:
-        tool_request_text = DEPTH_OVERRIDE_RE.sub("", request_text, count=1).strip()
-    promoted_tools = list(_promote_read_tools(tool_request_text))
-    if profile == AnswerProfile.DEEP and DEEP_RESEARCH_TOOL_NAME not in promoted_tools:
-        promoted_tools.insert(0, DEEP_RESEARCH_TOOL_NAME)
-    promoted = tuple(promoted_tools)
-    selected = set(READ_ONLY_TOOL_NAMES)
+    match = DEPTH_OVERRIDE_RE.match(request_text)
+    override = match.group(1) if match else depth_override
+    raw = str(override).strip().casefold() if override is not None else ""
+    explicit = raw in {"auto", *AnswerProfile}
+    profile = AnswerProfile(raw) if explicit and raw != "auto" else AnswerProfile.GROUNDED
+    promoted = _promote_read_tools(request_text)
+    if profile == AnswerProfile.DEEP:
+        promoted = (DEEP_RESEARCH_TOOL_NAME, *promoted)
+    selected = READ_ONLY_TOOL_NAMES
     # Guild-only tools include server-validated action proposals and local
     # response-quality feedback. Prompt meaning never grants write authority;
     # explicit confirmation mints external-action capabilities. Watchlist edits
     # are separately constrained to the caller's opted-in personal settings.
     if guild_id is not None:
-        selected.update(
-            {
-                CREATE_REMINDER_TOOL_NAME,
-                REPORT_RESPONSE_ISSUE_TOOL_NAME,
-                SEND_CHANNEL_MESSAGE_TOOL_NAME,
-                "watchlist",
-            }
-        )
+        selected = selected.union({
+            CREATE_REMINDER_TOOL_NAME, REPORT_RESPONSE_ISSUE_TOOL_NAME, SEND_CHANNEL_MESSAGE_TOOL_NAME, "watchlist",
+        })
 
     plan = AnswerPlan(
         profile=profile,
-        eligible_tool_names=frozenset(selected),
-        budget=_profile_budget(profile, base_budget),
+        eligible_tool_names=selected,
+        budget=_profile_budget(profile, default_budget or AgentBudget()),
         reasoning_effort_override={
             AnswerProfile.QUICK: "low",
             AnswerProfile.GROUNDED: None,
             AnswerProfile.DEEP: "high",
         }[profile],
-        selection_reason=reason,
+        selection_reason=f"explicit_{profile}" if explicit and raw != "auto" else "default",
         explicit_override=explicit,
         promoted_tool_names=promoted,
     )
     return plan, AgentPermissions()
-
-
-def _select_profile(
-    *,
-    request_text: str,
-    depth_override: AnswerProfile | str | None,
-) -> tuple[AnswerProfile, str, bool]:
-    override, explicit = _resolve_depth_override(request_text, depth_override)
-    if override is not None:
-        return override, f"explicit_{override}", True
-
-    return AnswerProfile.GROUNDED, "default", explicit
-
-
-def _resolve_depth_override(
-    request_text: str,
-    depth_override: AnswerProfile | str | None,
-) -> tuple[AnswerProfile | None, bool]:
-    match = DEPTH_OVERRIDE_RE.match(request_text)
-    if match is not None:
-        raw_override = match.group(1)
-        explicit = True
-    else:
-        raw_override = depth_override
-        explicit = depth_override is not None
-    if raw_override is None:
-        return None, False
-    if isinstance(raw_override, AnswerProfile):
-        return raw_override, explicit
-    normalized = str(raw_override).strip().casefold()
-    if normalized == "auto":
-        return None, explicit
-    try:
-        return AnswerProfile(normalized), explicit
-    except ValueError:
-        return None, False
 
 
 def _profile_budget(profile: AnswerProfile, base: AgentBudget) -> AgentBudget:
@@ -166,16 +121,13 @@ def _profile_budget(profile: AnswerProfile, base: AgentBudget) -> AgentBudget:
         return base
     if profile == AnswerProfile.QUICK:
         timeout = min(base.total_timeout_seconds, QUICK_AGENT_BUDGET.total_timeout_seconds)
-        return AgentBudget(
+        return replace(
+            base,
             max_model_turns=min(base.max_model_turns, QUICK_AGENT_BUDGET.max_model_turns),
-            # A latency profile may shorten model work, but it must not revoke
-            # grounding capacity or recovery paths.
-            max_tool_calls=base.max_tool_calls,
             max_deep_research_calls=min(
                 base.max_deep_research_calls,
                 QUICK_AGENT_BUDGET.max_deep_research_calls,
             ),
-            max_corrections=base.max_corrections,
             max_continuations=0,
             total_timeout_seconds=timeout,
             finalization_reserve_seconds=min(

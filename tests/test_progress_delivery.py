@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from nycti.discord.reply_delivery import send_message_reply_chunks
+
 
 class ProgressDeliveryTests(unittest.TestCase):
     def test_final_edit_failure_falls_back_without_retaining_stale_bar(self) -> None:
@@ -21,7 +23,8 @@ class ProgressDeliveryTests(unittest.TestCase):
 
         with patch("nycti.bot.discord.NotFound", RuntimeError):
             sent = asyncio.run(
-                bot._send_message_reply_chunks(
+                send_message_reply_chunks(
+                    bot,
                     source_message,
                     "Final answer.",
                     progress_message=progress_message,
@@ -57,7 +60,8 @@ class ProgressDeliveryTests(unittest.TestCase):
             patch("nycti.discord.reply_delivery.DISCORD_OUTBOUND_CIRCUIT_BREAKER", breaker),
         ):
             sent = asyncio.run(
-                bot._send_message_reply_chunks(
+                send_message_reply_chunks(
+                    bot,
                     source_message,
                     "Final answer.",
                     progress_message=progress_message,
@@ -146,7 +150,8 @@ class ProgressDeliveryTests(unittest.TestCase):
             ),
         ):
             asyncio.run(
-                bot._send_message_reply_chunks(
+                send_message_reply_chunks(
+                    bot,
                     source_message,
                     "| a |\n| - |\n| b |",
                     progress_message=progress_message,
@@ -186,7 +191,7 @@ class ProgressDeliveryTests(unittest.TestCase):
             ),
         ):
             delivery = asyncio.run(
-                bot._send_message_reply_chunks(source_message, "full answer")
+                send_message_reply_chunks(bot, source_message, "full answer")
             )
 
         self.assertEqual((first_message,), delivery.messages)

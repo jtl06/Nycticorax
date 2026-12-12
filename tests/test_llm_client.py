@@ -1,43 +1,8 @@
-import unittest
-import sys
-import types
 import asyncio
+import types
+import unittest
 
-fake_openai = types.ModuleType("openai")
-
-
-class AsyncOpenAI:  # pragma: no cover - import shim for unit tests
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.embeddings = types.SimpleNamespace(create=None)
-        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=None))
-        self.responses = types.SimpleNamespace(create=None)
-
-
-fake_openai.AsyncOpenAI = AsyncOpenAI
-sys.modules.setdefault("openai", fake_openai)
-
-
-class _FakeTransport:
-    def __init__(self, *, chat_create=None, response_create=None):
-        self.chat_create = chat_create
-        self.response_create = response_create
-
-    async def create_chat_completion(
-        self, *, client, request, timeout_seconds, max_retries
-    ):
-        if self.chat_create is None:
-            raise AssertionError("Unexpected chat-completions request")
-        return await self.chat_create(**request)
-
-    async def create_response(
-        self, *, client, request, timeout_seconds, max_retries
-    ):
-        if self.response_create is None:
-            raise AssertionError("Unexpected Responses API request")
-        return await self.response_create(**request)
-
-
+from llm_fakes import FakeSDK, FakeTransport, chat_settings
 from nycti.llm.client import (
     OpenAIClient,
     _build_chat_completion_request,
@@ -71,7 +36,7 @@ class ChatCompletionRequestTests(unittest.TestCase):
                 self.assertEqual(1, len({"max_tokens", "max_completion_tokens"}.intersection(request)))
 
     def test_schema_failure_never_retries_with_stripped_context_or_tools(self) -> None:
-        settings = types.SimpleNamespace(
+        settings = chat_settings(
             openai_api_key="test", openai_base_url="https://api.deepinfra.com/v1/openai",
             openai_embedding_api_key=None, openai_embedding_base_url=None,
             openai_chat_model="deepseek", openai_chat_model_fallbacks=(),
@@ -81,7 +46,7 @@ class ChatCompletionRequestTests(unittest.TestCase):
         async def fail(**request):
             calls.append(request)
             raise RuntimeError("invalid tool schema")
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI, transport=_FakeTransport(chat_create=fail))
+        client = OpenAIClient(settings, client_factory=FakeSDK, transport=FakeTransport(chat_create=fail))
         messages = [{"role": "system", "content": "Keep the supplied context."}, {"role": "user", "content": "Find the price."}]
         tools = [{"type": "function", "function": {"name": "quote", "parameters": {}}}]
         with self.assertRaisesRegex(RuntimeError, "invalid tool schema"):
@@ -94,15 +59,10 @@ class ChatCompletionRequestTests(unittest.TestCase):
         self.assertEqual(tools, calls[0]["tools"])
 
     def test_complete_chat_turn_can_disable_retries_and_set_timeout(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
+        settings = chat_settings(
             openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         options: list[dict[str, object]] = []
         calls: list[dict[str, object]] = []
 
@@ -151,16 +111,11 @@ class ChatCompletionRequestTests(unittest.TestCase):
         self.assertEqual(classify_provider_error(exc), ProviderErrorKind.DEPLOYMENT)
 
     def test_deduplicates_chat_model_candidates(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
-            openai_base_url=None,
-            openai_chat_model="primary-model",
+        settings = chat_settings(
             openai_chat_model_fallbacks=("primary-model", "backup-model", "backup-model"),
             openai_memory_model="backup-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
 
         self.assertEqual(
             ["primary-model", "backup-model"],
@@ -168,16 +123,10 @@ class ChatCompletionRequestTests(unittest.TestCase):
         )
 
     def test_circuit_breaker_skips_repeated_missing_deployment_calls(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
-            openai_base_url=None,
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
+        settings = chat_settings(
             openai_memory_model="missing-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         calls = 0
 
         async def fake_create(**_kwargs):
@@ -185,7 +134,7 @@ class ChatCompletionRequestTests(unittest.TestCase):
             calls += 1
             raise Exception("Model prediction failed: requires a dedicated deployment.")
 
-        client.transport = _FakeTransport(chat_create=fake_create)
+        client.transport = FakeTransport(chat_create=fake_create)
         with self.assertRaisesRegex(Exception, "dedicated deployment"):
             asyncio.run(
                 client.complete_chat_turn(
@@ -211,16 +160,12 @@ class ChatCompletionRequestTests(unittest.TestCase):
         self.assertTrue(client.is_model_available("primary-model"))
 
     def test_fails_over_to_backup_chat_model_and_caches_primary_as_unhealthy(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
+        settings = chat_settings(
             openai_base_url="https://api.sambanova.ai/v1",
-            openai_chat_model="primary-model",
             openai_chat_model_fallbacks=("backup-model",),
             openai_memory_model="memory-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         calls: list[str] = []
 
         async def fake_create(**kwargs):
@@ -232,7 +177,7 @@ class ChatCompletionRequestTests(unittest.TestCase):
             usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
             return types.SimpleNamespace(choices=[choice], usage=usage)
 
-        client.transport = _FakeTransport(chat_create=fake_create)
+        client.transport = FakeTransport(chat_create=fake_create)
         first = asyncio.run(
             client.complete_chat_turn(
                 model="primary-model",
@@ -256,16 +201,12 @@ class ChatCompletionRequestTests(unittest.TestCase):
         self.assertEqual(calls, ["primary-model", "backup-model", "backup-model"])
 
     def test_rate_limited_primary_fails_over_and_uses_short_circuit_breaker(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
+        settings = chat_settings(
             openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
             openai_chat_model_fallbacks=("backup-model",),
             openai_memory_model="memory-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         calls: list[str] = []
 
         async def fake_create(**kwargs):
@@ -279,7 +220,7 @@ class ChatCompletionRequestTests(unittest.TestCase):
             usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
             return types.SimpleNamespace(choices=[choice], usage=usage)
 
-        client.transport = _FakeTransport(chat_create=fake_create)
+        client.transport = FakeTransport(chat_create=fake_create)
         result = asyncio.run(
             client.complete_chat_turn(
                 model="primary-model",
@@ -295,23 +236,18 @@ class ChatCompletionRequestTests(unittest.TestCase):
         self.assertTrue(client._is_chat_model_unhealthy("primary-model"))
 
     def test_does_not_use_memory_model_as_implicit_chat_fallback(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
+        settings = chat_settings(
             openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
             openai_memory_model="efficiency-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         calls: list[str] = []
 
         async def fake_create(**kwargs):
             calls.append(kwargs["model"])
             raise Exception("<html><head><title>403 Forbidden</title></head></html>")
 
-        client.transport = _FakeTransport(chat_create=fake_create)
+        client.transport = FakeTransport(chat_create=fake_create)
         with self.assertRaises(Exception):
             asyncio.run(
                 client.complete_chat_turn(
@@ -328,14 +264,14 @@ class ChatCompletionRequestTests(unittest.TestCase):
 class EmbeddingTests(unittest.TestCase):
     def test_uses_explicit_official_endpoint_when_base_urls_are_unset(self) -> None:
         settings = types.SimpleNamespace(openai_api_key="openai-key", openai_embedding_api_key=None, openai_embedding_base_url=None, openai_base_url=None)
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         expected = {"api_key": "openai-key", "base_url": "https://api.openai.com/v1"}
         self.assertEqual(expected, client.client.kwargs)
         self.assertEqual(expected, client.embedding_client.kwargs)
 
     def test_uses_dedicated_embedding_client_when_embedding_api_key_is_configured(self) -> None:
         settings = types.SimpleNamespace(openai_api_key="chat-key", openai_embedding_api_key="embed-key", openai_embedding_base_url=None, openai_base_url="https://api.sambanova.ai/v1")
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         self.assertEqual(client.client.kwargs, {"api_key": "chat-key", "base_url": "https://api.sambanova.ai/v1"})
         self.assertEqual(client.embedding_client.kwargs,
                          {"api_key": "embed-key", "base_url": "https://api.openai.com/v1"})
@@ -365,7 +301,7 @@ class EmbeddingTests(unittest.TestCase):
             openai_embedding_base_url=None,
             openai_base_url="https://api.sambanova.ai/v1",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         self.assertEqual(
             client.embedding_client.kwargs,
             {"api_key": "chat-key", "base_url": "https://api.sambanova.ai/v1"},
@@ -378,7 +314,7 @@ class EmbeddingTests(unittest.TestCase):
             openai_embedding_base_url="https://api.openai.com/v1",
             openai_base_url="https://api.sambanova.ai/v1",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         self.assertEqual(
             client.embedding_client.kwargs,
             {"api_key": "embed-key", "base_url": "https://api.openai.com/v1"},
@@ -391,7 +327,7 @@ class EmbeddingTests(unittest.TestCase):
             openai_embedding_base_url="https://api.openai.com/v1",
             openai_base_url="https://api.sambanova.ai/v1",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         self.assertEqual(
             client.embedding_client.kwargs,
             {"api_key": "chat-key", "base_url": "https://api.openai.com/v1"},
@@ -404,7 +340,7 @@ class EmbeddingTests(unittest.TestCase):
             openai_embedding_base_url=None,
             openai_base_url="https://api.sambanova.ai/v1",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
 
         async def fail_if_used(**kwargs):
             raise AssertionError(f"embedding client should not be called: {kwargs}")
@@ -448,16 +384,11 @@ class EmbeddingTests(unittest.TestCase):
         self.assertFalse(_should_retry_busy_foreground_chat("chat_reply", incompatible))
 
     def test_busy_foreground_chat_retries_same_model_once(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
+        settings = chat_settings(
             openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
             openai_memory_model="memory-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         calls = 0
         async def fake_create(**_kwargs):
             nonlocal calls
@@ -468,7 +399,7 @@ class EmbeddingTests(unittest.TestCase):
             choice = types.SimpleNamespace(message=message, finish_reason="stop")
             usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
             return types.SimpleNamespace(choices=[choice], usage=usage)
-        client.transport = _FakeTransport(chat_create=fake_create)
+        client.transport = FakeTransport(chat_create=fake_create)
         result = asyncio.run(
             client.complete_chat_turn(
                 model="primary-model",
@@ -484,23 +415,18 @@ class EmbeddingTests(unittest.TestCase):
         self.assertEqual(2, result.usage.attempt)
 
     def test_busy_memory_call_does_not_retry(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="test-key",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
+        settings = chat_settings(
             openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
             openai_memory_model="memory-model",
         )
-        client = OpenAIClient(settings, client_factory=AsyncOpenAI)
+        client = OpenAIClient(settings, client_factory=FakeSDK)
         calls = 0
         async def fake_create(**_kwargs):
             nonlocal calls
             calls += 1
             raise Exception("429: Model is busy serving requests but took too long")
 
-        client.transport = _FakeTransport(chat_create=fake_create)
+        client.transport = FakeTransport(chat_create=fake_create)
         with self.assertRaisesRegex(Exception, "Model is busy"):
             asyncio.run(
                 client.complete_chat_turn(

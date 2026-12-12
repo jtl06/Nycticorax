@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Collection, Mapping
-from datetime import datetime, timezone
+from functools import partial
 from io import BytesIO
 import logging
-import time
 from typing import Any
 
 try:
@@ -20,8 +19,6 @@ from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
     try_discord_request,
 )
-from nycti.bot_support import build_isolated_benchmark_context
-from nycti.live_benchmark_scenarios import benchmark_actor_id
 from nycti.error_debug import send_error_debug_message
 from nycti.live_benchmark_storage import (
     LiveBenchmarkAttemptInput,
@@ -29,18 +26,15 @@ from nycti.live_benchmark_storage import (
     list_recent_live_benchmark_failures,
     save_live_benchmark_attempt,
 )
-from nycti.live_benchmark_discord import build_live_benchmark_message_context
+from nycti.live_benchmark_discord import execute_benchmark_case
 from nycti.live_benchmarks import (
     LiveBenchmarkAttempt,
     LiveBenchmarkCase,
-    LiveBenchmarkExecution,
-    LIVE_BENCHMARK_FIXTURE_NOW,
     LiveBenchmarkMode,
     LiveBenchmarkStatus,
     LiveBenchmarkSuiteResult,
     aggregate_live_benchmark_suite,
     build_live_benchmark_fixture_tool_runner,
-    load_live_benchmark_image_data_uri,
     load_live_benchmark_manifest,
     run_live_benchmark_suite,
 )
@@ -264,72 +258,6 @@ async def _run_suite(
     fixture_tool_runner = build_live_benchmark_fixture_tool_runner()
     stored_ids: dict[str, int] = {}
 
-    async def execute_case(case: LiveBenchmarkCase) -> LiveBenchmarkExecution:
-        case_started_at = time.perf_counter()
-        fixture_now = (
-            LIVE_BENCHMARK_FIXTURE_NOW
-            if case.mode == LiveBenchmarkMode.FIXTURES
-            else None
-        )
-        message_context = await build_live_benchmark_message_context(
-            case,
-            template_collector=getattr(bot, "_message_context_collector", None),
-            now=fixture_now or datetime.now(timezone.utc),
-        )
-        image_data_uri = load_live_benchmark_image_data_uri(manifest, case)
-        image_attachment_urls = list(message_context.image_attachment_urls)
-        if image_data_uri:
-            image_attachment_urls.append(image_data_uri)
-        image_context_lines = list(message_context.image_context_lines)
-        if image_data_uri:
-            image_context_lines.append(
-                "- attached benchmark image: packaged vision fixture"
-            )
-        reply, metrics = await bot._generate_reply(
-            guild_id=None,
-            channel_id=None,
-            user_id=benchmark_actor_id(case.discord.requester),
-            user_name=case.discord.requester,
-            user_global_name=case.discord.requester,
-            mentioned_user_ids=[],
-            prompt=case.prompt,
-            context_lines=[],
-            image_attachment_urls=image_attachment_urls,
-            image_context_lines=image_context_lines,
-            source_message_id=None,
-            request_started_at=time.perf_counter(),
-            collect_latency_debug=True,
-            include_memories=False,
-            tool_runner=(
-                build_live_benchmark_fixture_tool_runner(case.tool_fixtures, market_watchlist_symbols=tuple(
-                    s.strip() for s in case.context.market_watchlist.split(",") if s.strip()))
-                if case.mode == LiveBenchmarkMode.FIXTURES
-                else None
-            ),
-            isolated_benchmark=True,
-            isolated_benchmark_now=fixture_now,
-            isolated_benchmark_context=build_isolated_benchmark_context(
-                now=fixture_now,
-                personal_profile_block=case.context.personal_profile,
-                memories_block=case.context.memories,
-                memory_snapshot_block=case.context.memory_snapshot,
-                market_watchlist_block=case.context.market_watchlist,
-            ),
-            isolated_benchmark_context_lines=list(message_context.context_lines),
-        )
-        combined_metrics = {
-            **(message_context.timing_metrics or {}),
-            **(metrics or {}),
-        }
-        combined_metrics["context_fetch_ms"] = (
-            message_context.timing_metrics or {}
-        ).get("ctx_discord_ms", 0)
-        combined_metrics["end_to_end_ms"] = max(
-            round((time.perf_counter() - case_started_at) * 1000),
-            0,
-        )
-        return LiveBenchmarkExecution(answer=reply, metrics=combined_metrics)
-
     async def store_attempt(attempt: LiveBenchmarkAttempt) -> None:
         row_id = await save_live_benchmark_attempt(
             bot.database,
@@ -341,7 +269,7 @@ async def _run_suite(
         stored_ids[attempt.attempt_id] = row_id
 
     result = await run_live_benchmark_suite(
-        execute_case=execute_case,
+        execute_case=partial(execute_benchmark_case, bot, manifest),
         manifest=manifest,
         mode=mode,
         case_id=case_id,

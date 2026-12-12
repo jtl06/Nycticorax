@@ -3,15 +3,37 @@ from datetime import datetime, timedelta, timezone
 
 from nycti.discord.logs import (
     DebugTimingRow,
-    RecentToolRow,
     ToolRow,
-    UsageCategoryRow,
     UsageLogsSnapshot,
-    UsageModelCategoryRow,
-    UsageModelRow,
+    UsageRow,
     _resolve_window,
+    build_usage_logs_snapshot,
     format_usage_logs_report,
 )
+
+
+class UsageSnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_usage_aggregates_respect_window_guild_and_context(self):
+        from nycti.config import Settings
+        from nycti.db.models import UsageEvent
+        from nycti.db.session import Database
+
+        db = Database(Settings(discord_token="test", openai_api_key="test", database_url="sqlite+aiosqlite:///:memory:"))
+        self.addAsyncCleanup(db.engine.dispose)
+        await db.init_models()
+        now = datetime.now(timezone.utc)
+        async with db.session() as session:
+            for guild, feature, days in [(1, "chat_reply", 0), (1, "memory_extract", 0),
+                                         (2, "chat_reply", 0), (1, "chat_reply", 3)]:
+                session.add(UsageEvent(
+                    guild_id=guild, feature=feature, model="test", created_at=now - timedelta(days=days),
+                    prompt_tokens=8, completion_tokens=2, total_tokens=10,
+                ))
+            await session.flush()
+            stats = await build_usage_logs_snapshot(session, since=now - timedelta(days=1), guild_id=1)
+            self.assertEqual((2, 20, 10), (stats.usage_event_count, stats.total_tokens, stats.context_total_tokens))
+            self.assertEqual([UsageRow("test", 2, 16, 4, 20)], stats.model_rows)
+            self.assertEqual({"chat_reply", "memory_extract"}, {row.label for row in stats.category_rows})
 
 
 class LogsFormattingTests(unittest.TestCase):
@@ -25,8 +47,8 @@ class LogsFormattingTests(unittest.TestCase):
             context_completion_tokens=4456,
             context_total_tokens=36456,
             model_rows=[
-                UsageModelRow(
-                    model="https://clarifai.com/moonshotai/chat-completion/models/Kimi-K2_5",
+                UsageRow(
+                    label="https://clarifai.com/moonshotai/chat-completion/models/Kimi-K2_5",
                     event_count=30,
                     prompt_tokens=70000,
                     completion_tokens=30000,
@@ -34,18 +56,11 @@ class LogsFormattingTests(unittest.TestCase):
                 )
             ],
             category_rows=[
-                UsageCategoryRow(
-                    category="chat_reply",
+                UsageRow(
+                    label="chat_reply",
                     event_count=20,
                     prompt_tokens=60000,
                     completion_tokens=20000,
-                    total_tokens=80000,
-                )
-            ],
-            model_category_rows=[
-                UsageModelCategoryRow(
-                    model="https://clarifai.com/moonshotai/chat-completion/models/Kimi-K2_5",
-                    category="chat_reply",
                     total_tokens=80000,
                 )
             ],
@@ -57,14 +72,6 @@ class LogsFormattingTests(unittest.TestCase):
                     error_count=1,
                     empty_count=0,
                     avg_latency_ms=740,
-                )
-            ],
-            recent_tool_rows=[
-                RecentToolRow(
-                    tool_name="web_search",
-                    status="ok",
-                    latency_ms=712,
-                    created_at=datetime(2026, 4, 17, 11, 59, tzinfo=timezone.utc),
                 )
             ],
             debug_timing_rows=[
@@ -138,9 +145,7 @@ class LogsFormattingTests(unittest.TestCase):
             context_total_tokens=0,
             model_rows=[],
             category_rows=[],
-            model_category_rows=[],
             tool_rows=[],
-            recent_tool_rows=[],
             debug_timing_rows=[],
         )
         rendered = format_usage_logs_report(snapshot, window_label="last 6h")

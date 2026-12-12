@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-12 - Simplify the reply and evaluation paths
+- Share benchmark execution across Discord and the CLI, and isolate smoke and benchmark databases.
+- Reuse provider retry, fallback and timing logic while keeping API-specific requests and quota checks.
+- Remove unused log queries, duplicate schema inspections, bot forwarding methods and test setup.
+- Simplify depth selection and clarify when to use a market report versus a research quote.
+
 ## 2026-12-11 - Discord follow-ups and reactions
 - Keep market banter short, vary server reactions, and skip unrelated images.
 - Replace the progress bar with a short status and edit it into the answer or chart.

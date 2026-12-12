@@ -412,7 +412,7 @@ async def handle_bad_bot_feedback(
     if result.logged and result.snapshot is not None and feedback_has_correction_detail(
         feedback_message.content
     ):
-        schedule_memory = getattr(bot, "_schedule_memory_extraction", None)
+        schedule_memory = getattr(getattr(bot, "_background_memory_writer", None), "schedule", None)
         if callable(schedule_memory):
             snapshot = result.snapshot
             correction_context = "\n".join(

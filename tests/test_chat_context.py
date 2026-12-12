@@ -508,23 +508,23 @@ class _FakeProcedureMemoryService:
 
 
 class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
-    async def test_prepare_records_context_subphase_timings(self) -> None:
+    async def _prepare(self, memory_service, prompt, *, channel_alias_service=None,
+                       member_alias_service=None, procedure_memory_service=None, include_memories=True, **options):
         builder = ChatContextBuilder(
-            memory_service=_TrackingMemoryService(),
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
+            memory_service=memory_service,
+            channel_alias_service=channel_alias_service or _FakeChannelAliasService(),
+            member_alias_service=member_alias_service or _FakeMemberAliasService(),
+            procedure_memory_service=procedure_memory_service,
         )
+        return await builder.prepare(
+            object(), guild_id=123, user_id=456, prompt=prompt, context_text="",
+            include_memories=include_memories, **options,
+        )
+
+    async def test_prepare_records_context_subphase_timings(self) -> None:
         timings: dict[str, int] = {}
 
-        await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what should I get for my setup?",
-            context_text="",
-            include_memories=True,
-            timing_metrics=timings,
-        )
+        await self._prepare(_TrackingMemoryService(), "what should I get for my setup?", timing_metrics=timings)
 
         expected = {
             "ctx_tz_ms",
@@ -543,18 +543,10 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(timings[key] >= 0 for key in expected))
 
     async def test_prepare_maps_matching_observed_member_to_discord_mention(self) -> None:
-        builder = ChatContextBuilder(
-            memory_service=_FakeMemoryService(),
-            channel_alias_service=_FakeChannelAliasService(),
+        prepared = await self._prepare(
+            _FakeMemoryService(),
+            "Tell MemberA the build is ready.",
             member_alias_service=_MatchingMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="Tell MemberA the build is ready.",
-            context_text="",
             include_memories=False,
         )
 
@@ -563,18 +555,10 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_skips_channel_alias_lookup_without_send_hint(self) -> None:
         channel_alias_service = _FakeChannelAliasService()
-        builder = ChatContextBuilder(
-            memory_service=_FakeMemoryService(),
+        prepared = await self._prepare(
+            _FakeMemoryService(),
+            "remind me tomorrow to check deploy",
             channel_alias_service=channel_alias_service,
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="remind me tomorrow to check deploy",
-            context_text="",
             include_memories=False,
         )
 
@@ -583,18 +567,10 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_includes_channel_aliases_for_send_hint(self) -> None:
         channel_alias_service = _FakeChannelAliasService()
-        builder = ChatContextBuilder(
-            memory_service=_FakeMemoryService(),
+        prepared = await self._prepare(
+            _FakeMemoryService(),
+            "post deploy is live in alerts",
             channel_alias_service=channel_alias_service,
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="post deploy is live in alerts",
-            context_text="",
             include_memories=False,
         )
 
@@ -605,19 +581,9 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         memory_service = _TrackingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what is the capital of France?",
-            context_text="",
-            include_memories=True,
+        prepared = await self._prepare(
+            memory_service,
+            "what is the capital of France?",
             now=datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc),
         )
 
@@ -635,38 +601,16 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_prefetches_ticker_memory_without_embedding_call(self) -> None:
         memory_service = _TrackingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="How are NVDA earnings looking?",
-            context_text="",
-            include_memories=True,
-        )
+        await self._prepare(memory_service, "How are NVDA earnings looking?")
 
         self.assertEqual(0, memory_service.embedding_calls)
         self.assertEqual([None], memory_service.own_embeddings)
 
     async def test_prepare_skips_related_embedding_when_memories_are_excluded(self) -> None:
         memory_service = _TrackingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what should user_id=789 get?",
-            context_text="",
+        await self._prepare(
+            memory_service,
+            "what should user_id=789 get?",
             include_memories=False,
             mentioned_user_ids=[789],
         )
@@ -676,21 +620,7 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_skips_embedding_for_disabled_related_users(self) -> None:
         memory_service = _DisabledRelatedMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="explain photosynthesis",
-            context_text="",
-            include_memories=True,
-            mentioned_user_ids=[999],
-        )
+        await self._prepare(memory_service, "explain photosynthesis", mentioned_user_ids=[999])
 
         self.assertEqual([(999,)], memory_service.enabled_user_lookups)
         self.assertEqual(0, memory_service.embedding_calls)
@@ -698,19 +628,9 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_reuses_one_hybrid_embedding_for_caller_and_related_users(self) -> None:
         memory_service = _TrackingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what should I get for my setup with user_id=789?",
-            context_text="",
-            include_memories=True,
+        await self._prepare(
+            memory_service,
+            "what should I get for my setup with user_id=789?",
             mentioned_user_ids=[789],
         )
 
@@ -720,23 +640,10 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_overlaps_embedding_with_batched_context_reads(self) -> None:
         memory_service = _ConcurrentEmbeddingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
         timings: dict[str, int] = {}
 
         prepared = await asyncio.wait_for(
-            builder.prepare(
-                object(),
-                guild_id=123,
-                user_id=456,
-                prompt="what keyboard should I get for my setup?",
-                context_text="",
-                include_memories=True,
-                timing_metrics=timings,
-            ),
+            self._prepare(memory_service, "what keyboard should I get for my setup?", timing_metrics=timings),
             timeout=2,
         )
 
@@ -749,20 +656,12 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ctx_embed_wait_ms", timings)
 
     async def test_prepare_includes_one_relevant_procedure(self) -> None:
-        builder = ChatContextBuilder(
-            memory_service=_TrackingMemoryService(),
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-            procedure_memory_service=_FakeProcedureMemoryService(),
-        )
         timings: dict[str, int] = {}
 
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="Compare the latest earnings.",
-            context_text="",
+        prepared = await self._prepare(
+            _TrackingMemoryService(),
+            "Compare the latest earnings.",
+            procedure_memory_service=_FakeProcedureMemoryService(),
             include_memories=False,
             timing_metrics=timings,
         )
@@ -773,39 +672,13 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_expands_memory_budget_for_explicit_recall(self) -> None:
         memory_service = _TrackingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="What do you remember about my projects?",
-            context_text="",
-            include_memories=True,
-        )
+        await self._prepare(memory_service, "What do you remember about my projects?")
 
         self.assertEqual([8], memory_service.own_limits)
 
     async def test_prepare_uses_hybrid_embedding_when_lexical_memory_matches(self) -> None:
         memory_service = _LexicalHitMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what keyboard should I get for my setup?",
-            context_text="",
-            include_memories=True,
-        )
+        prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?")
 
         self.assertEqual(1, memory_service.embedding_calls)
         self.assertEqual([memory_service.embedding], memory_service.own_embeddings)
@@ -813,20 +686,7 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_falls_back_to_lexical_when_embedding_is_unavailable(self) -> None:
         memory_service = _UnavailableEmbeddingMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what keyboard should I get for my setup?",
-            context_text="",
-            include_memories=True,
-        )
+        prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?")
 
         self.assertEqual(1, memory_service.embedding_calls)
         self.assertEqual([None], memory_service.own_embeddings)
@@ -834,19 +694,9 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_related_lexical_hit_does_not_block_another_users_semantic_match(self) -> None:
         memory_service = _RelatedHybridMemoryService()
-        builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=_FakeChannelAliasService(),
-            member_alias_service=_FakeMemberAliasService(),
-        )
-
-        prepared = await builder.prepare(
-            object(),
-            guild_id=123,
-            user_id=456,
-            prompt="what should I get for my setup with user_id=789 and user_id=790?",
-            context_text="",
-            include_memories=True,
+        prepared = await self._prepare(
+            memory_service,
+            "what should I get for my setup with user_id=789 and user_id=790?",
             mentioned_user_ids=[789, 790],
         )
 

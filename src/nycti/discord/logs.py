@@ -20,9 +20,7 @@ except ModuleNotFoundError:  # pragma: no cover - test environments may not inst
 
 MAX_MODEL_ROWS = 5
 MAX_CATEGORY_ROWS = 6
-MAX_MODEL_CATEGORY_ROWS = 8
 MAX_TOOL_ROWS = 6
-MAX_RECENT_TOOL_ROWS = 5
 MAX_DEBUG_TIMING_ROWS = 10
 LOG_REPORT_LIMIT = 1900
 CONTEXT_FEATURES = (
@@ -95,27 +93,11 @@ TOOL_LABELS = {
 
 
 @dataclass(slots=True)
-class UsageModelRow:
-    model: str
+class UsageRow:
+    label: str
     event_count: int
     prompt_tokens: int
     completion_tokens: int
-    total_tokens: int
-
-
-@dataclass(slots=True)
-class UsageCategoryRow:
-    category: str
-    event_count: int
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
-
-
-@dataclass(slots=True)
-class UsageModelCategoryRow:
-    model: str
-    category: str
     total_tokens: int
 
 
@@ -127,14 +109,6 @@ class ToolRow:
     error_count: int
     empty_count: int
     avg_latency_ms: int
-
-
-@dataclass(slots=True)
-class RecentToolRow:
-    tool_name: str
-    status: str
-    latency_ms: int
-    created_at: datetime
 
 
 @dataclass(slots=True)
@@ -154,11 +128,9 @@ class UsageLogsSnapshot:
     context_prompt_tokens: int
     context_completion_tokens: int
     context_total_tokens: int
-    model_rows: list[UsageModelRow]
-    category_rows: list[UsageCategoryRow]
-    model_category_rows: list[UsageModelCategoryRow]
+    model_rows: list[UsageRow]
+    category_rows: list[UsageRow]
     tool_rows: list[ToolRow]
-    recent_tool_rows: list[RecentToolRow]
     debug_timing_rows: list[DebugTimingRow]
 
 
@@ -170,76 +142,28 @@ async def build_usage_logs_snapshot(
 ) -> UsageLogsSnapshot:
     from nycti.db.models import MessageDebugEvent, ToolCallEvent, UsageEvent
 
-    usage_filters = _usage_filters(since=since, guild_id=guild_id)
-    tool_filters = _tool_filters(since=since, guild_id=guild_id)
-    debug_filters = _debug_filters(since=since, guild_id=guild_id)
+    def filters(event):
+        clauses = [event.created_at >= since]
+        if guild_id is not None:
+            clauses.append(event.guild_id == guild_id)
+        return clauses
 
-    usage_totals_raw = (
-        await session.execute(
-            select(
-                func.count(UsageEvent.id),
-                func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            ).where(*usage_filters)
-        )
-    ).one()
+    token_columns = (UsageEvent.prompt_tokens, UsageEvent.completion_tokens, UsageEvent.total_tokens)
+    sums = [func.coalesce(func.sum(col), 0) for col in token_columns]
+    context = UsageEvent.feature.in_(CONTEXT_FEATURES)
+    context_sums = [func.coalesce(func.sum(case((context, col), else_=0)), 0) for col in token_columns]
+    totals = (await session.execute(
+        select(func.count(UsageEvent.id), *sums, *context_sums).where(*filters(UsageEvent))
+    )).one()
 
-    context_totals_raw = (
-        await session.execute(
-            select(
-                func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            ).where(*usage_filters, UsageEvent.feature.in_(CONTEXT_FEATURES))
+    async def usage_rows(group, limit: int) -> list[UsageRow]:
+        rows = await session.execute(
+            select(group, func.count(UsageEvent.id), *sums)
+            .where(*filters(UsageEvent)).group_by(group)
+            .order_by(desc(func.sum(UsageEvent.total_tokens))).limit(limit)
         )
-    ).one()
-
-    model_rows_raw = (
-        await session.execute(
-            select(
-                UsageEvent.model,
-                func.count(UsageEvent.id),
-                func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            )
-            .where(*usage_filters)
-            .group_by(UsageEvent.model)
-            .order_by(desc(func.sum(UsageEvent.total_tokens)))
-            .limit(MAX_MODEL_ROWS)
-        )
-    ).all()
-
-    category_rows_raw = (
-        await session.execute(
-            select(
-                UsageEvent.feature,
-                func.count(UsageEvent.id),
-                func.coalesce(func.sum(UsageEvent.prompt_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.completion_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            )
-            .where(*usage_filters)
-            .group_by(UsageEvent.feature)
-            .order_by(desc(func.sum(UsageEvent.total_tokens)))
-            .limit(MAX_CATEGORY_ROWS)
-        )
-    ).all()
-
-    model_category_rows_raw = (
-        await session.execute(
-            select(
-                UsageEvent.model,
-                UsageEvent.feature,
-                func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            )
-            .where(*usage_filters)
-            .group_by(UsageEvent.model, UsageEvent.feature)
-            .order_by(desc(func.sum(UsageEvent.total_tokens)))
-            .limit(MAX_MODEL_CATEGORY_ROWS)
-        )
-    ).all()
+        return [UsageRow(str(label), count, int(prompt), int(completion), int(total))
+                for label, count, prompt, completion, total in rows]
 
     tool_rows_raw = (
         await session.execute(
@@ -251,24 +175,10 @@ async def build_usage_logs_snapshot(
                 func.coalesce(func.sum(case((ToolCallEvent.status == "empty", 1), else_=0)), 0),
                 func.coalesce(func.avg(ToolCallEvent.latency_ms), 0.0),
             )
-            .where(*tool_filters)
+            .where(*filters(ToolCallEvent))
             .group_by(ToolCallEvent.tool_name)
             .order_by(desc(func.count(ToolCallEvent.id)))
             .limit(MAX_TOOL_ROWS)
-        )
-    ).all()
-
-    recent_tool_rows_raw = (
-        await session.execute(
-            select(
-                ToolCallEvent.tool_name,
-                ToolCallEvent.status,
-                ToolCallEvent.latency_ms,
-                ToolCallEvent.created_at,
-            )
-            .where(*tool_filters)
-            .order_by(desc(ToolCallEvent.created_at))
-            .limit(MAX_RECENT_TOOL_ROWS)
         )
     ).all()
 
@@ -281,7 +191,7 @@ async def build_usage_logs_snapshot(
                 func.coalesce(func.max(MessageDebugEvent.latency_ms), 0),
             )
             .where(
-                *debug_filters,
+                *filters(MessageDebugEvent),
                 MessageDebugEvent.part.in_(ADDITIVE_TIMING_PARTS),
             )
             .group_by(MessageDebugEvent.part)
@@ -291,41 +201,15 @@ async def build_usage_logs_snapshot(
     ).all()
 
     return UsageLogsSnapshot(
-        usage_event_count=int(usage_totals_raw[0] or 0),
-        prompt_tokens=int(usage_totals_raw[1] or 0),
-        completion_tokens=int(usage_totals_raw[2] or 0),
-        total_tokens=int(usage_totals_raw[3] or 0),
-        context_prompt_tokens=int(context_totals_raw[0] or 0),
-        context_completion_tokens=int(context_totals_raw[1] or 0),
-        context_total_tokens=int(context_totals_raw[2] or 0),
-        model_rows=[
-            UsageModelRow(
-                model=str(model),
-                event_count=int(event_count or 0),
-                prompt_tokens=int(prompt_tokens or 0),
-                completion_tokens=int(completion_tokens or 0),
-                total_tokens=int(total_tokens or 0),
-            )
-            for model, event_count, prompt_tokens, completion_tokens, total_tokens in model_rows_raw
-        ],
-        category_rows=[
-            UsageCategoryRow(
-                category=str(category),
-                event_count=int(event_count or 0),
-                prompt_tokens=int(prompt_tokens or 0),
-                completion_tokens=int(completion_tokens or 0),
-                total_tokens=int(total_tokens or 0),
-            )
-            for category, event_count, prompt_tokens, completion_tokens, total_tokens in category_rows_raw
-        ],
-        model_category_rows=[
-            UsageModelCategoryRow(
-                model=str(model),
-                category=str(category),
-                total_tokens=int(total_tokens or 0),
-            )
-            for model, category, total_tokens in model_category_rows_raw
-        ],
+        usage_event_count=totals[0],
+        prompt_tokens=int(totals[1]),
+        completion_tokens=int(totals[2]),
+        total_tokens=int(totals[3]),
+        context_prompt_tokens=int(totals[4]),
+        context_completion_tokens=int(totals[5]),
+        context_total_tokens=int(totals[6]),
+        model_rows=await usage_rows(UsageEvent.model, MAX_MODEL_ROWS),
+        category_rows=await usage_rows(UsageEvent.feature, MAX_CATEGORY_ROWS),
         tool_rows=[
             ToolRow(
                 tool_name=str(tool_name),
@@ -336,15 +220,6 @@ async def build_usage_logs_snapshot(
                 avg_latency_ms=round(float(avg_latency_ms or 0.0)),
             )
             for tool_name, event_count, ok_count, error_count, empty_count, avg_latency_ms in tool_rows_raw
-        ],
-        recent_tool_rows=[
-            RecentToolRow(
-                tool_name=str(tool_name),
-                status=str(status),
-                latency_ms=int(latency_ms or 0),
-                created_at=_coerce_datetime(created_at),
-            )
-            for tool_name, status, latency_ms, created_at in recent_tool_rows_raw
         ],
         debug_timing_rows=[
             DebugTimingRow(
@@ -396,38 +271,15 @@ def format_usage_logs_report(
             ],
         )
     )
-    lines.extend(
-        _format_section(
-            None,
-            ("model", "ev", "p", "c", "t"),
-            [
-                (
-                    _compact_model_name(row.model),
-                    row.event_count,
-                    _num(row.prompt_tokens),
-                    _num(row.completion_tokens),
-                    _num(row.total_tokens),
-                )
-                for row in snapshot.model_rows
-            ],
-        )
-    )
-    lines.extend(
-        _format_section(
-            None,
-            ("feature", "ev", "p", "c", "t"),
-            [
-                (
-                    _compact_feature_name(row.category),
-                    row.event_count,
-                    _num(row.prompt_tokens),
-                    _num(row.completion_tokens),
-                    _num(row.total_tokens),
-                )
-                for row in snapshot.category_rows
-            ],
-        )
-    )
+    for name, rows, compact in (
+        ("model", snapshot.model_rows, _compact_model_name),
+        ("feature", snapshot.category_rows, _compact_feature_name),
+    ):
+        lines.extend(_format_section(
+            None, (name, "ev", "p", "c", "t"),
+            [(compact(row.label), row.event_count, _num(row.prompt_tokens),
+              _num(row.completion_tokens), _num(row.total_tokens)) for row in rows],
+        ))
     lines.extend(
         _format_section(
             None,
@@ -560,33 +412,6 @@ def register_logs_command(bot: Any, *, guild: Any = None) -> None:
         await interaction.response.send_message(report, ephemeral=True)
 
 
-def _usage_filters(*, since: datetime, guild_id: int | None) -> list[object]:
-    from nycti.db.models import UsageEvent
-
-    filters: list[object] = [UsageEvent.created_at >= since]
-    if guild_id is not None:
-        filters.append(UsageEvent.guild_id == guild_id)
-    return filters
-
-
-def _tool_filters(*, since: datetime, guild_id: int | None) -> list[object]:
-    from nycti.db.models import ToolCallEvent
-
-    filters: list[object] = [ToolCallEvent.created_at >= since]
-    if guild_id is not None:
-        filters.append(ToolCallEvent.guild_id == guild_id)
-    return filters
-
-
-def _debug_filters(*, since: datetime, guild_id: int | None) -> list[object]:
-    from nycti.db.models import MessageDebugEvent
-
-    filters: list[object] = [MessageDebugEvent.created_at >= since]
-    if guild_id is not None:
-        filters.append(MessageDebugEvent.guild_id == guild_id)
-    return filters
-
-
 def _compact_model_name(model: str) -> str:
     normalized = (model or "").strip()
     if not normalized:
@@ -621,11 +446,3 @@ def _resolve_window(
         custom_hours = hours or 24
         return now - timedelta(hours=custom_hours), f"last {custom_hours}h"
     return now - timedelta(hours=24), "last 24h"
-
-
-def _coerce_datetime(value: object) -> datetime:
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-    return datetime.now(timezone.utc)

@@ -1,63 +1,29 @@
 import asyncio
-import sys
 import types
 import unittest
 
-
-fake_openai = types.ModuleType("openai")
-
-
-class AsyncOpenAI:  # pragma: no cover - import shim
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.embeddings = types.SimpleNamespace(create=None)
-        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=None))
-        self.responses = types.SimpleNamespace(create=None)
-
-
-fake_openai.AsyncOpenAI = AsyncOpenAI
-sys.modules.setdefault("openai", fake_openai)
-
-
-class _FakeTransport:
-    def __init__(self, *, chat_create=None, response_create=None):
-        self.chat_create = chat_create
-        self.response_create = response_create
-
-    async def create_chat_completion(
-        self, *, client, request, timeout_seconds, max_retries
-    ):
-        if self.chat_create is None:
-            raise AssertionError("Unexpected chat-completions request")
-        return await self.chat_create(**request)
-
-    async def create_response(
-        self, *, client, request, timeout_seconds, max_retries
-    ):
-        if self.response_create is None:
-            raise AssertionError("Unexpected Responses API request")
-        return await self.response_create(**request)
-
-
+from llm_fakes import FakeSDK, FakeTransport, chat_settings
 from nycti.llm.client import OpenAIClient
+
+
+def _fallback_client(fallback_model, *, responses_model=None):
+    settings = chat_settings(
+        openai_api_key="primary-key",
+        openai_base_url=None if responses_model else "https://api.clarifai.com/v2/ext/openai/v1",
+        openai_chat_model=responses_model or "primary-model",
+        openai_memory_model=responses_model or "primary-model",
+        openai_fallback_api_key="fallback-key",
+        openai_fallback_base_url="https://api.deepinfra.com/v1/openai",
+        openai_fallback_chat_model=fallback_model,
+    )
+    client = OpenAIClient(settings, client_factory=FakeSDK)
+    assert client.fallback_client is not None
+    return client
 
 
 class CrossProviderFallbackTests(unittest.TestCase):
     def test_foreground_chat_fails_over_to_separate_provider(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="primary-key",
-            openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
-            openai_memory_model="primary-model",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
-            openai_fallback_api_key="fallback-key",
-            openai_fallback_base_url="https://api.deepinfra.com/v1/openai",
-            openai_fallback_chat_model="gpt-5-fallback",
-        )
-        client = OpenAIClient(settings)
-        assert client.fallback_client is not None
+        client = _fallback_client("gpt-5-fallback")
         primary_calls = 0
         fallback_calls = 0
 
@@ -80,8 +46,8 @@ class CrossProviderFallbackTests(unittest.TestCase):
             usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
             return types.SimpleNamespace(choices=[choice], usage=usage)
 
-        client.transport = _FakeTransport(chat_create=fail_primary)
-        client.fallback_client.transport = _FakeTransport(chat_create=succeed_fallback)
+        client.transport = FakeTransport(chat_create=fail_primary)
+        client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
 
         first = asyncio.run(
             client.complete_chat_turn(
@@ -125,20 +91,7 @@ class CrossProviderFallbackTests(unittest.TestCase):
         self._check_responses_fallback("gpt-6.1-terra")
 
     def _check_responses_fallback(self, model: str) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="primary-key",
-            openai_base_url=None,
-            openai_chat_model=model,
-            openai_chat_model_fallbacks=(),
-            openai_memory_model=model,
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
-            openai_fallback_api_key="fallback-key",
-            openai_fallback_base_url="https://api.deepinfra.com/v1/openai",
-            openai_fallback_chat_model="gpt-5-fallback",
-        )
-        client = OpenAIClient(settings)
-        assert client.fallback_client is not None
+        client = _fallback_client("gpt-5-fallback", responses_model=model)
 
         async def fail_primary(**_kwargs):
             raise Exception("404 model not found")
@@ -154,8 +107,8 @@ class CrossProviderFallbackTests(unittest.TestCase):
             usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
             return types.SimpleNamespace(choices=[choice], usage=usage)
 
-        client.transport = _FakeTransport(response_create=fail_primary)
-        client.fallback_client.transport = _FakeTransport(chat_create=succeed_fallback)
+        client.transport = FakeTransport(response_create=fail_primary)
+        client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
 
         result = asyncio.run(
             client.complete_chat_turn(
@@ -172,20 +125,7 @@ class CrossProviderFallbackTests(unittest.TestCase):
         self.assertEqual("api.deepinfra.com", result.usage.provider)
 
     def test_background_memory_fails_over_to_separate_provider(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="primary-key",
-            openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
-            openai_memory_model="primary-model",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
-            openai_fallback_api_key="fallback-key",
-            openai_fallback_base_url="https://api.deepinfra.com/v1/openai",
-            openai_fallback_chat_model="fallback-model",
-        )
-        client = OpenAIClient(settings)
-        assert client.fallback_client is not None
+        client = _fallback_client("fallback-model")
         fallback_calls = 0
 
         async def fail_primary(**_kwargs):
@@ -203,8 +143,8 @@ class CrossProviderFallbackTests(unittest.TestCase):
             usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
             return types.SimpleNamespace(choices=[choice], usage=usage)
 
-        client.transport = _FakeTransport(chat_create=fail_primary)
-        client.fallback_client.transport = _FakeTransport(chat_create=succeed_fallback)
+        client.transport = FakeTransport(chat_create=fail_primary)
+        client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
 
         result = asyncio.run(
             client.complete_chat_turn(
@@ -220,26 +160,13 @@ class CrossProviderFallbackTests(unittest.TestCase):
         self.assertEqual(1, fallback_calls)
 
     def test_failed_cross_provider_chain_is_attached_to_exception(self) -> None:
-        settings = types.SimpleNamespace(
-            openai_api_key="primary-key",
-            openai_base_url="https://api.clarifai.com/v2/ext/openai/v1",
-            openai_chat_model="primary-model",
-            openai_chat_model_fallbacks=(),
-            openai_memory_model="primary-model",
-            openai_embedding_api_key=None,
-            openai_embedding_base_url=None,
-            openai_fallback_api_key="fallback-key",
-            openai_fallback_base_url="https://api.deepinfra.com/v1/openai",
-            openai_fallback_chat_model="fallback-model",
-        )
-        client = OpenAIClient(settings)
-        assert client.fallback_client is not None
+        client = _fallback_client("fallback-model")
 
         async def fail(**_kwargs):
             raise Exception("403 Forbidden")
 
-        client.transport = _FakeTransport(chat_create=fail)
-        client.fallback_client.transport = _FakeTransport(chat_create=fail)
+        client.transport = FakeTransport(chat_create=fail)
+        client.fallback_client.transport = FakeTransport(chat_create=fail)
 
         with self.assertRaises(Exception) as raised:
             asyncio.run(

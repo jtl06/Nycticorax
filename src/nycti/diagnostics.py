@@ -82,39 +82,18 @@ async def build_plsfix_diagnostic_bundle(
             window_label=f"last {hours}h",
             now=captured_at,
         )
-        agent_steps = (
-            await session.execute(
-                select(AgentStepEvent)
-                .where(
-                    AgentStepEvent.created_at >= since,
-                    AgentStepEvent.guild_id == request.guild_id,
-                )
-                .order_by(desc(AgentStepEvent.created_at))
-                .limit(RECENT_ROW_LIMIT)
+
+        async def recent(event):
+            result = await session.scalars(
+                select(event)
+                .where(event.created_at >= since, event.guild_id == request.guild_id)
+                .order_by(desc(event.created_at)).limit(RECENT_ROW_LIMIT)
             )
-        ).scalars().all()
-        tool_calls = (
-            await session.execute(
-                select(ToolCallEvent)
-                .where(
-                    ToolCallEvent.created_at >= since,
-                    ToolCallEvent.guild_id == request.guild_id,
-                )
-                .order_by(desc(ToolCallEvent.created_at))
-                .limit(RECENT_ROW_LIMIT)
-            )
-        ).scalars().all()
-        message_debug_events = (
-            await session.execute(
-                select(MessageDebugEvent)
-                .where(
-                    MessageDebugEvent.created_at >= since,
-                    MessageDebugEvent.guild_id == request.guild_id,
-                )
-                .order_by(desc(MessageDebugEvent.created_at))
-                .limit(RECENT_ROW_LIMIT)
-            )
-        ).scalars().all()
+            return result.all()
+
+        agent_steps = await recent(AgentStepEvent)
+        tool_calls = await recent(ToolCallEvent)
+        message_debug_events = await recent(MessageDebugEvent)
 
     lines = [
         "nycti_plsfix_diagnostic_bundle",

@@ -45,10 +45,6 @@ from nycti.discord.invocation import (
 from nycti.discord.message_pipeline import handle_discord_message
 from nycti.discord.progress import DiscordResponseProgress
 from nycti.discord.reply_controls import LABELS, reply_view, report_message
-from nycti.discord.reply_delivery import (
-    DiscordReplyDelivery,
-    send_message_reply_chunks,
-)
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
     try_discord_request,
@@ -271,7 +267,8 @@ class NyctiBot(commands.Bot):
         self._startup_changelog_task: asyncio.Task[None] | None = None
         self._market_policy_warmup_task: asyncio.Task[None] | None = None
         self._last_retention_run_at: datetime | None = None
-        self._register_commands()
+        guild = discord.Object(id=settings.discord_guild_id) if settings.discord_guild_id else None
+        register_bot_commands(self, guild=guild)
 
     async def setup_hook(self) -> None:
         self.add_view(reply_view(list(LABELS), persistent=True))
@@ -359,15 +356,12 @@ class NyctiBot(commands.Bot):
         await self.wait_until_ready()
         while not self.is_closed():
             try:
-                await self._post_daily_log_summary_if_due()
+                await post_daily_logs_summary_if_due(self, database=self.database, settings=self.settings)
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover - defensive path
                 LOGGER.exception("Daily debug log summary failed.")
             await asyncio.sleep(DAILY_LOG_SUMMARY_CHECK_SECONDS)
-
-    async def _post_daily_log_summary_if_due(self) -> None:
-        await post_daily_logs_summary_if_due(self, database=self.database, settings=self.settings)
 
     async def _dispatch_due_reminders(self) -> None:
         now = datetime.now(timezone.utc)
@@ -672,28 +666,6 @@ class NyctiBot(commands.Bot):
             feedback_message=message,
         )
 
-    def _schedule_procedure_learning(
-        self,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int | None,
-        source_message_id: int | None,
-        request_text: str,
-        metrics: dict[str, int | str] | None,
-    ) -> bool:
-        learner = self._background_procedure_learner
-        if learner is None:
-            return False
-        return learner.schedule_from_metrics(
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
-            source_message_id=source_message_id,
-            request_text=request_text,
-            metrics=metrics,
-        )
-
     async def _demote_response_procedures(
         self,
         metrics: dict[str, int | str],
@@ -741,10 +713,6 @@ class NyctiBot(commands.Bot):
             await reply("Captured a `plsfix` diagnostics bundle in the debug channel.")
         else:
             await reply("I couldn't capture a `plsfix` diagnostics bundle.")
-
-    def _register_commands(self) -> None:
-        guild = discord.Object(id=self.settings.discord_guild_id) if self.settings.discord_guild_id else None
-        register_bot_commands(self, guild=guild)
 
     async def _generate_reply(
         self,
@@ -931,7 +899,7 @@ class NyctiBot(commands.Bot):
             if use_chat_model_image_input
             else user_prompt_text
         )
-        system_prompt = self._build_system_prompt()
+        system_prompt = get_system_prompt()
         catalog = getattr(self, "emoji_catalog", None)
         if catalog is not None and not isolated_benchmark and effective_guild_id:
             emoji_guild = self.get_guild(effective_guild_id)
@@ -1006,30 +974,6 @@ class NyctiBot(commands.Bot):
             metrics["reply_generation_ms"] = elapsed_ms(reply_started_at)
         return text, metrics
 
-    def _schedule_memory_extraction(
-        self,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        current_message: str,
-        recent_context: str,
-        correction_context: bool = False,
-    ) -> None:
-        self._background_memory_writer.schedule(
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
-            source_message_id=source_message_id,
-            current_message=current_message,
-            recent_context=recent_context,
-            correction_context=correction_context,
-        )
-
-    def _build_system_prompt(self) -> str:
-        return get_system_prompt()
-
     def _owner_context(self, user_id: int) -> str:
         owner_id = self.settings.discord_admin_user_id
         if owner_id is None:
@@ -1045,25 +989,6 @@ class NyctiBot(commands.Bot):
         replacements = catalog.replacements(guild) if catalog is not None else guild_replacements(guild)
         return render_custom_emoji_aliases(text, replacements)
 
-    async def _send_message_reply_chunks(
-        self,
-        message: discord.Message,
-        text: str,
-        *,
-        progress_message: discord.Message | None = None,
-        progress: DiscordResponseProgress | None = None,
-        market_receipts_json: str = "[]",
-        view: discord.ui.View | None = None,
-    ) -> DiscordReplyDelivery:
-        return await send_message_reply_chunks(
-            self,
-            message,
-            text,
-            progress_message=progress_message,
-            progress=progress,
-            market_receipts_json=market_receipts_json,
-            view=view,
-        )
 
 async def _try_send_typing_once(channel: object) -> None:
     if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:

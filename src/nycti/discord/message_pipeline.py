@@ -14,6 +14,7 @@ from nycti.diagnostics import is_plsfix_request
 from nycti.discord.common import is_configured_guild
 from nycti.discord.invocation import InvocationReason
 from nycti.discord.progress import DiscordResponseProgress
+from nycti.discord.reply_delivery import send_message_reply_chunks
 from nycti.discord.reply_controls import reply_actions, reply_view
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
@@ -216,7 +217,8 @@ async def handle_discord_message(
         send_started_at = time.perf_counter()
         await progress.advance(ResponseProgressPhase.DELIVERING)
         progress_message = await progress.claim()
-        delivery = await bot._send_message_reply_chunks(
+        delivery = await send_message_reply_chunks(
+            bot,
             message,
             reply,
             progress_message=progress_message,
@@ -225,7 +227,7 @@ async def handle_discord_message(
             view=reply_view(actions),
         )
         if delivery.complete and (metrics or {}).get("agent_final_status") not in {"failed", "fallback"}:
-            bot._schedule_memory_extraction(
+            bot._background_memory_writer.schedule(
                 guild_id=message.guild.id,
                 channel_id=message.channel.id,
                 user_id=message.author.id,
@@ -236,7 +238,8 @@ async def handle_discord_message(
                 ),
                 correction_context=correction_context,
             )
-            procedure_learning_queued = bot._schedule_procedure_learning(
+            learner = bot._background_procedure_learner
+            procedure_learning_queued = learner is not None and learner.schedule_from_metrics(
                 guild_id=message.guild.id,
                 channel_id=message.channel.id,
                 user_id=message.author.id,

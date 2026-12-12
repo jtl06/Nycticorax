@@ -58,60 +58,35 @@ class Database:
     async def _run_versioned_migrations(self, connection) -> None:
         from nycti.db.models import SchemaMigration
 
-        applied = await connection.scalar(
-            select(SchemaMigration.name).where(
-                SchemaMigration.name == LEGACY_SCHEMA_MIGRATION
-            )
-        )
-        if applied is None:
+        applied = set(await connection.scalars(select(SchemaMigration.name)))
+        if LEGACY_SCHEMA_MIGRATION not in applied:
             await self._run_legacy_schema_normalization(connection)
             await connection.execute(insert(SchemaMigration).values(name=LEGACY_SCHEMA_MIGRATION))
-        applied = await connection.scalar(
-            select(SchemaMigration.name).where(SchemaMigration.name == WATCHLIST_SCHEMA_MIGRATION)
-        )
-        if applied is None:
-            columns = await connection.run_sync(
-                lambda conn: {column["name"] for column in inspect(conn).get_columns("user_settings")}
-            )
+        if WATCHLIST_SCHEMA_MIGRATION not in applied:
+            columns = await connection.run_sync(self._column_names, "user_settings")
             if "market_watchlist" not in columns:
                 await connection.execute(text("ALTER TABLE user_settings ADD COLUMN market_watchlist JSON"))
             await connection.execute(insert(SchemaMigration).values(name=WATCHLIST_SCHEMA_MIGRATION))
 
+    @staticmethod
+    def _column_names(connection, table: str) -> set[str]:
+        # init_models creates absent tables before the migration ledger runs.
+        return {column["name"] for column in inspect(connection).get_columns(table)}
+
     async def _run_legacy_schema_normalization(self, connection) -> None:
-        needs_timezone_column = await connection.run_sync(self._user_settings_missing_timezone_column)
-        if needs_timezone_column:
-            await connection.execute(
-                text(
-                    "ALTER TABLE user_settings "
-                    f"ADD COLUMN timezone_name VARCHAR(64) NOT NULL DEFAULT '{DEFAULT_TIMEZONE_NAME}'"
-                )
-            )
-        needs_profile_column = await connection.run_sync(self._user_settings_missing_profile_column)
-        if needs_profile_column:
+        settings = await connection.run_sync(self._column_names, "user_settings")
+        if "timezone_name" not in settings:
+            await connection.execute(text(
+                "ALTER TABLE user_settings ADD COLUMN timezone_name VARCHAR(64) "
+                f"NOT NULL DEFAULT '{DEFAULT_TIMEZONE_NAME}'"
+            ))
+        if "personal_profile_md" not in settings:
             await connection.execute(
                 text("ALTER TABLE user_settings ADD COLUMN personal_profile_md TEXT NOT NULL DEFAULT ''")
             )
-        needs_memory_embedding_columns = await connection.run_sync(self._memory_missing_embedding_columns)
-        if needs_memory_embedding_columns["embedding"]:
-            await connection.execute(text("ALTER TABLE memories ADD COLUMN embedding JSON"))
-        if needs_memory_embedding_columns["embedding_model"]:
-            await connection.execute(text("ALTER TABLE memories ADD COLUMN embedding_model VARCHAR(255)"))
-        needs_memory_visibility_column = await connection.run_sync(
-            self._memory_missing_visibility_column
-        )
-        if needs_memory_visibility_column:
-            await connection.execute(
-                text(
-                    "ALTER TABLE memories ADD COLUMN visibility VARCHAR(24) "
-                    "NOT NULL DEFAULT 'private'"
-                )
-            )
-        can_backfill_memory_lifecycle = await connection.run_sync(
-            self._memory_supports_lifecycle_backfill
-        )
-        missing_memory_lifecycle_columns = await connection.run_sync(
-            self._memory_missing_lifecycle_columns
-        )
+
+        columns = await connection.run_sync(self._column_names, "memories")
+        can_backfill_memory_lifecycle = {"user_id", "category", "created_at"} <= columns
         timestamp_type = (
             "TIMESTAMP WITH TIME ZONE"
             if connection.dialect.name == "postgresql"
@@ -134,14 +109,16 @@ class Database:
             "last_confirmed_at": timestamp_type,
             "updated_at": timestamp_type,
         }
-        for column_name in missing_memory_lifecycle_columns:
-            await connection.execute(
-                text(
-                    f"ALTER TABLE memories ADD COLUMN {column_name} "
-                    f"{lifecycle_column_sql[column_name]}"
-                )
-            )
-        if missing_memory_lifecycle_columns and can_backfill_memory_lifecycle:
+        additions = {
+            "embedding": "JSON",
+            "embedding_model": "VARCHAR(255)",
+            "visibility": "VARCHAR(24) NOT NULL DEFAULT 'private'",
+            **lifecycle_column_sql,
+        }
+        for name, definition in additions.items():
+            if name not in columns:
+                await connection.execute(text(f"ALTER TABLE memories ADD COLUMN {name} {definition}"))
+        if can_backfill_memory_lifecycle and lifecycle_column_sql.keys() - columns:
             await connection.execute(
                 text(
                     "UPDATE memories SET "
@@ -273,80 +250,6 @@ class Database:
                 AppState.key.in_([key for key, _ in legacy_rows])
             )
         )
-
-    @staticmethod
-    def _user_settings_missing_timezone_column(sync_connection) -> bool:
-        inspector = inspect(sync_connection)
-        tables = set(inspector.get_table_names())
-        if "user_settings" not in tables:
-            return False
-        columns = {column["name"] for column in inspector.get_columns("user_settings")}
-        return "timezone_name" not in columns
-
-    @staticmethod
-    def _user_settings_missing_profile_column(sync_connection) -> bool:
-        inspector = inspect(sync_connection)
-        tables = set(inspector.get_table_names())
-        if "user_settings" not in tables:
-            return False
-        columns = {column["name"] for column in inspector.get_columns("user_settings")}
-        return "personal_profile_md" not in columns
-
-    @staticmethod
-    def _memory_missing_embedding_columns(sync_connection) -> dict[str, bool]:
-        inspector = inspect(sync_connection)
-        tables = set(inspector.get_table_names())
-        if "memories" not in tables:
-            return {"embedding": False, "embedding_model": False}
-        columns = {column["name"] for column in inspector.get_columns("memories")}
-        return {
-            "embedding": "embedding" not in columns,
-            "embedding_model": "embedding_model" not in columns,
-        }
-
-    @staticmethod
-    def _memory_missing_visibility_column(sync_connection) -> bool:
-        inspector = inspect(sync_connection)
-        tables = set(inspector.get_table_names())
-        if "memories" not in tables:
-            return False
-        columns = {column["name"] for column in inspector.get_columns("memories")}
-        return "visibility" not in columns
-
-    @staticmethod
-    def _memory_missing_lifecycle_columns(sync_connection) -> tuple[str, ...]:
-        inspector = inspect(sync_connection)
-        tables = set(inspector.get_table_names())
-        if "memories" not in tables:
-            return ()
-        columns = {column["name"] for column in inspector.get_columns("memories")}
-        expected = (
-            "memory_kind",
-            "status",
-            "subject_key",
-            "predicate",
-            "object_text",
-            "reinforcement_count",
-            "consolidation_count",
-            "related_entities",
-            "source_memory_ids",
-            "supersedes_id",
-            "valid_from",
-            "valid_until",
-            "expires_at",
-            "last_confirmed_at",
-            "updated_at",
-        )
-        return tuple(column_name for column_name in expected if column_name not in columns)
-
-    @staticmethod
-    def _memory_supports_lifecycle_backfill(sync_connection) -> bool:
-        inspector = inspect(sync_connection)
-        tables = set(inspector.get_table_names())
-        if "memories" not in tables:
-            return False
-        columns = {column["name"] for column in inspector.get_columns("memories")}
-        return {"user_id", "category", "created_at"}.issubset(columns)
 
 
 def _parse_legacy_response_diagnostic(

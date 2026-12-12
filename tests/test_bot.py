@@ -1,8 +1,10 @@
-import unittest
 import asyncio
+import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+
+from nycti.discord.reply_delivery import send_message_reply_chunks
 
 from nycti.chat.run_state import AnswerProfile, EvidenceMode
 from nycti.discord.core import (
@@ -183,15 +185,12 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertEqual(EvidenceMode.INTERNAL, call["evidence_mode"])
 
     def test_successful_tool_run_is_queued_for_procedure_learning(self) -> None:
-        from nycti.bot import NyctiBot
         from nycti.procedures import BackgroundProcedureLearner
 
         learner = object.__new__(BackgroundProcedureLearner)
         learner.schedule = Mock(return_value=True)
-        bot = object.__new__(NyctiBot)
-        bot._background_procedure_learner = learner
 
-        scheduled = bot._schedule_procedure_learning(
+        scheduled = learner.schedule_from_metrics(
             guild_id=1,
             channel_id=2,
             user_id=3,
@@ -221,15 +220,12 @@ class BotUtilitiesTests(unittest.TestCase):
         )
 
     def test_corrected_run_is_not_used_for_procedure_learning(self) -> None:
-        from nycti.bot import NyctiBot
         from nycti.procedures import BackgroundProcedureLearner
 
         learner = object.__new__(BackgroundProcedureLearner)
         learner.schedule = Mock(return_value=True)
-        bot = object.__new__(NyctiBot)
-        bot._background_procedure_learner = learner
 
-        scheduled = bot._schedule_procedure_learning(
+        scheduled = learner.schedule_from_metrics(
             guild_id=1,
             channel_id=2,
             user_id=3,
@@ -657,7 +653,8 @@ class BotUtilitiesTests(unittest.TestCase):
         progress.discard.assert_awaited_once()
 
     def test_memory_is_queued_only_after_complete_reply_delivery(self) -> None:
-        from nycti.bot import DiscordReplyDelivery, NyctiBot
+        from nycti.bot import NyctiBot
+        from nycti.discord.reply_delivery import DiscordReplyDelivery
         from nycti.request_control import ActiveRequestRegistry
 
         events: list[str] = []
@@ -691,11 +688,8 @@ class BotUtilitiesTests(unittest.TestCase):
             ),
             _generate_reply=AsyncMock(return_value=("answer", None)),
             _render_discord_emojis=Mock(side_effect=lambda text, _guild: text),
-            _send_message_reply_chunks=AsyncMock(side_effect=deliver),
-            _schedule_memory_extraction=Mock(
-                side_effect=lambda **_kwargs: events.append("memory")
-            ),
-            _schedule_procedure_learning=Mock(),
+            _background_memory_writer=SimpleNamespace(schedule=Mock(side_effect=lambda **_: events.append("memory"))),
+            _background_procedure_learner=SimpleNamespace(schedule_from_metrics=Mock()),
             _latency_debug_enabled_users=set(),
             _memory_debug_enabled_users=set(),
             _thinking_enabled_users=set(),
@@ -717,6 +711,7 @@ class BotUtilitiesTests(unittest.TestCase):
         )
 
         with (
+            patch("nycti.discord.message_pipeline.send_message_reply_chunks", side_effect=deliver),
             patch("nycti.discord.message_pipeline.clean_trigger_content", return_value="I follow NVDA."),
             patch("nycti.bot._try_send_typing_once", new=AsyncMock()),
             patch("nycti.bot._send_typing_while_pending", new=AsyncMock()),
@@ -728,7 +723,7 @@ class BotUtilitiesTests(unittest.TestCase):
             asyncio.run(NyctiBot.on_message(bot, message))
 
         self.assertEqual(["delivery", "memory"], events)
-        bot._schedule_memory_extraction.assert_called_once_with(
+        bot._background_memory_writer.schedule.assert_called_once_with(
             guild_id=123,
             channel_id=55,
             user_id=7,
@@ -737,7 +732,7 @@ class BotUtilitiesTests(unittest.TestCase):
             recent_context="recent context",
             correction_context=False,
         )
-        bot._schedule_procedure_learning.assert_called_once_with(
+        bot._background_procedure_learner.schedule_from_metrics.assert_called_once_with(
             guild_id=123,
             channel_id=55,
             user_id=7,
@@ -957,7 +952,8 @@ class BotUtilitiesTests(unittest.TestCase):
         bot = object.__new__(NyctiBot)
 
         async def run_test():
-            return await bot._send_message_reply_chunks(
+            return await send_message_reply_chunks(
+                bot,
                 source_message,
                 "Final answer.",
                 progress_message=progress_message,
@@ -994,7 +990,8 @@ class BotUtilitiesTests(unittest.TestCase):
         bot._connection = SimpleNamespace(user=SimpleNamespace(id=999))
 
         sent = asyncio.run(
-            bot._send_message_reply_chunks(
+            send_message_reply_chunks(
+                bot,
                 source_message,
                 "<@123> the build is ready. <@999> should not ping itself.",
                 progress_message=progress_message,

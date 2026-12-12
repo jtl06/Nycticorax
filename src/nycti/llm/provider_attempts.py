@@ -46,14 +46,6 @@ def offset_provider_attempts(
     ]
 
 
-def record_last_parse_timing(
-    attempts: list[LLMProviderAttempt],
-    parse_ms: int,
-) -> None:
-    if attempts:
-        attempts[-1] = replace(attempts[-1], parse_ms=max(parse_ms, 0))
-
-
 def summarize_provider_error(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     text = re.sub(r"<[^>]+>", " ", text)
