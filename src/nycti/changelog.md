@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-11 - Discord follow-ups and reactions
+- Keep market banter short, vary server reactions, and skip unrelated images.
+- Replace the progress bar with a short status and edit it into the answer or chart.
+- Add private market, source, research, summary and retry buttons where relevant.
+- Report a specific reply by thumbs-down or direct feedback for up to 24 hours.
+  Opt-in diagnostic snapshots now expire after 24 hours; implicit reports still use 15 minutes.
+
 ## 2026-12-11 - Optional Claude text chat
 - Route GPT-6.1 Sol through Responses so reasoning effort and function tools work together.
 - Add opt-in Opus Medium and Fable Low Fast profiles with a shared, persistent

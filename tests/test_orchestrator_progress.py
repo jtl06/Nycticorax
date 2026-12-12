@@ -11,6 +11,28 @@ from nycti.progress import ResponseProgressPhase
 
 
 class OrchestratorProgressTests(unittest.IsolatedAsyncioTestCase):
+    async def test_summary_scope_rejects_even_a_model_requested_write(self) -> None:
+        orchestrator = object.__new__(ChatOrchestrator)
+        orchestrator.settings = SimpleNamespace(max_completion_tokens=700)
+        orchestrator.llm_client = SimpleNamespace(
+            provider_capabilities=SimpleNamespace(name="test"),
+            complete_chat_turn=AsyncMock(side_effect=[
+                _turn(tool_calls=[_tool_call("call-1", "watchlist", '{"action":"reset"}')]),
+                _turn(text="Summary."),
+            ]),
+        )
+        orchestrator.tool_runner = SimpleNamespace(run=AsyncMock())
+        orchestrator.agent_budget = AgentBudget()
+        metrics = {}
+        await orchestrator.run_chat_with_tools(
+            chat_model="test-model", messages=[{"role": "user", "content": "Summarize."}],
+            guild_id=1, channel_id=2, user_id=3, source_message_id=4, request_text="Summarize.",
+            metrics=metrics, tool_allowlist=frozenset(),
+        )
+        self.assertEqual(0, metrics["exposed_tool_count"])
+        self.assertEqual(1, metrics["unauthorized_tool_call_count"])
+        orchestrator.tool_runner.run.assert_not_awaited()
+
     async def test_tool_flow_reports_real_agent_phases(self) -> None:
         turns = [
             _turn(tool_calls=[_tool_call("call-1", "web", '{"query":"current release"}')]),
@@ -61,6 +83,7 @@ class _ProgressRecorder:
         phase: ResponseProgressPhase,
         *,
         tool_names: Sequence[str] = (),
+        symbol_count: int = 0,
     ) -> None:
         self.phases.append(phase)
         if tool_names:

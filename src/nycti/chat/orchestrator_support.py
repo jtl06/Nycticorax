@@ -262,7 +262,7 @@ def format_available_tool_guidance(
             lines.append(
                 "The calling user's active market watchlist is: "
                 + ", ".join(market_watchlist_symbols)
-                + ". In a stock conversation, treat a terse ticker/company callback or obvious spelling variant "
+                + ". In a stock conversation, treat a standalone ticker/company callback or obvious spelling variant "
                 "as a request for its current quote; resolve the intended listed symbol, then call quote instead "
                 "of only correcting the name."
             )

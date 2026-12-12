@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 from nycti.message_context_formatting import (
@@ -227,11 +228,18 @@ class MessageContextCollector(DiscordMessageContextSource):
                 for depth, item in enumerate(reply_chain_messages, start=1)
             ],
             *[("linked message", item) for item in linked_messages],
-            *[("recent context", item) for item in history_messages],
-            *[("anchor context", item) for item in anchor_context_messages],
         ]
+        # Only fall back to an unrelated message for an explicit visual callback.
+        if re.search(r"\b(?:that|this|last|above|previous|the)\s+(?:image|photo|pic|picture|screenshot|chart|meme)\b",
+                     getattr(message, "content", ""), re.I):
+            labeled_messages.extend(
+                ("recent context", item)
+                for item in sorted(history_messages + anchor_context_messages, key=lambda msg: msg.id, reverse=True)
+            )
         image_refs: list[tuple[str, str]] = []
         for label, item in labeled_messages:
+            if label == "recent context" and image_refs:
+                break
             # The exact values are already in a permission-checked receipt. Avoid
             # paying for vision to reread our own generated chart on callbacks.
             skip_urls = set()

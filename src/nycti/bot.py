@@ -44,6 +44,7 @@ from nycti.discord.invocation import (
 )
 from nycti.discord.message_pipeline import handle_discord_message
 from nycti.discord.progress import DiscordResponseProgress
+from nycti.discord.reply_controls import LABELS, reply_view, report_message
 from nycti.discord.reply_delivery import (
     DiscordReplyDelivery,
     send_message_reply_chunks,
@@ -199,6 +200,7 @@ class NyctiBot(commands.Bot):
         self.reminder_service = reminder_service
         self.procedure_memory_service = procedure_memory_service
         self._active_requests = ActiveRequestRegistry()
+        self._reply_cooldowns: dict[tuple[int, int], float] = {}
         self._live_benchmark_lock = asyncio.Lock()
         self._chat_orchestrator = ChatOrchestrator(
             settings=settings,
@@ -272,6 +274,7 @@ class NyctiBot(commands.Bot):
         self._register_commands()
 
     async def setup_hook(self) -> None:
+        self.add_view(reply_view(list(LABELS), persistent=True))
         if self._market_policy_warmup_task is None:
             client = self._chat_orchestrator.tool_runner.executor.market_page_client
             self._market_policy_warmup_task = asyncio.create_task(client.warmup())
@@ -606,6 +609,12 @@ class NyctiBot(commands.Bot):
         )
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        if payload.emoji.id is None and str(payload.emoji).rstrip("\ufe0f\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff") == "\U0001f44e":
+            if (payload.guild_id and payload.member and not payload.member.bot
+                    and is_configured_guild(guild_id=payload.guild_id, configured_guild_id=self.settings.discord_guild_id)):
+                await report_message(self, payload.guild_id, payload.channel_id, payload.message_id,
+                                     payload.user_id, payload.message_id, "Thumbs-down reaction")
+            return
         try:
             await self._emoji_learner.schedule_reaction(payload)
         except Exception:
@@ -762,6 +771,7 @@ class NyctiBot(commands.Bot):
         isolated_benchmark_now: datetime | None = None,
         isolated_benchmark_context: PreparedChatContext | None = None,
         isolated_benchmark_context_lines: list[str] | None = None,
+        tool_allowlist: frozenset[str] | None = None,
         progress: ResponseProgressReporter | None = None,
     ) -> tuple[str, dict[str, int | str] | None]:
         reply_started_at = time.perf_counter()
@@ -957,6 +967,7 @@ class NyctiBot(commands.Bot):
             depth_override=depth_override,
             request_started_at=request_started_at,
             evidence_mode=EvidenceMode.CITED if isolated_benchmark else EvidenceMode.INTERNAL,
+            tool_allowlist=tool_allowlist,
             progress=progress,
         )
         text = strip_think_blocks(text)
@@ -1042,6 +1053,7 @@ class NyctiBot(commands.Bot):
         progress_message: discord.Message | None = None,
         progress: DiscordResponseProgress | None = None,
         market_receipts_json: str = "[]",
+        view: discord.ui.View | None = None,
     ) -> DiscordReplyDelivery:
         return await send_message_reply_chunks(
             self,
@@ -1050,6 +1062,7 @@ class NyctiBot(commands.Bot):
             progress_message=progress_message,
             progress=progress,
             market_receipts_json=market_receipts_json,
+            view=view,
         )
 
 async def _try_send_typing_once(channel: object) -> None:

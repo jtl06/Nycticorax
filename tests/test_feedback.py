@@ -262,7 +262,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         for reminder_error in (None, RuntimeError("database unavailable")):
             with self.subTest(reminder_error=reminder_error):
                 cache = ResponseDiagnosticCache()
-                cache.record(_snapshot(captured_at=now - timedelta(minutes=16)), bot_message_ids=[10])
+                cache.record(_snapshot(captured_at=now - timedelta(hours=25)), bot_message_ids=[10])
                 bot = SimpleNamespace(
                     wait_until_ready=AsyncMock(), is_closed=Mock(side_effect=[False, True]),
                     settings=SimpleNamespace(reminder_poll_seconds=60),
@@ -395,7 +395,17 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 enabled=True,
             )
 
-            later = now + timedelta(minutes=16)
+            cache = ResponseDiagnosticCache()
+            cache.record(old, bot_message_ids=[10])
+            later = now + timedelta(hours=23)
+            for reference in (None, 10):
+                lookup = dict(channel_id=2, reference_message_id=reference, now=later)
+                self.assertEqual(cache.find(**lookup) is not None, reference is not None)
+                stored = await load_persisted_response_diagnostic_snapshot(
+                    database, guild_id=1, enabled=True, **lookup,
+                )
+                self.assertEqual(stored is not None, reference is not None)
+            later = now + timedelta(hours=25)
             replacement = _snapshot(captured_at=later, source_message_id=4)
             replacement.bot_message_ids = (20,)
             await persist_response_diagnostic_snapshot(
@@ -412,7 +422,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                     guild_id=1,
                     channel_id=2,
                     reference_message_id=20,
-                    now=later + timedelta(minutes=16),
+                    now=later + timedelta(hours=25),
                     enabled=True,
                 )
             )

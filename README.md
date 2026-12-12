@@ -263,7 +263,8 @@ scan at most once per hour without adding duplicate counts. Capped/error scans a
 `EMOJI_LEARNING_ENABLED=true` enables context + image assessments using `OPENAI_VISION_MODEL`, at most four per
 server per day shared between image safety and meaning learning, with no extra calls in normal reply generation.
 Meaning learning separately requires three distinct context examples spanning at least a minute; one person's
-usage is enough. Raw reaction events count even for uncached messages, but only cached human-authored text is used
+usage is enough. Empty reactions and repeated captions count toward popularity without displacing distinct
+examples. Raw reaction events count even for uncached messages, but only cached human-authored text is used
 as reaction context. No configured vision model means no automatic
 learning/import. Context samples live only in a bounded, expiring RAM window; durable data is limited to usage
 metadata and short generic meanings that pass both local safety checks and model judgment. Image-only guesses,
@@ -334,14 +335,15 @@ separate Discord history, reply/link resolution, member writes, memory-state rea
 formatting so a production smoke test can be attributed to the blocking phase rather than one overlapping total.
 Provider debug spans separate SDK request time (including network, SDK retries, and decoding) from local response
 parsing. These are parts of model-call time, not extra E2E phases; they do not measure server-only inference time.
-Replying `bad bot` directly to a recent Nycti response posts a redacted replay bundle to the configured debug
-channel. Users can also describe a concrete problem naturally; Nycti can call `report_issue`, archive its latest
+Replying `bad bot` directly, reacting with thumbs-down, or using Report on a failed answer posts a redacted
+replay bundle to the configured debug channel. Exact replies are eligible for up to 24 hours.
+Users can also describe a concrete problem naturally; for 15 minutes Nycti can call `report_issue`, archive its latest
 response, and continue with the correction. Bundles contain the original bounded prompt context, tool results,
-response, metrics, and correlated run steps. These snapshots stay only in the bot's 15-minute in-memory cache by
+response, metrics, and correlated run steps. These snapshots stay only in the bot's 24-entry in-memory cache by
 default. If
 `PERSIST_BAD_BOT_DIAGNOSTICS=true`, Nycti writes a redacted, expiring snapshot immediately after each response—
 before anyone submits feedback—so either feedback path can survive a restart. Persistent rows include bounded
-conversation and tool-result text, carry a 15-minute expiry, and are removed on startup and subsequent
+conversation and tool-result text, carry a 24-hour expiry, and are removed on startup and subsequent
 diagnostic reads/writes after expiry. Submitted or self-reported bundles are archived in the database without an expiry
 before Nycti tries to post them to Discord's debug channel.
 
@@ -350,8 +352,13 @@ Discord feedback behavior are unchanged. The PostgreSQL-only `scripts/read_bad_b
 is a legacy helper; do not use the old Postgres service to inspect current incidents.
 See [maintenance access](docs/maintenance.md) for live SQLite access and private backup inspection.
 
-The Discord lifecycle acknowledges slower requests with one editable phase-based progress bar. It follows context,
-model, tool, composition, and delivery milestones, then becomes the final reply. `/cancel` stops the caller's active
+After two seconds Nycti shows a one-line status with an available server emoji, activity and elapsed time.
+It becomes the final reply, including attachments. Vision uses current, replied-to and linked images;
+an explicit visual callback can select the most recent image otherwise.
+Follow-up buttons use the same expiring snapshot and reply privately to the original requester.
+Refresh reuses the exact market basket; Performance and Drawdown default to one month. Research can show
+sources or dig deeper. Long answers can be summarized, and retries cannot repeat writes.
+`/cancel` stops the caller's active
 request, while `/depth mode:quick|grounded|deep|auto` controls the quality/latency profile.
 
 ### Evaluation

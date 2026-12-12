@@ -414,6 +414,13 @@ def _record_ledger_metrics(
         return
     metrics["evidence_item_count"] = len(ledger.items)
     metrics["evidence_external_source_count"] = len(ledger.provenance_urls)
+    sources = dict.fromkeys(
+        item.source for item in ledger.items
+        if item.tool_name in {"web", "deep_research", "url_extract", "browser_extract"}
+        and item.is_external and len(item.source) <= 350 and not re.search(r"[\s<>]", item.source)
+    )
+    if sources:
+        metrics["_reply_sources"] = "\n".join(list(sources)[:5])
 
 
 def _record_audit_metrics(

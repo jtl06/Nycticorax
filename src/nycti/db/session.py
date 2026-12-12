@@ -355,7 +355,7 @@ def _parse_legacy_response_diagnostic(
     *,
     now: datetime,
 ):
-    from nycti.feedback import FEEDBACK_MAX_AGE, ResponseDiagnosticSnapshot
+    from nycti.feedback import LATEST_FEEDBACK_MAX_AGE, ResponseDiagnosticSnapshot
 
     try:
         payload = json.loads(value)
@@ -363,7 +363,7 @@ def _parse_legacy_response_diagnostic(
             return None
         captured_at = datetime.fromisoformat(_required_string(payload, "captured_at"))
         captured_at = _as_utc(captured_at)
-        if captured_at + FEEDBACK_MAX_AGE <= now:
+        if captured_at + LATEST_FEEDBACK_MAX_AGE <= now:
             return None
         source_message_id = _positive_int(payload["source_message_id"])
         if key != f"{LEGACY_FEEDBACK_PREFIX}{source_message_id}":

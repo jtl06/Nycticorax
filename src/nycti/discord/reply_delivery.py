@@ -37,6 +37,7 @@ async def send_message_reply_chunks(
     progress_message: discord.Message | None = None,
     progress: DiscordResponseProgress | None = None,
     market_receipts_json: str = "[]",
+    view: discord.ui.View | None = None,
 ) -> DiscordReplyDelivery:
     if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
         LOGGER.warning(
@@ -77,11 +78,13 @@ async def send_message_reply_chunks(
         if user_mention_ids
         else discord.AllowedMentions.none()
     )
-    files = [
-        discord.File(BytesIO(image.data), filename=image.filename)
-        for image in [*market_images, *table_extraction.images]
-    ]
-    if progress_message is not None and (files or user_mention_ids):
+    images = [*market_images, *table_extraction.images]
+    def files() -> list[discord.File]:
+        # A failed edit can consume or close its files before the fallback send.
+        return [discord.File(BytesIO(image.data), filename=image.filename) for image in images]
+
+    controls = {"view": view} if view is not None else {}
+    if progress_message is not None and user_mention_ids:
         try:
             await progress_message.delete()
             if progress is not None:
@@ -90,37 +93,15 @@ async def send_message_reply_chunks(
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
                 return DiscordReplyDelivery((), complete=False)
         progress_message = None
-    if not chunks:
-        if progress_message is not None:
-            try:
-                edited = await progress_message.edit(
-                    content=text,
-                    allowed_mentions=allowed_mentions,
-                )
-                if progress is not None:
-                    progress.mark_resolved()
-                return DiscordReplyDelivery((edited,), complete=True)
-            except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
-                if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                    return DiscordReplyDelivery((), complete=False)
-        try:
-            sent = await message.reply(
-                text,
-                mention_author=False,
-                files=files,
-                allowed_mentions=allowed_mentions,
-            )
-        except discord.HTTPException as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return DiscordReplyDelivery((), complete=False)
-            raise
-        return DiscordReplyDelivery((sent,), complete=True)
+    first = (chunks[0] if chunks else text) or None
     sent_messages = []
     if progress_message is not None:
         try:
             edited = await progress_message.edit(
-                content=chunks[0],
+                content=first,
                 allowed_mentions=allowed_mentions,
+                **({"attachments": files()} if images else {}),
+                **controls,
             )
             if progress is not None:
                 progress.mark_resolved()
@@ -131,10 +112,11 @@ async def send_message_reply_chunks(
     if not sent_messages:
         try:
             sent = await message.reply(
-                chunks[0],
+                first,
                 mention_author=False,
-                files=files,
+                files=files(),
                 allowed_mentions=allowed_mentions,
+                **controls,
             )
         except discord.HTTPException as exc:
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):

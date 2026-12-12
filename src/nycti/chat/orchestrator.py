@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 import time
 from typing import TYPE_CHECKING
@@ -125,6 +126,7 @@ class ChatOrchestrator:
         depth_override: AnswerProfile | str | None = None,
         request_started_at: float | None = None, evidence_mode: EvidenceMode = EvidenceMode.INTERNAL,
         progress: ResponseProgressReporter | None = None,
+        tool_allowlist: frozenset[str] | None = None,
     ) -> tuple[str, list[str]]:
         answer_plan, permissions = select_answer_plan(
             request_text=request_text,
@@ -138,6 +140,11 @@ class ChatOrchestrator:
             answer_plan, active_tool_runner,
             guild_id=guild_id, channel_id=channel_id, source_message_id=source_message_id,
         )
+        if tool_allowlist is not None:
+            answer_plan = replace(
+                answer_plan, eligible_tool_names=answer_plan.eligible_tool_names & tool_allowlist,
+                promoted_tool_names=tuple(n for n in answer_plan.promoted_tool_names if n in tool_allowlist),
+            )
         chat_model = answer_model_for_profile(self.settings, answer_plan.profile, chat_model)
         tools = build_chat_tools(answer_plan.eligible_tool_names, promoted_tool_names=answer_plan.promoted_tool_names)
         available_tool_names = tool_names(tools)

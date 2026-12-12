@@ -12,7 +12,7 @@ from nycti.config import ConfigurationError, Settings
 from nycti.db.models import Base
 from nycti.discord.emoji_pool import DAY, maintain_emoji_pool
 from nycti.emoji_catalog import EmojiCatalog, ObservedEmoji
-from nycti.emoji_learning import EmojiLearner, EmojiUse
+from nycti.emoji_learning import EmojiLearner, EmojiUse, UsageEvidence
 from nycti.emoji_meaning import assess_emoji, safe_meaning, safe_usage_text
 from nycti.llm.types import LLMUsage
 
@@ -101,6 +101,17 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state["meanings"]["500"]["qualified"])
         self.assertNotIn("amusing moment number", json.dumps(state))
         self.assertNotIn("user_id", json.dumps(state))
+
+    def test_empty_reactions_and_duplicates_do_not_evict_context(self):
+        window = UsageEvidence()
+        window.add(self.job(0, text="first"))
+        window.add(self.job(1, text="second"))
+        for i in range(2, 20):
+            window.add(EmojiUse(1, i, 2, (self.emoji,), "first" if i % 2 else "", self.now - 200))
+        self.assertFalse(window.ready())
+        window.add(self.job(10, text="third"))
+        self.assertTrue(window.ready())
+        self.assertEqual(window.examples(), ("third", "second", "first"))
 
     async def test_spam_duplicates_do_not_qualify(self):
         with patch("nycti.emoji_learning.assess_emoji", new_callable=AsyncMock) as assessment:

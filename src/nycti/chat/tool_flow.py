@@ -10,6 +10,7 @@ from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_skipped_tool_result, append_tool_outcomes
 from nycti.chat.orchestrator_support import increment_metric, tool_call_signature
 from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
+from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
 from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
 from nycti.procedures.recipe import argument_field_names
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
@@ -87,10 +88,15 @@ async def execute_tool_batch(
     progress: ResponseProgressReporter | None,
 ) -> list[ToolOutcome] | None:
     run.step = AgentStep.TOOLS
+    symbols = {
+        symbol for call in executable_calls if getattr(call, "name", "") in {"quote", "market_report"}
+        for symbol in (parse_tool_symbol_list_arguments(str(getattr(call, "arguments", "")), max_items=40) or ())
+    }
     await advance_response_progress(
         progress,
         ResponseProgressPhase.TOOLS,
         tool_names=[str(getattr(call, "name", "")) for call in executable_calls],
+        symbol_count=len(symbols),
     )
     started_at = time.perf_counter()
     try:

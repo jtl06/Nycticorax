@@ -110,6 +110,21 @@ class EmojiCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("name219", self.catalog.prompt(self.guild, "name219"))
         self.assertLess(len(await self.catalog.listing(self.guild, 1)), 2000)
 
+    async def test_reaction_choices_are_distinct_usable_and_respect_forget(self):
+        self.guild.emojis.extend([Emoji(500, "fatfrognod"), Emoji(501, "kekw", usable=False)])
+        await self.catalog.override(1, "agree", ObservedEmoji(500, "fatfrognod"))
+        choices = self.catalog.prompt(self.guild, "fine")
+        self.assertIn(":fatfrognod: agreement", choices)
+        self.assertNotIn(":agree:", choices)
+        self.assertNotIn(":kekw:", choices)
+        specific = self.catalog.prompt(self.guild, "use :agree:")
+        self.assertIn(":agree:", specific)
+        self.assertNotIn(":fatfrognod:", specific)
+        recent = self.catalog.prompt(self.guild, "lol\nNycti: yep <:fatfrognod:500>")
+        self.assertLess(recent.index(":javsigh:"), recent.index(":fatfrognod:"))
+        await self.catalog.control(1, 500, "forget_meaning")
+        self.assertNotIn("agreement", self.catalog.prompt(self.guild, "fine"))
+
     async def test_empty_messages_do_not_touch_database(self):
         with patch.object(self.catalog, "_load", new_callable=AsyncMock) as load:
             await self.catalog.observe(1, "just chatting :nod:")

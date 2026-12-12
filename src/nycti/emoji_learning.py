@@ -33,22 +33,23 @@ class EmojiUse:
 
 @dataclass
 class UsageEvidence:
-    # Context and participant IDs exist only in this small expiring RAM window.
+    # Context and message IDs exist only in this small expiring RAM window.
     samples: deque = field(default_factory=lambda: deque(maxlen=8))
 
     def add(self, job: EmojiUse) -> None:
         while self.samples and job.timestamp - self.samples[0][0] > 7 * DAY:
             self.samples.popleft()
-        if not any(sample[1] == job.message_id for sample in self.samples):
-            self.samples.append((job.timestamp, job.message_id, job.user_id, job.context))
+        # Empty reactions and repeated captions count toward popularity, but
+        # shouldn't evict independent evidence for a meaning.
+        if not job.context or any(s[1] == job.message_id or s[2] == job.context for s in self.samples):
+            return
+        self.samples.append((job.timestamp, job.message_id, job.context))
 
     def ready(self) -> bool:
-        return (len(self.samples) >= 3
-                and self.samples[-1][0] - self.samples[0][0] >= 60
-                and len({sample[3] for sample in self.samples if sample[3]}) >= 3)
+        return len(self.samples) >= 3 and self.samples[-1][0] - self.samples[0][0] >= 60
 
     def examples(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(sample[3] for sample in reversed(self.samples) if sample[3]))[:3]
+        return tuple(sample[2] for sample in reversed(self.samples))[:3]
 
 
 class EmojiLearner:

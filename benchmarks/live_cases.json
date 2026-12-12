@@ -1,5 +1,5 @@
 {
-  "version": 32,
+  "version": 33,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -20,6 +20,22 @@
     }
   },
   "cases": [
+    {
+      "id": "fixture-market-banter", "mode": "fixtures",
+      "description": "A market pun after quotes is not a second price request.",
+      "context": {"market_watchlist": "AMD, NVDA, MU"},
+      "discord": {"recent_messages": [{"minutes_ago": 1, "author": "MemberA", "content": "Chips down again. My portfolio is toast."}]},
+      "prompt": "does the nasdaq come with fries?",
+      "checks": {"forbidden_tools": ["deep_research"], "max_tool_calls": 0, "max_answer_chars": 160}
+    },
+    {
+      "id": "fixture-ticker-punchline", "mode": "fixtures",
+      "description": "A ticker in a punchline is not a standalone symbol callback.",
+      "context": {"market_watchlist": "AMD, MU"},
+      "discord": {"reply_chain": [{"minutes_ago": 1, "author": "MemberB", "content": "AMD has been rough today."}]},
+      "prompt": "AMD stands for Ate My Dinner lol",
+      "checks": {"forbidden_tools": ["deep_research"], "max_tool_calls": 0, "max_answer_chars": 160}
+    },
     {
       "id": "fixture-suggested-comeback", "mode": "fixtures",
       "description": "Engage with the hypothetical retort; do not treat it as a disputed quotation.",

@@ -158,7 +158,8 @@ class MarketReportImageTests(unittest.TestCase):
         collector.max_context_image_count = 3
         attachment = SimpleNamespace(url="https://example.invalid/chart.png", filename="nycti-watchlist-1-1.png", content_type="image/png")
         own = SimpleNamespace(id=100, author=bot.user, attachments=[attachment], embeds=[])
-        current = SimpleNamespace(id=101, author=SimpleNamespace(id=3, display_name="User"), attachments=[], embeds=[])
+        current = SimpleNamespace(id=101, content="explain this chart",
+                                  author=SimpleNamespace(id=3, display_name="User"), attachments=[], embeds=[])
         options = dict(message=current, history_messages=[own], reply_chain_messages=[],
                        linked_messages=[], anchor_context_messages=[])
         self.assertFalse(collector._collect_image_refs(**options, covered_report_ids={100}))
@@ -172,17 +173,18 @@ class MarketReportImageDeliveryTests(unittest.IsolatedAsyncioTestCase):
         report = sample_report()
         sent = SimpleNamespace(id=10)
         message = SimpleNamespace(reply=AsyncMock(return_value=sent), channel=SimpleNamespace(send=AsyncMock()))
-        progress_message = SimpleNamespace(delete=AsyncMock(), edit=AsyncMock())
+        progress_message = SimpleNamespace(delete=AsyncMock(), edit=AsyncMock(return_value=sent))
         progress = SimpleNamespace(mark_resolved=Mock())
         result = await send_message_reply_chunks(SimpleNamespace(), message, report.render(),
             market_receipts_json=receipts(report), progress_message=progress_message, progress=progress)
         self.assertTrue(result.complete)
-        kwargs = message.reply.await_args.kwargs
-        self.assertEqual(1, len(kwargs["files"]))
-        self.assertEqual("", message.reply.await_args.args[0])
-        self.assertTrue(kwargs["files"][0].filename.startswith("nycti-watchlist-"))
-        progress_message.delete.assert_awaited_once()
-        progress_message.edit.assert_not_awaited()
+        self.assertEqual(result.messages, (sent,))
+        kwargs = progress_message.edit.await_args.kwargs
+        self.assertEqual(1, len(kwargs["attachments"]))
+        self.assertIsNone(kwargs["content"])
+        self.assertTrue(kwargs["attachments"][0].filename.startswith("nycti-watchlist-"))
+        progress_message.delete.assert_not_awaited()
+        message.reply.assert_not_awaited()
         progress.mark_resolved.assert_called_once()
 
     async def test_render_failure_and_missing_attachment_permission_keep_text(self):

@@ -16,7 +16,8 @@ if TYPE_CHECKING:
     from nycti.db.session import Database
 
 BAD_BOT_RE = re.compile(r"^\s*bad\s+bot\b", re.IGNORECASE)
-FEEDBACK_MAX_AGE = timedelta(minutes=15)
+FEEDBACK_MAX_AGE = timedelta(hours=24)
+LATEST_FEEDBACK_MAX_AGE = timedelta(minutes=15)
 FEEDBACK_CACHE_LIMIT = 24
 FEEDBACK_BUNDLE_CHAR_LIMIT = 240_000
 LOGGER = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class ResponseDiagnosticCache:
         for snapshot in reversed(self._snapshots):
             if (
                 snapshot.channel_id == channel_id
+                and snapshot.captured_at > now - LATEST_FEEDBACK_MAX_AGE
                 and (source_user_id is None or snapshot.source_user_id == source_user_id)
             ):
                 return snapshot
@@ -103,7 +105,7 @@ class ResponseDiagnosticCache:
         retained = [
             snapshot
             for snapshot in self._snapshots[-self.max_entries :]
-            if snapshot.captured_at >= cutoff
+            if snapshot.captured_at > cutoff
         ]
         self._snapshots = retained
         self._by_message_id = {
@@ -115,6 +117,21 @@ class ResponseDiagnosticCache:
 
 def is_bad_bot_feedback(text: str) -> bool:
     return bool(BAD_BOT_RE.search(text))
+
+
+async def find_response_snapshot(
+    *, database: Database, cache: ResponseDiagnosticCache, guild_id: int, channel_id: int,
+    reference_message_id: int | None, persist_snapshots: bool, source_user_id: int | None = None,
+) -> ResponseDiagnosticSnapshot | None:
+    now = datetime.now(timezone.utc)
+    snapshot = cache.find(channel_id=channel_id, reference_message_id=reference_message_id,
+                          now=now, source_user_id=source_user_id)
+    if snapshot is not None:
+        return snapshot if snapshot.guild_id == guild_id else None
+    return await load_persisted_response_diagnostic_snapshot(
+        database, guild_id=guild_id, channel_id=channel_id, reference_message_id=reference_message_id,
+        now=now, enabled=persist_snapshots, source_user_id=source_user_id,
+    )
 
 
 async def record_response_feedback(
@@ -136,23 +153,12 @@ async def record_response_feedback(
     """Archive and forward feedback for a referenced or recent Nycti response."""
     if reference_message_id is None and not allow_latest:
         return ResponseFeedbackResult(found=False)
-    now = datetime.now(timezone.utc)
-    snapshot = cache.find(
+    snapshot = await find_response_snapshot(
+        database=database, cache=cache, guild_id=guild_id, persist_snapshots=persist_snapshots,
         channel_id=channel_id,
         reference_message_id=reference_message_id,
-        now=now,
         source_user_id=feedback_user_id if allow_latest else None,
     )
-    if snapshot is None:
-        snapshot = await load_persisted_response_diagnostic_snapshot(
-            database,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            reference_message_id=reference_message_id,
-            now=now,
-            enabled=persist_snapshots,
-            source_user_id=feedback_user_id if allow_latest else None,
-        )
     if snapshot is None:
         return ResponseFeedbackResult(found=False)
 
@@ -386,7 +392,7 @@ async def handle_bad_bot_feedback(
     if not result.found:
         await _send_feedback_reply(
             feedback_message,
-            "I couldn't find a Nycti reply from the last 15 minutes to log. Reply directly to it and try again.",
+            "I couldn't find that reply. Reply directly to a Nycti message from the last 24 hours.",
         )
         return True
     if result.duplicate:
@@ -541,6 +547,9 @@ async def load_persisted_response_diagnostic_snapshot(
                     == reference_message_id,
                 )
             else:
+                statement = statement.where(
+                    ResponseDiagnosticSnapshotRecord.captured_at > now - LATEST_FEEDBACK_MAX_AGE
+                )
                 if source_user_id is not None:
                     statement = statement.where(
                         ResponseDiagnosticSnapshotRecord.source_user_id == source_user_id

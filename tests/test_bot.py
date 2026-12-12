@@ -1128,7 +1128,7 @@ class BotUtilitiesTests(unittest.TestCase):
 
         self.assertTrue(handled)
         message.reply.assert_awaited_once_with(
-            "I couldn't find a Nycti reply from the last 15 minutes to log. Reply directly to it and try again.",
+            "I couldn't find that reply. Reply directly to a Nycti message from the last 24 hours.",
             mention_author=False,
         )
 

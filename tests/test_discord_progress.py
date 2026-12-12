@@ -12,7 +12,7 @@ from nycti.discord.rate_limits import DiscordRateLimitCircuitBreaker
 
 
 class DiscordProgressRenderingTests(unittest.TestCase):
-    def test_phases_render_fixed_ten_cell_activity_bar(self) -> None:
+    def test_phases_have_plain_text_fallback_and_use_available_emoji(self) -> None:
         expected = (
             (ResponseProgressPhase.CONTEXT, "Reading context"),
             (ResponseProgressPhase.MODEL, "Thinking"),
@@ -24,12 +24,12 @@ class DiscordProgressRenderingTests(unittest.TestCase):
         for phase, label in expected:
             with self.subTest(phase=phase):
                 rendered = render_response_progress(phase)
-                bar = rendered.split("`")[1]
-                self.assertEqual(10, len(bar))
-                self.assertEqual(3, bar.count("█"))
-                self.assertEqual(7, bar.count("░"))
-                self.assertIn(label, rendered)
+                self.assertEqual(label, rendered)
                 self.assertNotIn("%", rendered)
+        self.assertEqual(render_response_progress(
+            ResponseProgressPhase.TOOLS, tool_names=("market_report",),
+            emojis={"fatfrognote": "<:fatfrognote:123>"}, elapsed_seconds=6, symbol_count=8,
+        ), "<:fatfrognote:123> Checking 8 prices · 6s")
 
     def test_tool_names_are_collapsed_and_slow_requests_show_cancel(self) -> None:
         rendered = render_response_progress(
@@ -38,7 +38,7 @@ class DiscordProgressRenderingTests(unittest.TestCase):
             elapsed_seconds=17,
         )
 
-        self.assertIn("web x2, quote", rendered)
+        self.assertIn("Searching the web x2, Checking prices", rendered)
         self.assertIn("17s", rendered)
         self.assertIn("/cancel", rendered)
 
@@ -120,7 +120,7 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
             tool_names=("web", "web", "quote"),
         )
         await asyncio.wait_for(source.progress_message.edit_attempted.wait(), timeout=1)
-        self.assertIn("web x2, quote", source.progress_message.edits[-1])
+        self.assertIn("Searching the web x2, Checking prices", source.progress_message.edits[-1])
         source.progress_message.edit_attempted.clear()
 
         await progress.advance(ResponseProgressPhase.MODEL)

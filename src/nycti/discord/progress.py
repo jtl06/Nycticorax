@@ -23,17 +23,21 @@ DEFAULT_PROGRESS_DELAY_SECONDS = 2.0
 DEFAULT_PROGRESS_DEBOUNCE_SECONDS = 0.8
 DEFAULT_DISCORD_OPERATION_TIMEOUT_SECONDS = 5.0
 SLOW_PROGRESS_SECONDS = 15
-_BAR_WIDTH = 10
-_ACTIVITY_WIDTH = 3
 _MAX_TOOL_SUMMARY_CHARS = 48
 
 
-_PHASE_ACTIVITY: dict[ResponseProgressPhase, tuple[int, str]] = {
-    ResponseProgressPhase.CONTEXT: (0, "Reading context"),
-    ResponseProgressPhase.MODEL: (1, "Thinking"),
-    ResponseProgressPhase.TOOLS: (3, "Checking sources"),
-    ResponseProgressPhase.COMPOSING: (6, "Writing reply"),
-    ResponseProgressPhase.DELIVERING: (7, "Preparing reply"),
+_PHASE_ACTIVITY = {
+    ResponseProgressPhase.CONTEXT: ("fatfrognote", "Reading context"),
+    ResponseProgressPhase.MODEL: ("fatfroghmm", "Thinking"),
+    ResponseProgressPhase.TOOLS: ("fatfrognote", "Checking sources"),
+    ResponseProgressPhase.COMPOSING: ("fatfrogyap", "Writing reply"),
+    ResponseProgressPhase.DELIVERING: ("fatfrognod", "Preparing reply"),
+}
+_TOOL_ACTIVITY = {
+    "web": "Searching the web", "quote": "Checking prices", "market_report": "Checking prices",
+    "price_hist": "Checking price history", "deep_research": "Researching",
+    "url_extract": "Reading pages", "browser_extract": "Reading pages",
+    "channel_ctx": "Reading chat", "img_search": "Looking for images", "calc": "Calculating",
 }
 
 
@@ -43,31 +47,32 @@ def render_response_progress(
     tool_names: Sequence[str] = (),
     reviewing_results: bool = False,
     elapsed_seconds: int = 0,
+    emojis: dict[str, str] | None = None,
+    symbol_count: int = 0,
 ) -> str:
-    start, label = _PHASE_ACTIVITY[phase]
+    alias, label = _PHASE_ACTIVITY[phase]
     if phase == ResponseProgressPhase.MODEL and reviewing_results:
-        label = "Reviewing results"
-    bar = (
-        "░" * start
-        + "█" * _ACTIVITY_WIDTH
-        + "░" * (_BAR_WIDTH - start - _ACTIVITY_WIDTH)
-    )
-    details: list[str] = []
+        alias, label = "fatfrognod", "Reviewing results"
     if phase == ResponseProgressPhase.TOOLS and tool_names:
-        details.append(_format_tool_summary(tool_names))
+        label = _format_tool_summary(tool_names)
+        if symbol_count > 1 and label == "Checking prices":
+            label = f"Checking {symbol_count} prices"
+    emoji = (emojis or {}).get(alias)
+    details = [f"{emoji} {label}" if emoji else label]
+    if elapsed_seconds >= 2:
+        details.append(f"{elapsed_seconds}s")
     if elapsed_seconds >= SLOW_PROGRESS_SECONDS:
-        details.extend((f"{elapsed_seconds}s", "/cancel"))
-    suffix = f" · {' · '.join(details)}" if details else ""
-    return f"`{bar}` {label}{suffix}"
+        details.append("/cancel")
+    return " · ".join(details)
 
 
 def _format_tool_summary(tool_names: Sequence[str]) -> str:
-    counts = Counter(tool_names)
+    counts = Counter(_TOOL_ACTIVITY.get(name, "Checking sources") for name in tool_names)
     parts = [f"{name} x{count}" if count > 1 else name for name, count in counts.items()]
     summary = ", ".join(parts)
     if len(summary) <= _MAX_TOOL_SUMMARY_CHARS:
         return summary
-    return f"{len(tool_names)} tool calls"
+    return f"Checking sources ({len(tool_names)} tool calls)"
 
 
 class DiscordResponseProgress:
@@ -82,7 +87,9 @@ class DiscordResponseProgress:
         operation_timeout_seconds: float = DEFAULT_DISCORD_OPERATION_TIMEOUT_SECONDS,
         circuit_breaker: DiscordRateLimitCircuitBreaker = DISCORD_OUTBOUND_CIRCUIT_BREAKER,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        emojis: dict[str, str] | None = None,
     ) -> None:
+        self._emojis = emojis
         self._source_message = source_message
         self._delay_seconds = max(delay_seconds, 0.0)
         self._debounce_seconds = max(debounce_seconds, 0.0)
@@ -92,6 +99,7 @@ class DiscordResponseProgress:
         self._started_at = time.monotonic()
         self._phase = ResponseProgressPhase.CONTEXT
         self._tool_names: tuple[str, ...] = ()
+        self._symbol_count = 0
         self._has_run_tools = False
         self._updated = asyncio.Event()
         self._stopped = asyncio.Event()
@@ -118,13 +126,15 @@ class DiscordResponseProgress:
         phase: ResponseProgressPhase,
         *,
         tool_names: Sequence[str] = (),
+        symbol_count: int = 0,
     ) -> None:
         """Queue an activity update without performing Discord I/O."""
         if self._stopped.is_set():
             return
         normalized_tool_names = tuple(str(name) for name in tool_names if str(name))
-        if phase == self._phase and normalized_tool_names == self._tool_names:
+        if phase == self._phase and normalized_tool_names == self._tool_names and symbol_count == self._symbol_count:
             return
+        self._symbol_count = symbol_count
         self._phase = phase
         self._tool_names = normalized_tool_names if phase == ResponseProgressPhase.TOOLS else ()
         if phase == ResponseProgressPhase.TOOLS:
@@ -245,7 +255,12 @@ class DiscordResponseProgress:
         last_rendered = rendered
         last_edit_at = time.monotonic()
         while not self._stopped.is_set():
-            await self._updated.wait()
+            until_slow = SLOW_PROGRESS_SECONDS - (time.monotonic() - self._started_at)
+            if until_slow > 0:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._updated.wait(), until_slow)
+            else:
+                await self._updated.wait()
             self._updated.clear()
             if self._stopped.is_set() or self._circuit_breaker.is_open:
                 break
@@ -276,6 +291,8 @@ class DiscordResponseProgress:
             self._phase,
             tool_names=self._tool_names,
             reviewing_results=self._has_run_tools,
+            emojis=self._emojis,
+            symbol_count=self._symbol_count,
             elapsed_seconds=int(time.monotonic() - self._started_at),
         )
 

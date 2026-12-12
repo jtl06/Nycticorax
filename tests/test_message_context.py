@@ -329,6 +329,27 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
             [("current message from MemberC", "https://cdn.example.com/chart.png")],
         )
 
+    def test_vision_only_reads_unrelated_images_on_visual_callback(self) -> None:
+        collector = MessageContextCollector(
+            bot=SimpleNamespace(), channel_context_limit=5, max_reply_chain_depth=2,
+            max_linked_message_count=2, max_context_image_count=3, anchor_context_per_side=1,
+        )
+        def item(mid, content="", attached=True):
+            image = SimpleNamespace(content_type="image/png", filename="chart.png", url=f"https://cdn/{mid}")
+            return SimpleNamespace(id=mid, content=content, attachments=[image] if attached else [],
+                                   author=SimpleNamespace(display_name="MemberA"))
+
+        def urls(current, chain=(), links=()):
+            return [url for _, url in collector._collect_image_refs(
+                message=current, history_messages=[item(2), item(1)], reply_chain_messages=list(chain),
+                linked_messages=list(links), anchor_context_messages=[item(0)],
+            )]
+
+        self.assertEqual([], urls(item(4, "how is MU?", False)))
+        self.assertEqual(["https://cdn/2"], urls(item(4, "explain the screenshot", False)))
+        self.assertEqual(["https://cdn/4", "https://cdn/3", "https://cdn/1"],
+                         urls(item(4, "this picture"), [item(3)], [item(1)]))
+
     def test_dedupe_image_refs_dedupes_by_url_and_respects_cap(self) -> None:
         refs = [
             ("current message from MemberC", "https://cdn.example.com/a.png"),

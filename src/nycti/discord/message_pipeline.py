@@ -14,6 +14,7 @@ from nycti.diagnostics import is_plsfix_request
 from nycti.discord.common import is_configured_guild
 from nycti.discord.invocation import InvocationReason
 from nycti.discord.progress import DiscordResponseProgress
+from nycti.discord.reply_controls import reply_actions, reply_view
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
     try_discord_request,
@@ -115,7 +116,9 @@ async def handle_discord_message(
     typing_task = asyncio.create_task(
         send_typing_while_pending(message.channel, typing_done, send_initial=False)
     )
-    progress = DiscordResponseProgress(message).start()
+    progress = DiscordResponseProgress(
+        message, emojis=catalog.replacements(message.guild) if catalog else None,
+    ).start()
     task: asyncio.Task[tuple[str, dict[str, int | str] | None]] | None = None
     try:
         context_started_at = time.perf_counter()
@@ -189,19 +192,14 @@ async def handle_discord_message(
                 message=message,
                 exc=exc,
             )
-            progress_message = await progress.claim()
-            with suppress(discord.Forbidden, discord.HTTPException, discord.NotFound):
-                await edit_progress_or_reply(
-                    message,
-                    progress_message,
-                    "I hit an upstream model/provider error for that request. Please retry in a moment.",
-                    progress=progress,
-                )
-            return
+            reply = "I couldn't finish that request. Try again in a moment."
+            metrics = {"agent_final_status": "failed"}
         finally:
             bot._active_requests.clear(request_key, task)
         if metrics is not None:
             metrics.update(context_timing_metrics)
+        answer = reply
+        actions = reply_actions(metrics or {}, answer)
         if latency_debug_enabled and metrics is not None:
             metrics["context_fetch_ms"] = context_fetch_ms
             metrics["end_to_end_ms"] = elapsed_ms(request_started_at)
@@ -224,8 +222,9 @@ async def handle_discord_message(
             progress_message=progress_message,
             progress=progress,
             market_receipts_json=str(metrics.get(RECEIPTS_KEY, "[]")) if metrics else "[]",
+            view=reply_view(actions),
         )
-        if delivery.complete:
+        if delivery.complete and (metrics or {}).get("agent_final_status") not in {"failed", "fallback"}:
             bot._schedule_memory_extraction(
                 guild_id=message.guild.id,
                 channel_id=message.channel.id,
@@ -269,7 +268,7 @@ async def handle_discord_message(
                     prompt=effective_prompt,
                     context_lines=tuple(context_lines),
                     image_context_lines=tuple(image_context_lines),
-                    reply_text=reply,
+                    reply_text=answer,
                     metrics=dict(metrics),
                 )
                 bot._response_diagnostic_cache.record(

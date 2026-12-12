@@ -1,0 +1,113 @@
+from datetime import datetime, timezone
+import json
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from nycti.bot import NyctiBot
+from nycti.chat.evidence import EvidenceItem, EvidenceLedger
+from nycti.chat.evidence_enforcement import _record_ledger_metrics
+from nycti.discord.reply_controls import _dispatch, reply_actions, reply_view
+from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
+from nycti.market_receipts import RECEIPTS_KEY
+from nycti.request_control import ActiveRequestRegistry
+
+
+class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.metrics = {}
+        self.snapshot = ResponseDiagnosticSnapshot(
+            datetime.now(timezone.utc), 1, 2, 3, "https://example.org", 4, "original", (), (), "answer", self.metrics,
+        )
+        cache = ResponseDiagnosticCache()
+        cache.record(self.snapshot, bot_message_ids=[5])
+        self.runner = AsyncMock(return_value=[SimpleNamespace(content="internal packet", direct_reply="Report")])
+        self.bot = SimpleNamespace(
+            database=None, settings=SimpleNamespace(persist_bad_bot_diagnostics=False, discord_guild_id=1),
+            _response_diagnostic_cache=cache, _active_requests=ActiveRequestRegistry(), _reply_cooldowns={},
+            _chat_orchestrator=SimpleNamespace(tool_runner=SimpleNamespace(run=self.runner)),
+            _generate_reply=AsyncMock(return_value=("Done.", {})), _render_discord_emojis=lambda answer, guild: answer,
+            _message_context_collector=SimpleNamespace(build_message_context=AsyncMock(return_value=(["fresh"], [], []))),
+            user=SimpleNamespace(id=6),
+        )
+        self.interaction = SimpleNamespace(
+            id=7, guild_id=1, guild=SimpleNamespace(id=1), channel_id=2,
+            user=SimpleNamespace(id=4, display_name="A", global_name="A", bot=False),
+            message=SimpleNamespace(id=5, author=self.bot.user), client=self.bot,
+            channel=SimpleNamespace(fetch_message=AsyncMock(return_value=SimpleNamespace(
+                author=SimpleNamespace(id=4), edited_at=None))),
+            response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()),
+        )
+
+    async def test_private_market_buttons_use_original_receipt_without_model(self):
+        receipt = {"requested_symbols": ["AMD", "MU"], "requested_session": "overnight", "view": "quotes"}
+        self.metrics[RECEIPTS_KEY] = json.dumps([receipt])
+        actions = reply_actions(self.metrics, "quotes")
+        self.assertEqual(actions, ["refresh", "performance", "drawdown"])
+        view = reply_view(actions)
+        for button, action in zip(view.children, actions):
+            self.bot._reply_cooldowns.clear()
+            await button.callback(self.interaction)
+            args = json.loads(self.runner.await_args.args[0][0].arguments)
+            self.assertEqual(args["symbols"], ["AMD", "MU"])
+            self.assertEqual(args["session"], "overnight" if action == "refresh" else "latest")
+            self.assertEqual(args["view"], "quotes" if action == "refresh" else action)
+            self.assertTrue(self.interaction.followup.send.await_args.kwargs["ephemeral"])
+            self.assertEqual(self.interaction.followup.send.await_args.args[0], "Report")
+        self.bot._generate_reply.assert_not_awaited()
+        self.assertFalse(self.bot._active_requests.has_active((2, 4)))
+        self.assertIn("few seconds", await _dispatch(self.bot, self.interaction, "refresh"))
+        for malformed in ([receipt, receipt], [{}], [{"requested_symbols": []}], "bad"):
+            self.assertFalse(reply_actions({RECEIPTS_KEY: json.dumps(malformed)}, "quotes"))
+
+    async def test_wrong_user_guild_channel_or_message_cannot_replay(self):
+        self.metrics["agent_final_status"] = "failed"
+        for obj, field in [(self.interaction.user, "id"), (self.interaction, "channel_id"),
+                           (self.interaction, "guild_id"), (self.interaction.message, "id")]:
+            with patch.object(obj, field, 99):
+                await _dispatch(self.bot, self.interaction, "retry")
+        self.bot._generate_reply.assert_not_awaited()
+        self.runner.assert_not_awaited()
+
+    async def test_sources_only_from_web_evidence_and_summary_has_no_tools(self):
+        self.snapshot.reply_text = "long " * 150
+        self.metrics["agent_successful_tool_sequence"] = "quote, web"
+        ledger = EvidenceLedger(items=(
+            EvidenceItem("E-1", "web", "https://example.org/article", "excerpt"),
+            EvidenceItem("E-2", "memory_search", "https://private.invalid", "private"),
+        ))
+        _record_ledger_metrics(ledger, self.metrics)
+        self.assertEqual(["sources", "research", "summary"], reply_actions(self.metrics, self.snapshot.reply_text))
+        self.assertEqual("<https://example.org/article>", await _dispatch(self.bot, self.interaction, "sources"))
+        self.bot._generate_reply.assert_not_awaited()
+        await _dispatch(self.bot, self.interaction, "summary")
+        self.assertEqual(frozenset(), self.bot._generate_reply.await_args.kwargs["tool_allowlist"])
+
+    async def test_read_only_follow_ups(self):
+        for action, fields in [("retry", {"agent_final_status": "fallback"}),
+                               ("research", {"agent_successful_tool_sequence": "web"})]:
+            self.metrics.clear()
+            self.metrics.update(fields)
+            self.bot._reply_cooldowns.clear()
+            await _dispatch(self.bot, self.interaction, action)
+            kwargs = self.bot._generate_reply.await_args.kwargs
+            self.assertIn("original", kwargs["prompt"])
+            if action == "retry":
+                self.assertEqual(["fresh"], kwargs["context_lines"])
+            self.assertIn("web", kwargs["tool_allowlist"])
+            self.assertFalse({"watchlist", "send_msg", "reminder", "report_issue"} & kwargs["tool_allowlist"])
+            self.assertEqual("deep" if action == "research" else None, kwargs["depth_override"])
+
+    async def test_reactions_bind_exact_message_and_ignore_bots(self):
+        payload = SimpleNamespace(emoji=SimpleNamespace(id=None), guild_id=1, channel_id=2,
+                                  message_id=5, user_id=4, member=SimpleNamespace(bot=False))
+        class Thumb:
+            id = None
+            def __str__(self):
+                return "\U0001f44e\U0001f3fd"
+        payload.emoji = Thumb()
+        with patch("nycti.bot.report_message", new_callable=AsyncMock) as report:
+            await NyctiBot.on_raw_reaction_add(self.bot, payload)
+            payload.member.bot = True
+            await NyctiBot.on_raw_reaction_add(self.bot, payload)
+            report.assert_awaited_once_with(self.bot, 1, 2, 5, 4, 5, "Thumbs-down reaction")

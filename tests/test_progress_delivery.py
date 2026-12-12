@@ -123,10 +123,10 @@ class ProgressDeliveryTests(unittest.TestCase):
         self.assertTrue(breaker.is_open)
         source_message.reply.assert_not_awaited()
 
-    def test_attachment_delete_failure_leaves_bar_eligible_for_cleanup_retry(self) -> None:
+    def test_attachment_edit_failure_rebuilds_files_for_fallback(self) -> None:
         from nycti.bot import NyctiBot
 
-        progress_message = SimpleNamespace(delete=AsyncMock(side_effect=RuntimeError("busy")))
+        progress_message = SimpleNamespace(edit=AsyncMock(side_effect=RuntimeError("busy")))
         source_message = SimpleNamespace(
             reply=AsyncMock(return_value=object()),
             channel=SimpleNamespace(send=AsyncMock()),
@@ -154,8 +154,10 @@ class ProgressDeliveryTests(unittest.TestCase):
                 )
             )
 
-        progress_message.delete.assert_awaited_once()
+        progress_message.edit.assert_awaited_once()
         source_message.reply.assert_awaited_once()
+        self.assertIsNot(progress_message.edit.await_args.kwargs["attachments"][0],
+                         source_message.reply.await_args.kwargs["files"][0])
         progress.mark_resolved.assert_not_called()
 
     def test_later_chunk_429_reports_partial_delivery(self) -> None:

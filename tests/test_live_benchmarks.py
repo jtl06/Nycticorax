@@ -31,11 +31,13 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
     def test_default_manifest_has_short_fixture_and_canary_prompts(self) -> None:
         manifest = load_live_benchmark_manifest()
 
-        self.assertEqual(32, manifest.version)
+        self.assertEqual(33, manifest.version)
         self.assertTrue(
             {
                 "fixture-earnings-comparison",
                 "fixture-social-banter",
+                "fixture-market-banter",
+                "fixture-ticker-punchline",
                 "fixture-full-market-scope",
                 "fixture-active-watchlist",
                 "fixture-terse-stock-callback",

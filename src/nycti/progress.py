@@ -19,6 +19,7 @@ class ResponseProgressReporter(Protocol):
         phase: ResponseProgressPhase,
         *,
         tool_names: Sequence[str] = (),
+        symbol_count: int = 0,
     ) -> None: ...
 
 
@@ -27,6 +28,7 @@ async def advance_response_progress(
     phase: ResponseProgressPhase,
     *,
     tool_names: Sequence[str] = (),
+    symbol_count: int = 0,
 ) -> None:
     if reporter is not None:
-        await reporter.advance(phase, tool_names=tool_names)
+        await reporter.advance(phase, tool_names=tool_names, symbol_count=symbol_count)
