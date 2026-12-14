@@ -51,9 +51,11 @@ class MessageContextCollector(DiscordMessageContextSource):
     async def build_message_context(
         self,
         message: discord.Message,
+        *,
+        requester: object | None = None,
     ) -> tuple[list[str], list[str], list[str]]:
         context_lines, image_urls, image_context_lines, _members = (
-            await self.build_message_context_with_members(message)
+            await self.build_message_context_with_members(message, requester=requester)
         )
         return context_lines, image_urls, image_context_lines
 
@@ -62,6 +64,7 @@ class MessageContextCollector(DiscordMessageContextSource):
         message: discord.Message,
         *,
         timing_metrics: dict[str, int] | None = None,
+        requester: object | None = None,
     ) -> tuple[list[str], list[str], list[str], list[object]]:
         context_started_at = time.perf_counter()
 
@@ -97,6 +100,7 @@ class MessageContextCollector(DiscordMessageContextSource):
             linked_messages = await self._collect_linked_messages(
                 message,
                 reply_chain_messages=reply_chain_messages,
+                requester=requester if requester is not None else message.author,
             )
             linked_lines = [
                 format_message_line(item, prefix="linked message", include_timestamp=True)

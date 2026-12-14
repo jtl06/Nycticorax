@@ -172,6 +172,7 @@ class DiscordMessageContextSource:
         message: discord.Message,
         *,
         reply_chain_messages: list[discord.Message],
+        requester: object,
     ) -> list[discord.Message]:
         linked_messages: list[discord.Message] = []
         seen_ids = {message.id, *(item.id for item in reply_chain_messages)}
@@ -184,7 +185,7 @@ class DiscordMessageContextSource:
                 resolved = await self._fetch_linked_message(
                     guild=message.guild,
                     fallback_channel=message.channel,
-                    requester=message.author,
+                    requester=requester,
                     channel_id=channel_id,
                     message_id=message_id,
                 )

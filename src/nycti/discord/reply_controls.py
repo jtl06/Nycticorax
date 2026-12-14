@@ -24,6 +24,7 @@ LABELS = {"refresh": "Refresh", "performance": "Performance", "drawdown": "Drawd
           "sources": "Sources", "research": "Dig deeper", "summary": "Summarize",
           "retry": "Retry", "report": "Report"}
 _READS = READ_ONLY_TOOL_NAMES - {"channel_ctx", "memory_search"}
+_MARKET_ACTIONS = ("refresh", "performance", "drawdown")
 
 
 def market_arguments(metrics: dict, action: str) -> str | None:
@@ -50,7 +51,7 @@ def reply_actions(metrics: dict, answer: str) -> list[str]:
     if metrics.get("agent_final_status") in {"fallback", "failed"}:
         return ["retry", "report"]
     if RECEIPTS_KEY in metrics:
-        return [key for key in ("refresh", "performance", "drawdown") if market_arguments(metrics, key)]
+        return [key for key in _MARKET_ACTIONS if market_arguments(metrics, key)]
     actions = []
     if metrics.get("_reply_sources"):
         actions.append("sources")
@@ -112,21 +113,27 @@ async def _dispatch(bot, interaction, action: str) -> str:
         result = await report_message(bot, interaction.guild_id, interaction.channel_id,
                                       interaction.message.id, interaction.user.id, interaction.id, "Report button")
         return "Logged for review." if result.logged else "I couldn't log that reply."
-    if interaction.user.id != snapshot.source_user_id:
-        return "Only the person who asked can use this follow-up."
     if action == "sources":
         return "\n".join(f"<{url}>" for url in snapshot.metrics["_reply_sources"].splitlines())
     key = (interaction.channel_id, interaction.user.id)
     if bot._active_requests.has_active(key):
         return "You already have a request running in this channel."
-    if bot._reply_cooldowns.get(key, 0) > time.monotonic():
-        return "Give it a few seconds before trying again."
+    # Market tabs are independent. Keep one shared cooldown for paid model work.
+    cooldown = (*key, interaction.message.id, action) if action in _MARKET_ACTIONS else (*key, 0, "model")
     now = time.monotonic()
+    if bot._reply_cooldowns.get(cooldown, 0) > now:
+        return "Give it a few seconds before trying again."
     bot._reply_cooldowns = {k: expiry for k, expiry in bot._reply_cooldowns.items() if expiry > now}
-    bot._reply_cooldowns[key] = now + 10
+    bot._reply_cooldowns[cooldown] = now + 10
     task = bot._active_requests.start(key, _follow_up(bot, interaction, snapshot, action))
     try:
-        return await task
+        result = await task
+        if result is None:
+            bot._reply_cooldowns.pop(cooldown, None)
+            if action == "refresh":
+                return "No prices were available for that basket and session."
+            return f"{LABELS[action]} needs more price history than I could retrieve for this basket."
+        return result
     except asyncio.CancelledError:
         if not task.cancelled() or asyncio.current_task().cancelling():
             raise
@@ -135,20 +142,25 @@ async def _dispatch(bot, interaction, action: str) -> str:
         bot._active_requests.clear(key, task)
 
 
-async def _follow_up(bot, interaction, snapshot, action: str) -> str:
+async def _follow_up(bot, interaction, snapshot, action: str) -> str | None:
     user = interaction.user
     scope = dict(guild_id=interaction.guild_id, channel_id=interaction.channel_id,
                  user_id=user.id, source_message_id=interaction.id)
-    if action in {"refresh", "performance", "drawdown"}:
+    if action in _MARKET_ACTIONS:
         arguments = market_arguments(snapshot.metrics, action)
         if not arguments:
             return "I couldn't recover that basket."
         async with asyncio.timeout(45):
             outcome, = await bot._chat_orchestrator.tool_runner.run(
                 [LLMToolCall(uuid4().hex, "market_report", arguments)], **scope,
-                permissions=AgentPermissions(), run_id=uuid4().hex, step_index=1,
+                # No agent run will flush deferred tool telemetry for a button.
+                permissions=AgentPermissions(), run_id="", step_index=1,
             )
-        return outcome.direct_reply or "No fresh data for that basket right now."
+        if not outcome.direct_reply:
+            LOGGER.warning("Market follow-up unavailable action=%s status=%s latency_ms=%s",
+                           action, outcome.status, outcome.latency_ms)
+            return None
+        return outcome.direct_reply
 
     prompt = snapshot.prompt
     context, images, labels = [], [], []
@@ -158,14 +170,17 @@ async def _follow_up(bot, interaction, snapshot, action: str) -> str:
             original = await interaction.channel.fetch_message(snapshot.source_message_id)
         except (discord.NotFound, discord.Forbidden):
             return "I can't read the original request anymore."
-        if original.author.id != user.id or original.edited_at:
+        if original.author.id != snapshot.source_user_id or original.edited_at:
             return "That request changed. Please ask again in chat."
-        context, images, labels = await bot._message_context_collector.build_message_context(original)
+        context, images, labels = await bot._message_context_collector.build_message_context(original, requester=user)
     elif action == "summary":
         prompt = "Summarize your previous answer in one or two sentences. Keep its caveats."
         context = ["Nycti: " + snapshot.reply_text[:6000]]
     elif action == "research":
-        prompt = "Research this further. Verify the key claims and add new findings:\n" + prompt
+        # Other members can expand the answer without recovering the original prompt.
+        prompt = "Research your previous answer further. Verify the key claims and add new findings."
+        if user.id == snapshot.source_user_id:
+            prompt += "\nOriginal question: " + snapshot.prompt
         context = ["Nycti: " + snapshot.reply_text[:3000]]
     answer, _ = await bot._generate_reply(
         **scope, user_name=user.display_name, user_global_name=user.global_name or user.name,

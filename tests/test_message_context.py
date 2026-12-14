@@ -803,6 +803,21 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([20], bot.get_channel_calls)
         self.assertEqual(1, linked_channel.fetch_message_calls)
 
+    async def test_retry_checks_clicker_not_original_author_for_private_link(self) -> None:
+        guild = SimpleNamespace(id=1)
+        channel = _FakeHistoryChannel([], channel_id=10, guild=guild)
+        target = _FakeHistoryChannel([], channel_id=20, guild=guild)
+        target.permissions_for = lambda member: SimpleNamespace(view_channel=member.id == 7)
+        now = datetime.now(timezone.utc)
+        linked = _message(80, "restricted context", now, target, guild=guild)
+        original = _message(90, "https://discord.com/channels/1/20/80", now, channel, guild=guild)
+        original.author.id = 7
+        collector = _collector(_FakeBot(cached_messages=[linked], channels={20: target}))
+        owner, _, _ = await collector.build_message_context(original)
+        guest, _, _ = await collector.build_message_context(original, requester=SimpleNamespace(id=8))
+        self.assertIn("restricted context", "\n".join(owner))
+        self.assertNotIn("restricted context", "\n".join(guest))
+
     async def test_link_resolution_denies_requester_without_target_channel_access(self) -> None:
         guild = SimpleNamespace(id=1)
         fallback = _FakeHistoryChannel([], channel_id=10, guild=guild)

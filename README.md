@@ -355,7 +355,8 @@ See [maintenance access](docs/maintenance.md) for live SQLite access and private
 After two seconds Nycti shows a one-line status with an available server emoji, activity and elapsed time.
 It becomes the final reply, including attachments. Vision uses current, replied-to and linked images;
 an explicit visual callback can select the most recent image otherwise.
-Follow-up buttons use the same expiring snapshot and reply privately to the original requester.
+Anyone who can see a reply can use its buttons until the snapshot expires. Results are private to whoever clicks.
+Retries check linked-channel access as the clicker. Each market button has its own per-person repeat cooldown.
 Refresh reuses the exact market basket; Performance and Drawdown default to one month. Research can show
 sources or dig deeper. Long answers can be summarized, and retries cannot repeat writes.
 `/cancel` stops the caller's active

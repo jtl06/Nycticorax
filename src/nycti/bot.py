@@ -196,7 +196,7 @@ class NyctiBot(commands.Bot):
         self.reminder_service = reminder_service
         self.procedure_memory_service = procedure_memory_service
         self._active_requests = ActiveRequestRegistry()
-        self._reply_cooldowns: dict[tuple[int, int], float] = {}
+        self._reply_cooldowns: dict[tuple[int, int, int, str], float] = {}
         self._live_benchmark_lock = asyncio.Lock()
         self._chat_orchestrator = ChatOrchestrator(
             settings=settings,

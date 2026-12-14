@@ -50,6 +50,37 @@ async def execute(tool, arguments):
 
 
 class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_market_buttons_recover_one_month_after_rate_limit_using_real_yahoo_parser(self):
+        from nycti.chat.tool_runner import ToolRunner
+        from nycti.discord.reply_controls import _follow_up
+        from nycti.market_receipts import RECEIPTS_KEY
+
+        def fetch(url):
+            symbol = urlsplit(url).path.split("/")[-1]
+            data = chart(symbol)
+            data["chart"]["result"][0]["timestamp"][0] = int(datetime(2026, 10, 2, 20, tzinfo=timezone.utc).timestamp())
+            return data
+
+        primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=TwelveDataRateLimitError("quota")))
+        alternate = YahooFinanceClient(fetch_json=fetch, now=lambda: NOW)
+        runner = ToolRunner(executor(primary, alternate))
+        bot = SimpleNamespace(_chat_orchestrator=SimpleNamespace(tool_runner=runner))
+        interaction = SimpleNamespace(id=9, guild_id=1, channel_id=2, user=SimpleNamespace(id=5))
+        snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: json.dumps([{"requested_symbols": ["AAA", "BBB"]}])})
+        with patch("nycti.market_analysis.datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            for action, expected in (("performance", "-8.91%"), ("drawdown", "-23.33%")):
+                report = await _follow_up(bot, interaction, snapshot, action)
+                for symbol in ("AAA", "BBB"):
+                    self.assertIn(f"{symbol}: {expected}", report)
+
+    async def test_larger_yahoo_batches_require_bounded_daily_dates(self):
+        yahoo = YahooFinanceClient(fetch_json=lambda _: self.fail("out-of-bounds request"))
+        dates = {"start_date": "2026-01-01", "end_date": "2026-11-04"}
+        for options in ({}, {**dates, "interval": "1min"}, {**dates, "start_date": "2020-01-01"}):
+            with self.assertRaises(YahooFinanceDataError):
+                await yahoo.get_price_history("AAA", outputsize=400, **options)
+
     async def test_daily_bounds_use_exchange_dates_not_utc_dates(self):
         payload = chart("AAA")
         result = payload["chart"]["result"][0]

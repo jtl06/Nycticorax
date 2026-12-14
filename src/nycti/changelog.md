@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-13 - Shared reply buttons
+- Anyone in the channel can use follow-up buttons and receive a private result.
+- Switch between market views without waiting. Failed data lookups can be retried immediately.
+- Fix Yahoo daily-history fallback for Performance and Drawdown when the primary feed is unavailable.
+
 ## 2026-12-12 - Simplify the reply and evaluation paths
 - Share benchmark execution across Discord and the CLI, and isolate smoke and benchmark databases.
 - Reuse provider retry, fallback and timing logic while keeping API-specific requests and quota checks.

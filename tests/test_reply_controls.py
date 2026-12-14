@@ -40,14 +40,15 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_private_market_buttons_use_original_receipt_without_model(self):
+        self.interaction.user.id = 99
         receipt = {"requested_symbols": ["AMD", "MU"], "requested_session": "overnight", "view": "quotes"}
         self.metrics[RECEIPTS_KEY] = json.dumps([receipt])
         actions = reply_actions(self.metrics, "quotes")
         self.assertEqual(actions, ["refresh", "performance", "drawdown"])
         view = reply_view(actions)
         for button, action in zip(view.children, actions):
-            self.bot._reply_cooldowns.clear()
             await button.callback(self.interaction)
+            self.assertEqual(99, self.runner.await_args.kwargs["user_id"])
             args = json.loads(self.runner.await_args.args[0][0].arguments)
             self.assertEqual(args["symbols"], ["AMD", "MU"])
             self.assertEqual(args["session"], "overnight" if action == "refresh" else "latest")
@@ -57,12 +58,26 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.bot._generate_reply.assert_not_awaited()
         self.assertFalse(self.bot._active_requests.has_active((2, 4)))
         self.assertIn("few seconds", await _dispatch(self.bot, self.interaction, "refresh"))
+        self.interaction.user.id = 4
+        self.assertEqual("Report", await _dispatch(self.bot, self.interaction, "refresh"))
         for malformed in ([receipt, receipt], [{}], [{"requested_symbols": []}], "bad"):
             self.assertFalse(reply_actions({RECEIPTS_KEY: json.dumps(malformed)}, "quotes"))
 
-    async def test_wrong_user_guild_channel_or_message_cannot_replay(self):
+    async def test_failed_market_action_can_retry_without_exposing_internal_result(self):
+        self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AAA"]}])
+        self.runner.side_effect = [
+            [SimpleNamespace(direct_reply="", content="private", status="error", latency_ms=12)],
+            [SimpleNamespace(direct_reply="Recovered")],
+        ]
+        with self.assertLogs("nycti.discord.reply_controls", level="WARNING"):
+            error = await _dispatch(self.bot, self.interaction, "performance")
+        self.assertIn("price history", error)
+        self.assertNotIn("private", error)
+        self.assertEqual("Recovered", await _dispatch(self.bot, self.interaction, "performance"))
+
+    async def test_wrong_guild_channel_or_message_cannot_replay(self):
         self.metrics["agent_final_status"] = "failed"
-        for obj, field in [(self.interaction.user, "id"), (self.interaction, "channel_id"),
+        for obj, field in [(self.interaction, "channel_id"),
                            (self.interaction, "guild_id"), (self.interaction.message, "id")]:
             with patch.object(obj, field, 99):
                 await _dispatch(self.bot, self.interaction, "retry")
@@ -70,6 +85,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.runner.assert_not_awaited()
 
     async def test_sources_only_from_web_evidence_and_summary_has_no_tools(self):
+        self.interaction.user.id = 99
         self.snapshot.reply_text = "long " * 150
         self.metrics["agent_successful_tool_sequence"] = "quote, web"
         ledger = EvidenceLedger(items=(
@@ -82,6 +98,23 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.bot._generate_reply.assert_not_awaited()
         await _dispatch(self.bot, self.interaction, "summary")
         self.assertEqual(frozenset(), self.bot._generate_reply.await_args.kwargs["tool_allowlist"])
+
+    async def test_another_member_retries_with_own_access_and_account(self):
+        self.interaction.user.id = 99
+        self.metrics["agent_final_status"] = "failed"
+        self.assertEqual("Done.", await _dispatch(self.bot, self.interaction, "retry"))
+        self.bot._message_context_collector.build_message_context.assert_awaited_once_with(
+            self.interaction.channel.fetch_message.return_value, requester=self.interaction.user,
+        )
+        self.assertEqual(99, self.bot._generate_reply.await_args.kwargs["user_id"])
+
+    async def test_another_member_researches_delivered_reply_not_private_prompt(self):
+        self.interaction.user.id = 99
+        self.metrics["agent_successful_tool_sequence"] = "web"
+        self.assertEqual("Done.", await _dispatch(self.bot, self.interaction, "research"))
+        args = self.bot._generate_reply.await_args.kwargs
+        self.assertNotIn(self.snapshot.prompt, args["prompt"])
+        self.assertEqual(["Nycti: answer"], args["context_lines"])
 
     async def test_read_only_follow_ups(self):
         for action, fields in [("retry", {"agent_final_status": "fallback"}),

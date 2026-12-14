@@ -56,7 +56,10 @@ class YahooFinanceClient:
         requested = _normalize_symbol(symbol)
         normalized = {"SPX": "^GSPC"}.get(requested, requested)
         intervals = {"1day": "1d", "1min": "1m", "5min": "5m", "15min": "15m", "30min": "30m", "1h": "1h"}
-        if interval not in intervals or not 1 <= outputsize <= (60000 if full_history else 30):
+        # Basket returns need the comparison close plus up to a year of daily bars.
+        # The ordinary recent-candles tool remains limited to 30.
+        limit = 400 if interval == "1day" and start_date and end_date else 30
+        if interval not in intervals or not 1 <= outputsize <= (60000 if full_history else limit):
             raise YahooFinanceDataError("Unsupported Yahoo history interval or candle count")
         if full_history and interval != "1day":
             raise YahooFinanceDataError("Full Yahoo history requires daily candles")
@@ -74,6 +77,8 @@ class YahooFinanceClient:
                 end = now + timedelta(days=1)
             if start >= end:
                 raise ValueError("History start must precede end")
+            if not full_history and outputsize > 30 and end - start > timedelta(days=400):
+                raise ValueError("Daily basket history is limited to 400 days")
         except ValueError as exc:
             raise YahooFinanceDataError(str(exc)) from exc
         # Cache by exact request bounds, not wall-clock microseconds.
