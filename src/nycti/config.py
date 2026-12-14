@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Mapping
 
 from nycti.discord.invocation import InvocationMode
@@ -266,31 +266,26 @@ class Settings:
             )
         if self.memory_confidence_threshold <= 0 or self.memory_confidence_threshold > 1:
             raise ConfigurationError("MEMORY_CONFIDENCE_THRESHOLD must be between 0 and 1.")
-        if self.channel_context_limit < 3 or self.channel_context_limit > 20:
-            raise ConfigurationError("CHANNEL_CONTEXT_LIMIT must be between 3 and 20.")
-        if self.memory_retrieval_limit < 1 or self.memory_retrieval_limit > 12:
-            raise ConfigurationError("MEMORY_RETRIEVAL_LIMIT must be between 1 and 12.")
-        if self.memory_confidence_half_life_days < 30 or self.memory_confidence_half_life_days > 3650:
-            raise ConfigurationError("MEMORY_CONFIDENCE_HALF_LIFE_DAYS must be between 30 and 3650.")
-        if self.memory_consolidation_min_memories < 3 or self.memory_consolidation_min_memories > 50:
-            raise ConfigurationError("MEMORY_CONSOLIDATION_MIN_MEMORIES must be between 3 and 50.")
-        if self.memory_consolidation_cooldown_seconds < 3600 or self.memory_consolidation_cooldown_seconds > 604800:
-            raise ConfigurationError(
-                "MEMORY_CONSOLIDATION_COOLDOWN_SECONDS must be between 3600 and 604800."
-            )
-        for key, value in (
-            ("MEMORY_USER_SNAPSHOT_MAX_CHARS", self.memory_user_snapshot_max_chars),
-            ("MEMORY_GUILD_SNAPSHOT_MAX_CHARS", self.memory_guild_snapshot_max_chars),
+        for name, minimum, maximum in (
+            ("channel_context_limit", 3, 20),
+            ("memory_retrieval_limit", 1, 12),
+            ("memory_confidence_half_life_days", 30, 3650),
+            ("memory_consolidation_min_memories", 3, 50),
+            ("memory_consolidation_cooldown_seconds", 3600, 604800),
+            ("memory_user_snapshot_max_chars", 600, 8000),
+            ("memory_guild_snapshot_max_chars", 600, 8000),
+            ("memory_retention_never_retrieved_days", 30, 3650),
+            ("max_completion_tokens", 64, 8192),
+            ("reminder_poll_seconds", 30, 300),
+            ("discord_ambient_cooldown_seconds", 1, 3600),
+            ("browser_tool_timeout_seconds", 5, 120),
+            ("python_tool_timeout_seconds", 1, 10),
+            ("python_tool_max_output_chars", 500, 12000),
+            ("youtube_transcript_timeout_seconds", 3, 30),
+            ("youtube_transcript_max_chars", 1000, 20000),
         ):
-            if value < 600 or value > 8000:
-                raise ConfigurationError(f"{key} must be between 600 and 8000.")
-        if (
-            self.memory_retention_never_retrieved_days < 30
-            or self.memory_retention_never_retrieved_days > 3650
-        ):
-            raise ConfigurationError(
-                "MEMORY_RETENTION_NEVER_RETRIEVED_DAYS must be between 30 and 3650."
-            )
+            if not minimum <= getattr(self, name) <= maximum:
+                raise ConfigurationError(f"{name.upper()} must be between {minimum} and {maximum}.")
         if (
             self.memory_retention_stale_retrieved_days
             < self.memory_retention_never_retrieved_days
@@ -300,8 +295,6 @@ class Settings:
                 "MEMORY_RETENTION_STALE_RETRIEVED_DAYS must be between "
                 "MEMORY_RETENTION_NEVER_RETRIEVED_DAYS and 3650."
             )
-        if self.max_completion_tokens < 64 or self.max_completion_tokens > 8192:
-            raise ConfigurationError("MAX_COMPLETION_TOKENS must be between 64 and 8192.")
         if self.openai_daily_token_budgets:
             budgeted_models: set[str] = set()
             for model, limit in self.openai_daily_token_budgets:
@@ -341,8 +334,6 @@ class Settings:
             raise ConfigurationError(
                 "OPENAI_SERVICE_TIER must be one of: default, fast, priority."
             )
-        if self.reminder_poll_seconds < 30 or self.reminder_poll_seconds > 300:
-            raise ConfigurationError("REMINDER_POLL_SECONDS must be between 30 and 300.")
         supported_invocation_modes = {mode.value for mode in InvocationMode}
         configured_invocation_modes = set(self.discord_invocation_modes)
         unknown_invocation_modes = configured_invocation_modes - supported_invocation_modes
@@ -367,22 +358,8 @@ class Settings:
             raise ConfigurationError(
                 "DISCORD_AMBIENT_CHANNEL_IDS values must be positive integers."
             )
-        if self.discord_ambient_cooldown_seconds < 1 or self.discord_ambient_cooldown_seconds > 3600:
-            raise ConfigurationError(
-                "DISCORD_AMBIENT_COOLDOWN_SECONDS must be between 1 and 3600."
-            )
         if self.tavily_search_depth not in {"ultra-fast", "fast", "basic", "advanced"}:
             raise ConfigurationError("TAVILY_SEARCH_DEPTH must be one of: ultra-fast, fast, basic, advanced.")
-        if self.browser_tool_timeout_seconds < 5 or self.browser_tool_timeout_seconds > 120:
-            raise ConfigurationError("BROWSER_TOOL_TIMEOUT_SECONDS must be between 5 and 120.")
-        if self.python_tool_timeout_seconds < 1 or self.python_tool_timeout_seconds > 10:
-            raise ConfigurationError("PYTHON_TOOL_TIMEOUT_SECONDS must be between 1 and 10.")
-        if self.python_tool_max_output_chars < 500 or self.python_tool_max_output_chars > 12000:
-            raise ConfigurationError("PYTHON_TOOL_MAX_OUTPUT_CHARS must be between 500 and 12000.")
-        if self.youtube_transcript_timeout_seconds < 3 or self.youtube_transcript_timeout_seconds > 30:
-            raise ConfigurationError("YOUTUBE_TRANSCRIPT_TIMEOUT_SECONDS must be between 3 and 30.")
-        if self.youtube_transcript_max_chars < 1000 or self.youtube_transcript_max_chars > 20000:
-            raise ConfigurationError("YOUTUBE_TRANSCRIPT_MAX_CHARS must be between 1000 and 20000.")
         supported_prefixes = (
             "postgresql+psycopg://",
             "sqlite+aiosqlite:///",
@@ -397,136 +374,42 @@ class Settings:
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
         _load_dotenv()
         source = os.environ if env is None else env
-        guild_id = source.get("DISCORD_GUILD_ID", "").strip()
-        if guild_id:
-            try:
-                parsed_guild_id = int(guild_id)
-            except ValueError as exc:
-                raise ConfigurationError("DISCORD_GUILD_ID must be an integer.") from exc
-        else:
-            parsed_guild_id = None
-        return cls(
-            discord_token=_require(source, "DISCORD_TOKEN"),
-            openai_api_key=_require(source, "OPENAI_API_KEY"),
-            database_url=_normalize_database_url(_require(source, "DATABASE_URL")),
-            database_pool_size=_parse_int(source, "DATABASE_POOL_SIZE", 2),
-            database_max_overflow=_parse_int(source, "DATABASE_MAX_OVERFLOW", 13),
-            resource_profile_interval_seconds=_parse_int(source, "RESOURCE_PROFILE_INTERVAL_SECONDS", 300),
-            io_max_workers=_parse_int(source, "IO_MAX_WORKERS", 0),
-            sqlite_backup=BackupConfig.from_env(source),
-            maintenance_mode=_parse_bool(source, "NYCTI_MAINTENANCE_MODE", False),
-            openai_base_url=source.get("OPENAI_BASE_URL", "").strip() or None,
-            openai_fallback_api_key=source.get("OPENAI_FALLBACK_API_KEY", "").strip() or None,
-            openai_fallback_base_url=source.get("OPENAI_FALLBACK_BASE_URL", "").strip() or None,
-            openai_fallback_chat_model=source.get("OPENAI_FALLBACK_CHAT_MODEL", "").strip() or None,
-            openai_embedding_api_key=source.get("OPENAI_EMBEDDING_API_KEY", "").strip() or None,
-            openai_embedding_base_url=source.get("OPENAI_EMBEDDING_BASE_URL", "").strip() or None,
-            twelve_data_api_key=source.get("TWELVE_DATA_API_KEY", "").strip() or None,
-            twelve_data_base_url=source.get("TWELVE_DATA_BASE_URL", "https://api.twelvedata.com").strip() or "https://api.twelvedata.com",
-            tavily_api_key=source.get("TAVILY_API_KEY", "").strip() or None,
-            tavily_search_depth=source.get("TAVILY_SEARCH_DEPTH", "basic").strip().lower() or "basic",
-            discord_guild_id=parsed_guild_id,
-            emoji_auto_import_limit=_parse_int(source, "EMOJI_AUTO_IMPORT_LIMIT", 20),
-            emoji_learning_enabled=_parse_bool(source, "EMOJI_LEARNING_ENABLED", True),
-            discord_admin_user_id=_parse_optional_int(source, "DISCORD_ADMIN_USER_ID"),
-            error_debug_channel_id=_parse_optional_int(source, "ERROR_DEBUG_CHANNEL_ID"),
-            discord_invocation_modes=_parse_invocation_modes(source),
-            discord_invocation_name=(
-                source.get("DISCORD_INVOCATION_NAME", "Nycti").strip() or "Nycti"
+        values: dict[str, object] = {
+            "discord_token": _require(source, "DISCORD_TOKEN"),
+            "openai_api_key": _require(source, "OPENAI_API_KEY"),
+            "database_url": _normalize_database_url(_require(source, "DATABASE_URL")),
+            "sqlite_backup": BackupConfig.from_env(source),
+            "maintenance_mode": _parse_bool(source, "NYCTI_MAINTENANCE_MODE", False),
+            "anthropic_credit_usd": _parse_int(source, "ANTHROPIC_CREDIT", 0),
+            "discord_guild_id": _parse_optional_int(source, "DISCORD_GUILD_ID"),
+            "discord_admin_user_id": _parse_optional_int(source, "DISCORD_ADMIN_USER_ID"),
+            "error_debug_channel_id": _parse_optional_int(source, "ERROR_DEBUG_CHANNEL_ID"),
+            "discord_invocation_modes": _parse_invocation_modes(source),
+            "discord_ambient_channel_ids": _parse_positive_int_csv(source, "DISCORD_AMBIENT_CHANNEL_IDS"),
+            "openai_chat_model_fallbacks": _parse_csv(source, "OPENAI_CHAT_MODEL_FALLBACKS"),
+            "openai_daily_token_budgets": _parse_model_token_budgets(source, "OPENAI_DAILY_TOKEN_BUDGETS"),
+            "max_completion_tokens": _parse_clamped_int(
+                source, "MAX_COMPLETION_TOKENS", 700, minimum=64, maximum=8192,
             ),
-            discord_ambient_channel_ids=_parse_positive_int_csv(
-                source,
-                "DISCORD_AMBIENT_CHANNEL_IDS",
-            ),
-            discord_ambient_cooldown_seconds=_parse_int(
-                source,
-                "DISCORD_AMBIENT_COOLDOWN_SECONDS",
-                30,
-            ),
-            persist_bad_bot_diagnostics=_parse_bool(
-                source,
-                "PERSIST_BAD_BOT_DIAGNOSTICS",
-                False,
-            ),
-            openai_chat_model=source.get("OPENAI_CHAT_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini",
-            anthropic_api_key=source.get("ANTHROPIC_API_KEY", "").strip(),
-            anthropic_credit_usd=_parse_int(source, "ANTHROPIC_CREDIT", 0),
-            anthropic_chat_profile=source.get("ANTHROPIC_CHAT_PROFILE", "").strip(),
-            openai_quick_model=source.get("OPENAI_QUICK_MODEL", "").strip() or None,
-            openai_deep_model=source.get("OPENAI_DEEP_MODEL", "").strip() or None,
-            openai_chat_model_fallbacks=_parse_csv(source, "OPENAI_CHAT_MODEL_FALLBACKS"),
-            openai_daily_token_budgets=_parse_model_token_budgets(
-                source,
-                "OPENAI_DAILY_TOKEN_BUDGETS",
-            ),
-            openai_daily_token_fallback_model=(
-                source.get("OPENAI_DAILY_TOKEN_FALLBACK_MODEL", "").strip() or None
-            ),
-            openai_daily_token_fallback_reasoning_effort=(
-                source.get("OPENAI_DAILY_TOKEN_FALLBACK_REASONING_EFFORT", "").strip().lower()
-                or None
-            ),
-            openai_memory_model=(
-                source.get("OPENAI_MEMORY_MODEL", "").strip()
-                or source.get("OPENAI_EFFICIENCY_MODEL", "").strip()
-                or "gpt-4.1-nano"
-            ),
-            openai_reasoning_effort=source.get("OPENAI_REASONING_EFFORT", "").strip().lower() or None,
-            openai_efficiency_reasoning_effort=(
-                source.get("OPENAI_EFFICIENCY_REASONING_EFFORT", "").strip().lower() or None
-            ),
-            openai_service_tier=(
-                source.get("OPENAI_SERVICE_TIER", "").strip().lower() or None
-            ),
-            openai_vision_model=source.get("OPENAI_VISION_MODEL", "").strip() or None,
-            openai_embedding_model=source.get("OPENAI_EMBEDDING_MODEL", "").strip() or None,
-            memory_confidence_threshold=_parse_float(
-                source, "MEMORY_CONFIDENCE_THRESHOLD", 0.78
-            ),
-            channel_context_limit=_parse_int(source, "CHANNEL_CONTEXT_LIMIT", 12),
-            memory_retrieval_limit=_parse_int(source, "MEMORY_RETRIEVAL_LIMIT", 6),
-            memory_confidence_half_life_days=_parse_int(
-                source, "MEMORY_CONFIDENCE_HALF_LIFE_DAYS", 365
-            ),
-            memory_consolidation_min_memories=_parse_int(
-                source, "MEMORY_CONSOLIDATION_MIN_MEMORIES", 6
-            ),
-            memory_consolidation_cooldown_seconds=_parse_int(
-                source, "MEMORY_CONSOLIDATION_COOLDOWN_SECONDS", 21600
-            ),
-            memory_user_snapshot_max_chars=_parse_int(
-                source, "MEMORY_USER_SNAPSHOT_MAX_CHARS", 2400
-            ),
-            memory_guild_snapshot_max_chars=_parse_int(
-                source, "MEMORY_GUILD_SNAPSHOT_MAX_CHARS", 2200
-            ),
-            memory_retention_never_retrieved_days=_parse_int(
-                source, "MEMORY_RETENTION_NEVER_RETRIEVED_DAYS", 180
-            ),
-            memory_retention_stale_retrieved_days=_parse_int(
-                source, "MEMORY_RETENTION_STALE_RETRIEVED_DAYS", 365
-            ),
-            procedural_memory_enabled=_parse_bool(
-                source,
-                "PROCEDURAL_MEMORY_ENABLED",
-                True,
-            ),
-            max_completion_tokens=_parse_clamped_int(
-                source,
-                "MAX_COMPLETION_TOKENS",
-                700,
-                minimum=64,
-                maximum=8192,
-            ),
-            reminder_poll_seconds=_parse_int(source, "REMINDER_POLL_SECONDS", 60),
-            browser_tool_enabled=_parse_bool(source, "BROWSER_TOOL_ENABLED", False),
-            browser_tool_timeout_seconds=_parse_float(source, "BROWSER_TOOL_TIMEOUT_SECONDS", 20.0),
-            browser_tool_headless=_parse_bool(source, "BROWSER_TOOL_HEADLESS", True),
-            browser_tool_allow_headed=_parse_bool(source, "BROWSER_TOOL_ALLOW_HEADED", False),
-            python_tool_enabled=_parse_bool(source, "PYTHON_TOOL_ENABLED", True),
-            python_tool_timeout_seconds=_parse_float(source, "PYTHON_TOOL_TIMEOUT_SECONDS", 3.0),
-            python_tool_max_output_chars=_parse_int(source, "PYTHON_TOOL_MAX_OUTPUT_CHARS", 4000),
-            youtube_transcript_enabled=_parse_bool(source, "YOUTUBE_TRANSCRIPT_ENABLED", True),
-            youtube_transcript_timeout_seconds=_parse_float(source, "YOUTUBE_TRANSCRIPT_TIMEOUT_SECONDS", 10.0),
-            youtube_transcript_max_chars=_parse_int(source, "YOUTUBE_TRANSCRIPT_MAX_CHARS", 6000),
-        )
+        }
+        # Ordinary scalar options use the dataclass name and default. Keep aliases,
+        # credentials with special validation, and non-scalar parsers explicit above.
+        parsers = {bool: _parse_bool, int: _parse_int, float: _parse_float}
+        for option in fields(cls):
+            name = option.name
+            if name in values:
+                continue
+            key = name.upper()
+            default = option.default
+            if type(default) in parsers:
+                values[name] = parsers[type(default)](source, key, default)
+            elif default is None or isinstance(default, str):
+                value = source.get(key, "").strip()
+                if name == "openai_memory_model" and not value:
+                    value = source.get("OPENAI_EFFICIENCY_MODEL", "").strip()
+                if name.endswith("_reasoning_effort") or name in {"tavily_search_depth", "openai_service_tier"}:
+                    value = value.lower()
+                values[name] = value or default
+            else:
+                raise TypeError(f"Missing environment parser for {name}")
+        return cls(**values)

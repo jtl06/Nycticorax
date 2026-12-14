@@ -8,8 +8,8 @@ from nycti.llm.transport import OpenAISDKTransport, transport_timing
 
 class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
     async def test_wall_timeout_bounds_both_api_types_and_records_time(self):
-        for method in ("create_response", "create_chat_completion"):
-            with self.subTest(method=method):
+        for responses in (True, False):
+            with self.subTest(responses=responses):
                 transport = OpenAISDKTransport()
                 stopped = asyncio.Event()
 
@@ -24,7 +24,8 @@ class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
                     chat=SimpleNamespace(completions=SimpleNamespace(create=never_finishes)),
                 )
                 with self.assertRaises(TimeoutError):
-                    await getattr(transport, method)(
+                    await transport.create(
+                        responses=responses,
                         client=client, request={}, timeout_seconds=0.02, max_retries=0,
                     )
                 self.assertTrue(stopped.is_set())
@@ -46,7 +47,8 @@ class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(responses=SimpleNamespace(create=create))
 
         async def invoke(index):
-            result = await transport.create_response(
+            result = await transport.create(
+                responses=True,
                 client=client, request={"model": str(index)},
                 timeout_seconds=None, max_retries=None,
             )
@@ -68,7 +70,8 @@ class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(responses=SimpleNamespace(create=create))
         with patch("nycti.llm.transport.time.perf_counter", side_effect=[10.0, 10.125]):
             with self.assertRaisesRegex(RuntimeError, "provider failed"):
-                await transport.create_response(
+                await transport.create(
+                    responses=True,
                     client=client, request={}, timeout_seconds=None, max_retries=None,
                 )
         self.assertEqual(125, transport_timing(transport).request_ms)

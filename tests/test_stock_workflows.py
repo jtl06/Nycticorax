@@ -20,7 +20,7 @@ from nycti.chat.tools.stock_workflows import parse_market_report, parse_watchlis
 from nycti.config import Settings
 from nycti.db.models import UserSettings
 from nycti.db.session import Database, WATCHLIST_SCHEMA_MIGRATION
-from nycti.market_reports import build_market_report, select_quote_row
+from nycti.market_reports import build_market_report, fetch_quote_inputs, select_quote_row
 from nycti.llm.types import LLMChatTurn, LLMUsage
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.memory.service import MemoryService
@@ -474,6 +474,28 @@ class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(select_quote_row("NVDA", quote("AMD"), None, requested_session="latest", now=NOW).price)
         stale_regular = YahooMarketSnapshot(symbol="NVDA", regular_price=20, regular_timestamp=int(NOW.timestamp()) - 86400)
         self.assertEqual(101, select_quote_row("NVDA", quote(), stale_regular, requested_session="latest", now=NOW).price)
+
+    async def test_timeout_does_not_discard_other_provider_or_swallow_cancellation(self):
+        started = asyncio.Event()
+
+        async def hang(symbol):
+            started.set()
+            await asyncio.Event().wait()
+
+        primary = SimpleNamespace(get_market_quote=hang)
+        snapshot = YahooMarketSnapshot(symbol="NVDA", currency="USD", regular_price=99)
+        yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot))
+        inputs = await fetch_quote_inputs("NVDA", primary=primary, yahoo=yahoo, timeout=0.02)
+        self.assertIsInstance(inputs.primary_error, TimeoutError)
+        self.assertIs(inputs.yahoo, snapshot)
+        yahoo.get_market_snapshot.assert_awaited_once_with("NVDA")
+
+        started.clear()
+        task = asyncio.create_task(fetch_quote_inputs("NVDA", primary=primary, yahoo=None))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
 
     async def test_yahoo_regular_fallback_survives_primary_failure(self):
         class Yahoo:

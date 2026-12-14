@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import unittest
 
 from nycti.chat.loop_messages import append_assistant_tool_call_message
+from llm_fakes import FakeTransport
 from nycti.llm.client import OpenAIClient
 from nycti.llm.responses_adapter import (
     build_responses_request, parse_responses_turn, should_use_responses_api,
@@ -27,7 +28,7 @@ class ResponsesAdapterTests(unittest.TestCase):
         client = OpenAIClient(_settings(openai_chat_model=model, openai_reasoning_effort=effort))
         calls = []
 
-        async def fake_create(request_kwargs, **_options):
+        async def fake_create(**request_kwargs):
             calls.append(request_kwargs)
             self.assertEqual(model, request_kwargs["model"])
             self.assertEqual({"effort": effort}, request_kwargs["reasoning"])
@@ -46,7 +47,7 @@ class ResponsesAdapterTests(unittest.TestCase):
                 "usage": {"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
             }
 
-        client._create_response = fake_create
+        client.transport = FakeTransport(response_create=fake_create)
 
         async def run():
             messages = [{"role": "user", "content": "Check both sources."}]
@@ -293,7 +294,7 @@ class ResponsesAdapterTests(unittest.TestCase):
         client = OpenAIClient(settings)
         calls: list[dict[str, object]] = []
 
-        async def fake_create(request_kwargs, **_options):
+        async def fake_create(**request_kwargs):
             calls.append(request_kwargs)
             return SimpleNamespace(
                 model="gpt-5.6-luna",
@@ -311,7 +312,7 @@ class ResponsesAdapterTests(unittest.TestCase):
                 usage=SimpleNamespace(input_tokens=10, output_tokens=5, total_tokens=15),
             )
 
-        client._create_response = fake_create
+        client.transport = FakeTransport(response_create=fake_create)
         turn = asyncio.run(
             client.complete_chat_turn(
                 model="gpt-5.6-luna",
@@ -341,7 +342,7 @@ class ResponsesAdapterTests(unittest.TestCase):
         client = OpenAIClient(_settings())
         calls: list[dict[str, object]] = []
 
-        async def fake_create(request_kwargs, **_options):
+        async def fake_create(**request_kwargs):
             calls.append(request_kwargs)
             if len(calls) == 1:
                 return SimpleNamespace(
@@ -376,7 +377,7 @@ class ResponsesAdapterTests(unittest.TestCase):
                 usage=SimpleNamespace(input_tokens=25, output_tokens=4, total_tokens=29),
             )
 
-        client._create_response = fake_create
+        client.transport = FakeTransport(response_create=fake_create)
         messages: list[dict[str, object]] = [{"role": "user", "content": "What happened?"}]
         first_turn = asyncio.run(
             client.complete_chat_turn(
@@ -464,7 +465,7 @@ class ResponsesAdapterTests(unittest.TestCase):
         client = OpenAIClient(settings)
         calls: list[dict[str, object]] = []
 
-        async def fake_create(request_kwargs, **_options):
+        async def fake_create(**request_kwargs):
             calls.append(request_kwargs)
             if len(calls) == 1:
                 return SimpleNamespace(
@@ -482,7 +483,7 @@ class ResponsesAdapterTests(unittest.TestCase):
                 usage=SimpleNamespace(input_tokens=4, output_tokens=2, total_tokens=6),
             )
 
-        client._create_response = fake_create
+        client.transport = FakeTransport(response_create=fake_create)
         turn = asyncio.run(
             client.complete_chat_turn(
                 model="gpt-5.6-luna",

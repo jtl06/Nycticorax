@@ -32,7 +32,7 @@ from nycti.chat.tools.schemas import (
     WEB_SEARCH_TOOL_NAME,
     YOUTUBE_TRANSCRIPT_TOOL_NAME,
 )
-from nycti.chat.tools.telemetry import ToolTelemetryMixin
+from nycti.usage import record_standalone_event, tool_event
 from nycti.timing import elapsed_ms
 
 if TYPE_CHECKING:
@@ -61,7 +61,6 @@ class ChatToolExecutor(
     StockWorkflowMixin,
     MemoryToolMixin,
     ResearchToolMixin,
-    ToolTelemetryMixin,
 ):
     def __init__(
         self,
@@ -172,87 +171,34 @@ class ChatToolExecutor(
         step_index: int = 0,
     ) -> ToolExecutionResult:
         spec = get_tool_spec(tool_name)
-        if spec is None:
-            return await self._finalize_tool_call(
-                tool_name=tool_name,
-                execution=ToolExecutionResult(
-                    content=f"Unknown tool `{tool_name}`.",
-                    status=ToolStatus.ERROR,
-                ),
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
-                started_at=time.perf_counter(),
-                defer_telemetry=bool(run_id),
-            )
-        effective_permissions = permissions or AgentPermissions()
-        parsed_arguments = spec.parse_arguments(arguments)
-        if parsed_arguments is None:
-            return await self._finalize_tool_call(
-                tool_name=tool_name,
-                execution=ToolExecutionResult(
-                    content=f"Tool arguments were invalid for `{tool_name}`.",
-                    status=ToolStatus.ERROR,
-                    retryable=True,
-                ),
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
-                started_at=time.perf_counter(),
-                defer_telemetry=bool(run_id),
-            )
-        context = ToolExecutionContext(
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
-            source_message_id=source_message_id,
-            permissions=effective_permissions,
-            run_id=run_id,
-            step_index=step_index,
-        )
-        handler = getattr(self, spec.handler_name)
         started_at = time.perf_counter()
-        try:
-            execution = await asyncio.wait_for(
-                handler(parsed_arguments, context),
-                timeout=spec.timeout_seconds,
-            )
-        except TimeoutError:
+        if spec is None:
+            execution = ToolExecutionResult(content=f"Unknown tool `{tool_name}`.", status=ToolStatus.ERROR)
+        elif (parsed := spec.parse_arguments(arguments)) is None:
             execution = ToolExecutionResult(
-                content=f"{tool_name} failed because it exceeded its {spec.timeout_seconds:g}s timeout.",
+                content=f"Tool arguments were invalid for `{tool_name}`.",
                 status=ToolStatus.ERROR,
-                metrics={"tool_timeout_count": 1},
                 retryable=True,
             )
+        else:
+            context = ToolExecutionContext(
+                guild_id=guild_id, channel_id=channel_id, user_id=user_id,
+                source_message_id=source_message_id, permissions=permissions or AgentPermissions(),
+                run_id=run_id, step_index=step_index,
+            )
+            handler = getattr(self, spec.handler_name)
+            try:
+                execution = await asyncio.wait_for(handler(parsed, context), timeout=spec.timeout_seconds)
+            except TimeoutError:
+                execution = ToolExecutionResult(
+                    content=f"{tool_name} failed because it exceeded its {spec.timeout_seconds:g}s timeout.",
+                    status=ToolStatus.ERROR, metrics={"tool_timeout_count": 1}, retryable=True,
+                )
         execution.content = execution.content.strip()
-        return await self._finalize_tool_call(
-            tool_name=tool_name,
-            execution=execution,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
-            started_at=started_at,
-            defer_telemetry=bool(run_id),
-        )
-
-    async def _finalize_tool_call(
-        self,
-        *,
-        tool_name: str,
-        execution: ToolExecutionResult,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        started_at: float,
-        defer_telemetry: bool,
-    ) -> ToolExecutionResult:
-        if not defer_telemetry:
-            await self._record_tool_call_event(
-                tool_name=tool_name,
-                status=execution.status,
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
-                latency_ms=elapsed_ms(started_at),
+        if not run_id:
+            await record_standalone_event(
+                self.database, tool_event,
+                tool_name=tool_name, status=execution.status, latency_ms=elapsed_ms(started_at),
+                guild_id=guild_id, channel_id=channel_id, user_id=user_id,
             )
         return execution

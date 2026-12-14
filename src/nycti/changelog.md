@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-13 - Simplify the agent and application runtime
+- Share provider transport, research deadlines and usage accounting across equivalent request paths.
+- Reuse tool argument limits in model schemas and validation.
+- Consolidate memory queue and snapshot code. Recheck summaries before attaching embeddings.
+- Use one reply completion path and share diagnostic serialization and usage event construction.
+- Fetch structured market inputs in parallel for reports and research; evaluate each session once.
+- Share Discord admin checks and reuse configured defaults when reading environment variables.
+
 ## 2026-12-13 - Shared reply buttons
 - Anyone in the channel can use follow-up buttons and receive a private result.
 - Switch between market views without waiting. Failed data lookups can be retried immediately.

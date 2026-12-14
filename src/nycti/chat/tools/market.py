@@ -6,7 +6,7 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from nycti.chat.tools.history import HistoryResult, execute_history
-from nycti.market_reports import _finite, select_quote_row
+from nycti.market_reports import _finite, extended_row, fetch_quote_inputs, select_quote_row
 from nycti.twelvedata.formatting import format_market_quote_message, format_symbol_suggestions_message
 from nycti.twelvedata.models import TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataHTTPError, TwelveDataQuote
 from nycti.yahoo import (
@@ -53,14 +53,16 @@ class MarketToolMixin:
         return await asyncio.gather(*(self._execute_single_stock_quote_tool(symbol=symbol) for symbol in symbols))
 
     async def _execute_single_stock_quote_tool(self, *, symbol: str) -> MarketResult:
-        primary, snapshot = await asyncio.gather(
-            self.market_data_client.get_market_quote(symbol), self._get_yahoo_market_snapshot(symbol),
-            return_exceptions=True,
+        # The executor bounds this whole operation, including any symbol lookup.
+        inputs = await fetch_quote_inputs(
+            symbol, primary=self.market_data_client, yahoo=self.yahoo_finance_client, timeout=None,
         )
-        if isinstance(primary, BaseException) and not isinstance(primary, Exception):
-            raise primary
-        if isinstance(snapshot, BaseException):
-            raise snapshot
+        if inputs.yahoo_error and not isinstance(inputs.yahoo_error, (YahooFinanceHTTPError, YahooFinanceDataError)):
+            raise inputs.yahoo_error
+        snapshot = inputs.yahoo
+        if snapshot and extended_row(symbol, snapshot, datetime.now().astimezone()) is None:
+            snapshot = replace(snapshot, extended_price=None, extended_timestamp=None, extended_session=None)
+        primary = inputs.primary or inputs.primary_error or TwelveDataDataError("Malformed primary quote")
         if isinstance(primary, TwelveDataHTTPError) and self._should_search_symbol_matches(str(primary)):
             try:
                 matches = await self.market_data_client.search_symbols(symbol)
@@ -68,14 +70,10 @@ class MarketToolMixin:
                 matches = []
             if matches:
                 return MarketResult(format_symbol_suggestions_message(symbol.upper(), matches), "symbol_suggestions")
-        if not isinstance(primary, (TwelveDataQuote, TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError)):
-            if isinstance(primary, Exception):
-                raise primary
-            primary = TwelveDataDataError("Malformed primary quote")
-        if isinstance(primary, TwelveDataQuote) and (
-            primary.symbol.upper() != symbol.upper() or not _finite(primary.close) or primary.close <= 0
+        if isinstance(primary, Exception) and not isinstance(
+            primary, (TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError)
         ):
-            primary = TwelveDataDataError("Mismatched symbol or invalid price")
+            raise primary
         if not isinstance(primary, TwelveDataQuote):
             fallback = await self._yahoo_quote_after_primary_failure(symbol, snapshot)
             if fallback is not None and fallback.success:
@@ -120,22 +118,6 @@ class MarketToolMixin:
                            market_state_count=market_state_count,
                            valuation_count=int(bool(valuation)), warning=warning)
 
-    async def _get_yahoo_market_snapshot(self, symbol: str) -> YahooMarketSnapshot | None:
-        getter = getattr(self.yahoo_finance_client, "get_market_snapshot", None)
-        if not callable(getter):
-            return None
-        try:
-            snapshot = await getter(symbol)
-            if not isinstance(snapshot, YahooMarketSnapshot) or snapshot.symbol.upper() != symbol.upper():
-                return None
-            # Share the report layer's freshness and same-provider extended-price checks.
-            row = select_quote_row(symbol, None, snapshot, requested_session="latest", now=datetime.now().astimezone())
-            if row.session not in {"premarket", "after-hours", "overnight"}:
-                snapshot = replace(snapshot, extended_price=None, extended_timestamp=None, extended_session=None)
-            return snapshot
-        except (YahooFinanceHTTPError, YahooFinanceDataError):
-            return None
-
     async def _yahoo_quote_after_primary_failure(self, symbol: str, snapshot) -> MarketResult | None:
         if snapshot is not None and select_quote_row(
             symbol, None, snapshot, requested_session="latest", now=datetime.now().astimezone()
@@ -168,9 +150,7 @@ class MarketToolMixin:
                 regular_timestamp=quote.regular_timestamp, extended_price=quote.price,
                 extended_timestamp=quote.timestamp, extended_session=quote.session,
             )
-            selected = select_quote_row(symbol, None, snapshot, requested_session="latest",
-                                        now=datetime.now().astimezone())
-            if selected.session not in {"premarket", "after-hours", "overnight"}:
+            if extended_row(symbol, snapshot, datetime.now().astimezone()) is None:
                 raise YahooFinanceNoExtendedHoursError("No fresh extended quote")
             return MarketResult(format_yahoo_extended_hours_message(quote, regular_close=regular_close),
                                providers=("yahoo",), timestamp_count=1,

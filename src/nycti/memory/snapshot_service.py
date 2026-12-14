@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, delete, desc, or_, select
+from sqlalchemy import Select, and_, delete, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import Memory, MemorySnapshot, UserSettings
@@ -14,7 +14,6 @@ from nycti.memory.snapshots import (
     MAX_GUILD_SNAPSHOT_ITEMS,
     MAX_SNAPSHOT_CANDIDATES,
     MAX_USER_SNAPSHOT_ITEMS,
-    MemorySnapshotBuild,
     USER_SNAPSHOT_SCOPE,
     build_memory_snapshot,
     memory_snapshot_scope_key,
@@ -305,44 +304,14 @@ class MemorySnapshotMixin:
             if guild_id is None
             else or_(Memory.guild_id.is_(None), Memory.guild_id == guild_id)
         )
-        memories = list(
-            (
-                await session.scalars(
-                    select(Memory)
-                    .where(
-                        Memory.user_id == user_id,
-                        guild_scope,
-                        Memory.visibility == MemoryVisibility.PRIVATE.value,
-                        Memory.status == ACTIVE_MEMORY_STATUS,
-                    )
-                    .order_by(desc(Memory.updated_at), desc(Memory.created_at))
-                    .limit(MAX_SNAPSHOT_CANDIDATES)
-                )
-            ).all()
+        private = select(Memory).where(
+            Memory.user_id == user_id,
+            guild_scope,
+            Memory.visibility == MemoryVisibility.PRIVATE.value,
         )
-        built = build_memory_snapshot(
-            memories,
-            scope_type=USER_SNAPSHOT_SCOPE,
-            max_chars=getattr(
-                getattr(self.extractor, "settings", None),
-                "memory_user_snapshot_max_chars",
-                2400,
-            ),
-            max_items=MAX_USER_SNAPSHOT_ITEMS,
-            now=now,
-        )
-        await self._replace_memory_snapshot(
-            session,
-            scope_key=memory_snapshot_scope_key(
-                USER_SNAPSHOT_SCOPE,
-                user_id=user_id,
-                guild_id=guild_id,
-            ),
-            scope_type=USER_SNAPSHOT_SCOPE,
-            user_id=user_id,
-            guild_id=guild_id,
-            built=built,
-            now=now,
+        await self._store_snapshot(
+            session, private, scope_type=USER_SNAPSHOT_SCOPE, user_id=user_id,
+            guild_id=guild_id, now=now,
         )
 
     async def _rebuild_guild_memory_snapshot(
@@ -352,90 +321,66 @@ class MemorySnapshotMixin:
         guild_id: int,
         now: datetime,
     ) -> None:
-        memories = list(
-            (
-                await session.scalars(
-                    select(Memory)
-                    .join(UserSettings, UserSettings.user_id == Memory.user_id)
-                    .where(
-                        UserSettings.memory_enabled.is_(True),
-                        Memory.guild_id == guild_id,
-                        Memory.visibility.in_(
-                            [
-                                MemoryVisibility.GUILD_SHARED.value,
-                                MemoryVisibility.LORE.value,
-                            ]
-                        ),
-                        Memory.status == ACTIVE_MEMORY_STATUS,
-                    )
-                    .order_by(desc(Memory.updated_at), desc(Memory.created_at))
-                    .limit(MAX_SNAPSHOT_CANDIDATES)
-                )
-            ).all()
+        shared = (
+            select(Memory)
+            .join(UserSettings, UserSettings.user_id == Memory.user_id)
+            .where(
+                UserSettings.memory_enabled.is_(True),
+                Memory.guild_id == guild_id,
+                Memory.visibility.in_([MemoryVisibility.GUILD_SHARED.value, MemoryVisibility.LORE.value]),
+            )
         )
-        built = build_memory_snapshot(
-            memories,
-            scope_type=GUILD_SNAPSHOT_SCOPE,
-            max_chars=getattr(
-                getattr(self.extractor, "settings", None),
-                "memory_guild_snapshot_max_chars",
-                2200,
-            ),
-            max_items=MAX_GUILD_SNAPSHOT_ITEMS,
-            now=now,
-        )
-        await self._replace_memory_snapshot(
-            session,
-            scope_key=memory_snapshot_scope_key(
-                GUILD_SNAPSHOT_SCOPE,
-                guild_id=guild_id,
-            ),
-            scope_type=GUILD_SNAPSHOT_SCOPE,
-            user_id=None,
-            guild_id=guild_id,
-            built=built,
-            now=now,
+        await self._store_snapshot(
+            session, shared, scope_type=GUILD_SNAPSHOT_SCOPE, user_id=None,
+            guild_id=guild_id, now=now,
         )
 
-    @staticmethod
-    async def _replace_memory_snapshot(
+    async def _store_snapshot(
+        self,
         session: AsyncSession,
+        candidates: Select[tuple[Memory]],
         *,
-        scope_key: str,
         scope_type: str,
         user_id: int | None,
         guild_id: int | None,
-        built: MemorySnapshotBuild,
         now: datetime,
     ) -> None:
-        existing = await session.get(MemorySnapshot, scope_key)
-        content_md = built.content_md
-        if not content_md:
+        memories = await session.scalars(
+            candidates.where(Memory.status == ACTIVE_MEMORY_STATUS)
+            .order_by(desc(Memory.updated_at), desc(Memory.created_at))
+            .limit(MAX_SNAPSHOT_CANDIDATES)
+        )
+        settings = getattr(self.extractor, "settings", None)
+        private = scope_type == USER_SNAPSHOT_SCOPE
+        built = build_memory_snapshot(
+            list(memories.all()),
+            scope_type=scope_type,
+            max_chars=(
+                getattr(settings, "memory_user_snapshot_max_chars", 2400)
+                if private else getattr(settings, "memory_guild_snapshot_max_chars", 2200)
+            ),
+            max_items=MAX_USER_SNAPSHOT_ITEMS if private else MAX_GUILD_SNAPSHOT_ITEMS,
+            now=now,
+        )
+        key = memory_snapshot_scope_key(scope_type, user_id=user_id, guild_id=guild_id)
+        existing = await session.get(MemorySnapshot, key)
+        if not built.content_md:
             if existing is not None:
                 await session.delete(existing)
             return
-        fingerprint = built.fingerprint
-        if existing is not None and existing.source_fingerprint == fingerprint:
+        if existing is not None and existing.source_fingerprint == built.fingerprint:
             return
-        source_ids = list(built.source_memory_ids)
         if existing is None:
-            session.add(
-                MemorySnapshot(
-                    scope_key=scope_key,
-                    scope_type=scope_type,
-                    user_id=user_id,
-                    guild_id=guild_id,
-                    content_md=content_md,
-                    source_memory_ids=source_ids,
-                    item_count=len(source_ids),
-                    source_fingerprint=fingerprint,
-                    created_at=now,
-                    updated_at=now,
-                )
+            existing = MemorySnapshot(
+                scope_key=key,
+                scope_type=scope_type,
+                user_id=user_id,
+                guild_id=guild_id,
+                created_at=now,
             )
-            return
-        existing.content_md = content_md
-        existing.source_memory_ids = source_ids
-        existing.item_count = len(source_ids)
-        existing.source_fingerprint = fingerprint
+            session.add(existing)
+        existing.content_md = built.content_md
+        existing.source_memory_ids = list(built.source_memory_ids)
+        existing.item_count = len(built.source_memory_ids)
+        existing.source_fingerprint = built.fingerprint
         existing.updated_at = now

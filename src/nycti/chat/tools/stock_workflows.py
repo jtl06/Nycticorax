@@ -21,6 +21,10 @@ class WatchlistMemory(Protocol):
     async def get_active_market_watchlist(self, session: Any, **kwargs: Any) -> Any: ...
 
 MAX_WATCHLIST_SYMBOLS = 40
+WATCHLIST_ACTIONS = ("get", "add", "remove", "replace", "reset")
+MARKET_SESSIONS = ("latest", "regular", "pre", "post", "overnight")
+MARKET_VIEWS = ("quotes", "performance", "drawdown", "valuation")
+MARKET_DISPLAYS = ("image", "text")
 SYMBOL_RE = re.compile(r"[A-Z^][A-Z0-9.^=/:-]{0,19}")
 
 
@@ -56,7 +60,7 @@ class WatchlistArguments:
 
 def parse_watchlist(arguments: str) -> WatchlistArguments | None:
     value = _payload(arguments, {"action", "symbols", "finish"})
-    if value is None or not isinstance(value.get("action"), str) or value["action"] not in {"get", "add", "remove", "replace", "reset"}:
+    if value is None or value.get("action") not in WATCHLIST_ACTIONS:
         return None
     raw_symbols = value.get("symbols")
     symbols = normalized_symbols([] if raw_symbols is None else raw_symbols)
@@ -90,13 +94,13 @@ def parse_market_report(arguments: str) -> MarketReportArguments | None:
     session = value.get("session") or "latest"
     finish = value.get("finish", False)
     display = value.get("display") if value.get("display") is not None else "image"
-    if symbols is None or not isinstance(finish, bool) or not isinstance(session, str) or session not in {"latest", "regular", "pre", "post", "overnight"} or not isinstance(display, str) or display not in {"image", "text"}:
+    if symbols is None or not isinstance(finish, bool) or session not in MARKET_SESSIONS or display not in MARKET_DISPLAYS:
         return None
     view = value["view"] if value.get("view") is not None else "quotes"
     period = value["period"] if value.get("period") is not None else "1mo"
-    if not isinstance(view, str) or view not in {"quotes", "performance", "drawdown", "valuation"}:
+    if view not in MARKET_VIEWS:
         return None
-    if not isinstance(period, str) or period not in PERIODS:
+    if period not in PERIODS:
         return None
     if view != "quotes" and (len(symbols) > ANALYSIS_MAX_SYMBOLS or session not in {"latest", "regular"}):
         return None

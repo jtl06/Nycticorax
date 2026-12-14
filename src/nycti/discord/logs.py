@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
+from nycti.discord.common import require_guild_manager
 from nycti.usage import ADDITIVE_TIMING_PARTS
 
 try:
@@ -380,14 +380,7 @@ def register_logs_command(bot: Any, *, guild: Any = None) -> None:
         period: str = "day",
         hours: app_commands.Range[int, 1, 720] | None = None,
     ) -> None:
-        if interaction.guild is None or interaction.user is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to view logs.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "view logs"):
             return
 
         now = datetime.now(timezone.utc)

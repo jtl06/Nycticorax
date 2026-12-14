@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from typing import TYPE_CHECKING
 
@@ -13,6 +12,7 @@ from nycti.chat.evidence import (
 )
 from nycti.chat.loop_messages import append_assistant_tool_call_message
 from nycti.chat.orchestrator_support import increment_metric
+from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
 from nycti.chat.run_state import (
     AgentRun,
     AnswerProfile,
@@ -171,7 +171,7 @@ def request_answer_repair(
 
     rendered_report = any(outcome.tool_name == "market_report" and outcome.direct_reply for outcome in run.outcomes)
     required = () if rendered_report else tuple(dict.fromkeys(symbol.upper() for symbol in required_quote_symbols))
-    attempted = set(_requested_quote_symbols(run))
+    attempted, complete = _quote_coverage(run)
     missing_quotes = tuple(symbol for symbol in required if symbol not in attempted)
     if missing_quotes and "quote" in (available_tool_names or set()):
         requirements.append(
@@ -183,7 +183,7 @@ def request_answer_repair(
             metrics["watchlist_quote_missing_symbols"] = ", ".join(missing_quotes)
 
     coverage = required or tuple(
-        symbol for symbol in _complete_quote_batch_symbols(run)
+        symbol for symbol in complete
         if _answer_mentions_symbol(request_text, symbol)
     )
     missing_answer = tuple(
@@ -223,46 +223,17 @@ def request_answer_repair(
     return True
 
 
-def _complete_quote_batch_symbols(run: AgentRun) -> tuple[str, ...]:
-    symbols: list[str] = []
-    for outcome in run.outcomes:
-        if (
-            outcome.tool_name != "quote"
-            or outcome.status != ToolStatus.OK
-            or outcome.metrics.get("stock_quote_status") != "ok"
-        ):
-            continue
-        try:
-            payload = json.loads(outcome.arguments)
-        except (TypeError, ValueError):
-            continue
-        raw_symbols = payload.get("symbols") if isinstance(payload, dict) else None
-        if not isinstance(raw_symbols, list):
-            continue
-        for value in raw_symbols:
-            symbol = str(value).strip().upper()
-            if symbol and symbol not in symbols:
-                symbols.append(symbol)
-    return tuple(symbols)
-
-
-def _requested_quote_symbols(run: AgentRun) -> tuple[str, ...]:
-    symbols: list[str] = []
+def _quote_coverage(run: AgentRun) -> tuple[set[str], tuple[str, ...]]:
+    attempted: set[str] = set()
+    complete: dict[str, None] = {}
     for outcome in run.outcomes:
         if outcome.tool_name != "quote":
             continue
-        try:
-            payload = json.loads(outcome.arguments)
-        except (TypeError, ValueError):
-            continue
-        raw_symbols = payload.get("symbols") if isinstance(payload, dict) else None
-        if not isinstance(raw_symbols, list):
-            continue
-        for value in raw_symbols:
-            symbol = str(value).strip().upper()
-            if symbol and symbol not in symbols:
-                symbols.append(symbol)
-    return tuple(symbols)
+        symbols = parse_tool_symbol_list_arguments(outcome.arguments) or ()
+        attempted.update(symbols)
+        if outcome.status == ToolStatus.OK and outcome.metrics.get("stock_quote_status") == "ok":
+            complete.update(dict.fromkeys(symbols))
+    return attempted, tuple(complete)
 
 
 def _answer_mentions_symbol(answer: str, symbol: str) -> bool:

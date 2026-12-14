@@ -10,7 +10,7 @@ except ModuleNotFoundError:  # pragma: no cover - test environments may not inst
     app_commands = None  # type: ignore[assignment]
 
 from nycti.channel_aliases import normalize_channel_alias
-from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
+from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
 from nycti.formatting import format_channel_alias_list
 
 
@@ -21,14 +21,7 @@ def register_channel_commands(bot: Any, *, guild: Any = None) -> None:
     @channel_group.command(name="set", description="Set or update a channel alias.")
     @app_commands.describe(alias="Short alias like alerts", channel_id="Target Discord channel ID")
     async def channel_set(interaction: discord.Interaction, alias: str, channel_id: str) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to manage channel aliases.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "manage channel aliases"):
             return
         normalized_alias = normalize_channel_alias(alias)
         if normalized_alias is None or not channel_id.isdigit():
@@ -53,14 +46,7 @@ def register_channel_commands(bot: Any, *, guild: Any = None) -> None:
     @channel_group.command(name="delete", description="Delete a channel alias.")
     @app_commands.describe(alias="Alias to remove")
     async def channel_delete(interaction: discord.Interaction, alias: str) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to manage channel aliases.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "manage channel aliases"):
             return
         async with bot.database.session() as session:
             deleted = await bot.channel_alias_service.delete_alias(

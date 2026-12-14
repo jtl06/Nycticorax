@@ -5,6 +5,22 @@ import re
 
 from nycti.formatting import parse_json_object_payload
 from nycti.chat.tools.market_pages import market_page_url
+from nycti.chat.tools.schemas import Argument
+
+MAX_MEMORY_OWNERS = 8
+MEMORY_SCOPES = ("private", "guild_shared", "lore")
+MAX_WEB_QUERIES = 4
+WEB_TOPICS = ("general", "news", "finance")
+WEB_TIME_RANGES = ("day", "week", "month", "year")
+MAX_QUOTE_SYMBOLS = 10
+MAX_HISTORY_SYMBOLS = 20
+HISTORY_MODES = ("recent", "extrema")
+MAX_ANNUAL_SYMBOLS = 5
+START_YEAR = Argument(
+    "integer", "First calendar year; defaults to six years before the current year.", minimum=1970, maximum=2100,
+)
+CONTEXT_MULTIPLIER = Argument("integer", minimum=1, maximum=3)
+CONTEXT_MODES = ("raw", "summary")
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +110,7 @@ def parse_tool_query_list_arguments(
     *,
     field: str = "query",
     alternate_field: str = "queries",
-    max_items: int = 4,
+    max_items: int = MAX_WEB_QUERIES,
 ) -> list[str] | None:
     payload = parse_json_object_payload(arguments)
     if payload is None:
@@ -103,14 +119,8 @@ def parse_tool_query_list_arguments(
 
 
 def _query_list(payload: dict[str, object], *, field: str = "query",
-                alternate_field: str = "queries", max_items: int = 4) -> list[str] | None:
-    queries: list[str] = []
-    raw_queries = payload.get(alternate_field)
-    if isinstance(raw_queries, list):
-        queries.extend(str(query).strip() for query in raw_queries if query is not None)
-    raw_query = _optional_string(payload, field) or ""
-    if raw_query:
-        queries.append(raw_query)
+                alternate_field: str = "queries", max_items: int = MAX_WEB_QUERIES) -> list[str] | None:
+    queries = _argument_values(payload, field, alternate_field)
     normalized: list[str] = []
     seen: set[str] = set()
     for query in queries:
@@ -125,7 +135,7 @@ def _query_list(payload: dict[str, object], *, field: str = "query",
     return normalized or None
 
 
-def parse_web_search_arguments(arguments: str, *, max_items: int = 4) -> WebSearchToolArguments | None:
+def parse_web_search_arguments(arguments: str, *, max_items: int = MAX_WEB_QUERIES) -> WebSearchToolArguments | None:
     payload = parse_json_object_payload(arguments)
     queries = _query_list(payload, max_items=max_items) if payload is not None else None
     if payload is None or not queries:
@@ -133,9 +143,9 @@ def parse_web_search_arguments(arguments: str, *, max_items: int = 4) -> WebSear
     topic = (_optional_string(payload, "topic") or "").casefold() or None
     time_range = (_optional_string(payload, "time_range") or "").casefold() or None
     country = (_optional_string(payload, "country") or "").casefold() or None
-    if topic not in {None, "general", "news", "finance"}:
+    if topic is not None and topic not in WEB_TOPICS:
         return None
-    if time_range not in {None, "day", "week", "month", "year"}:
+    if time_range is not None and time_range not in WEB_TIME_RANGES:
         return None
     if country is not None and (len(country) > 80 or topic not in {None, "general"}):
         return None
@@ -169,7 +179,7 @@ def parse_memory_search_arguments(arguments: str) -> MemorySearchToolArguments |
     raw_owner_ids = payload.get("owner_user_ids")
     owner_user_ids: tuple[int, ...] | None = None
     if raw_owner_ids is not None:
-        if not isinstance(raw_owner_ids, list) or len(raw_owner_ids) > 8:
+        if not isinstance(raw_owner_ids, list) or len(raw_owner_ids) > MAX_MEMORY_OWNERS:
             return None
         parsed_owner_ids: list[int] = []
         for value in raw_owner_ids:
@@ -186,15 +196,14 @@ def parse_memory_search_arguments(arguments: str) -> MemorySearchToolArguments |
     raw_scopes = payload.get("visibility_scopes")
     visibility_scopes: tuple[str, ...] | None = None
     if raw_scopes is not None:
-        if not isinstance(raw_scopes, list) or len(raw_scopes) > 3:
+        if not isinstance(raw_scopes, list) or len(raw_scopes) > len(MEMORY_SCOPES):
             return None
-        allowed_scopes = {"private", "guild_shared", "lore"}
         parsed_scopes: list[str] = []
         for value in raw_scopes:
             if not isinstance(value, str):
                 return None
             normalized = value.strip().casefold()
-            if normalized not in allowed_scopes:
+            if normalized not in MEMORY_SCOPES:
                 return None
             if normalized not in parsed_scopes:
                 parsed_scopes.append(normalized)
@@ -212,7 +221,7 @@ def parse_tool_symbol_list_arguments(
     *,
     field: str = "symbol",
     alternate_field: str = "symbols",
-    max_items: int = 10,
+    max_items: int = MAX_QUOTE_SYMBOLS,
 ) -> list[str] | None:
     payload = parse_json_object_payload(arguments)
     if payload is None:
@@ -221,32 +230,23 @@ def parse_tool_symbol_list_arguments(
 
 
 def _symbol_list(payload: dict[str, object], *, field: str = "symbol",
-                 alternate_field: str = "symbols", max_items: int = 10) -> list[str] | None:
-    symbols: list[str] = []
-    raw_symbols = payload.get(alternate_field)
-    if isinstance(raw_symbols, list):
-        for item in raw_symbols:
-            if item is None:
-                continue
-            value = str(item).strip()
-            if value:
-                symbols.extend(_split_symbol_tokens(value))
+                 alternate_field: str = "symbols", max_items: int = MAX_QUOTE_SYMBOLS) -> list[str] | None:
+    symbols: dict[str, None] = {}
+    for value in _argument_values(payload, field, alternate_field):
+        for token in _split_symbol_tokens(value):
+            symbols[token.upper()] = None
+            if len(symbols) >= max_items:
+                return list(symbols)
+    return list(symbols) or None
 
-    raw_symbol = _optional_string(payload, field) or ""
-    if raw_symbol:
-        symbols.extend(_split_symbol_tokens(raw_symbol))
 
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for symbol in symbols:
-        upper = symbol.upper()
-        if not upper or upper in seen:
-            continue
-        seen.add(upper)
-        normalized.append(upper)
-        if len(normalized) >= max_items:
-            break
-    return normalized or None
+def _argument_values(payload: dict[str, object], field: str, plural: str) -> list[str]:
+    # Accept older calls with the singular argument, after any batched values.
+    batch = payload.get(plural)
+    values = [str(item).strip() for item in batch if item is not None] if isinstance(batch, list) else []
+    if single := _optional_string(payload, field):
+        values.append(single)
+    return values
 
 
 def parse_price_history_arguments(arguments: str) -> PriceHistoryToolArguments | None:
@@ -261,11 +261,11 @@ def parse_price_history_arguments(arguments: str) -> PriceHistoryToolArguments |
         return None
     if raw_symbols and payload.get("symbol"):
         return None
-    symbols = _symbol_list(payload, max_items=21)
-    if not symbols or len(symbols) > 20:
+    symbols = _symbol_list(payload, max_items=MAX_HISTORY_SYMBOLS + 1)
+    if not symbols or len(symbols) > MAX_HISTORY_SYMBOLS:
         return None
     mode = (_optional_string(payload, "mode") or "recent").casefold()
-    if mode not in {"recent", "extrema"}:
+    if mode not in HISTORY_MODES:
         return None
     interval = _optional_string(payload, "interval") or "1day"
     outputsize_raw = _optional_string(payload, "outputsize") or ""
@@ -293,19 +293,13 @@ def parse_price_history_arguments(arguments: str) -> PriceHistoryToolArguments |
 
 def parse_annual_performance_arguments(arguments: str) -> AnnualPerformanceToolArguments | None:
     payload = parse_json_object_payload(arguments)
-    symbols = _symbol_list(payload, max_items=5) if payload is not None else None
+    symbols = _symbol_list(payload, max_items=MAX_ANNUAL_SYMBOLS) if payload is not None else None
     if payload is None or not symbols:
         return None
-    raw_start_year = _optional_string(payload, "start_year") or ""
-    if raw_start_year:
-        try:
-            start_year = int(raw_start_year)
-        except ValueError:
-            return None
-        if start_year < 1970 or start_year > 2100:
-            return None
-    else:
-        start_year = None
+    raw_start_year = _optional_string(payload, "start_year")
+    start_year = START_YEAR.parse_integer(raw_start_year) if raw_start_year else None
+    if raw_start_year and start_year is None:
+        return None
     return AnnualPerformanceToolArguments(symbols=tuple(symbols), start_year=start_year)
 
 
@@ -314,17 +308,10 @@ def parse_channel_context_arguments(arguments: str) -> ChannelContextToolArgumen
     if payload is None:
         return None
     mode = (_optional_string(payload, "mode") or "").lower()
-    if mode not in {"raw", "summary"}:
+    if mode not in CONTEXT_MODES:
         return None
-    multiplier_raw = _optional_string(payload, "multiplier") or ""
-    if multiplier_raw:
-        try:
-            multiplier = int(multiplier_raw)
-        except ValueError:
-            return None
-    else:
-        multiplier = 1
-    if multiplier < 1 or multiplier > 3:
+    multiplier = CONTEXT_MULTIPLIER.parse_integer(_optional_string(payload, "multiplier") or "1")
+    if multiplier is None:
         return None
     expand = _optional_bool(payload.get("expand"))
     if expand is None:

@@ -90,7 +90,10 @@ class AgentRunTelemetryWriter:
         if not (run.step_records or run.usage_records) or not hasattr(self.database, "session"):
             return 0, 0
         try:
-            from nycti.db.models import AgentRunEvent, AgentStepEvent, ToolCallEvent, UsageEvent
+            from nycti.db.models import AgentRunEvent, AgentStepEvent
+            from nycti.usage import tool_event, usage_event
+
+            scope = dict(guild_id=guild_id, channel_id=channel_id, user_id=user_id)
 
             step_events = [
                 AgentStepEvent(
@@ -112,38 +115,17 @@ class AgentRunTelemetryWriter:
                     completion_tokens=max(record.completion_tokens, 0),
                     total_tokens=max(record.total_tokens, 0),
                     details=record.details,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
+                    **scope,
                 )
                 for record in run.step_records
             ]
-            usage_events = [
-                UsageEvent(
-                    feature=usage.feature,
-                    provider=str(getattr(usage, "provider", "openai-default") or "openai-default")[:32],
-                    model=usage.model,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                    prompt_tokens=usage.prompt_tokens,
-                    completion_tokens=usage.completion_tokens,
-                    total_tokens=usage.total_tokens,
-                    estimated_cost_usd=usage.estimated_cost_usd,
-                )
-                for usage in run.usage_records
-            ]
+            usage_events = [usage_event(usage=usage, **scope) for usage in run.usage_records]
             tool_events = [
-                ToolCallEvent(
-                    tool_name=record.tool_name,
-                    status=record.status or "ok",
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                    latency_ms=max(record.latency_ms, 0),
+                tool_event(
+                    tool_name=record.tool_name, status=record.status or "ok",
+                    latency_ms=record.latency_ms, **scope,
                 )
-                for record in run.step_records
-                if record.tool_name
+                for record in run.step_records if record.tool_name
             ]
             run_event = AgentRunEvent(
                 run_id=run.run_id,
@@ -155,9 +137,7 @@ class AgentRunTelemetryWriter:
                 correction_count=run.corrections,
                 continuation_count=run.continuations,
                 latency_ms=run.elapsed_ms(),
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
+                **scope,
             )
             write_started_at = time.perf_counter()
             async with self.database.session() as session:
@@ -257,8 +237,12 @@ async def complete_agent_run(
 
 
 def _serialize_diagnostic_messages(messages: list[dict[str, object]]) -> str:
+    return _diagnostic_json(messages)
+
+
+def _diagnostic_json(payload: object) -> str:
     return json.dumps(
-        _sanitize_diagnostic_value(messages),
+        _sanitize_diagnostic_value(payload),
         ensure_ascii=True,
         indent=2,
         sort_keys=True,
@@ -282,13 +266,7 @@ def _serialize_tool_fixtures(outcomes: list[ToolOutcome]) -> str:
                 "provenance": list(outcome.provenance),
             }
         )
-    return json.dumps(
-        _sanitize_diagnostic_value(payload),
-        ensure_ascii=True,
-        indent=2,
-        sort_keys=True,
-        default=str,
-    )
+    return _diagnostic_json(payload)
 
 
 def _serialize_diagnostic_steps(records: list[object]) -> str:
@@ -323,13 +301,7 @@ def _serialize_diagnostic_steps(records: list[object]) -> str:
         }
         for record in records
     ]
-    return json.dumps(
-        _sanitize_diagnostic_value(payload),
-        ensure_ascii=True,
-        indent=2,
-        sort_keys=True,
-        default=str,
-    )
+    return _diagnostic_json(payload)
 
 
 def _sanitize_diagnostic_value(value: object) -> object:

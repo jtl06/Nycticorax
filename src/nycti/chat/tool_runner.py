@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Sequence
 import re
 import time
-from typing import Protocol
+from typing import Protocol, TypedDict, Unpack
 
 from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolOutcome, ToolStatus
 from nycti.chat.tools.registry import get_tool_spec
@@ -19,19 +19,19 @@ class ToolCallLike(Protocol):
     arguments: str
 
 
+class ToolInvocation(TypedDict):
+    guild_id: int | None
+    channel_id: int | None
+    user_id: int
+    source_message_id: int | None
+    permissions: AgentPermissions
+    run_id: str
+    step_index: int
+
+
 class ToolExecutorLike(Protocol):
     async def execute(
-        self,
-        *,
-        tool_name: str,
-        arguments: str,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        permissions: AgentPermissions,
-        run_id: str,
-        step_index: int,
+        self, *, tool_name: str, arguments: str, **context: Unpack[ToolInvocation],
     ) -> ToolExecutionResult: ...
 
 
@@ -42,22 +42,12 @@ class ToolRunner:
     async def run(
         self,
         tool_calls: Sequence[ToolCallLike],
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        permissions: AgentPermissions,
-        run_id: str,
-        step_index: int,
+        **context: Unpack[ToolInvocation],
     ) -> list[ToolOutcome]:
         # A same-turn report must observe confirmed watchlist changes, even if
         # the model emits both tools together. Independent reads stay parallel.
         updates = [call for call in tool_calls if call.name == "watchlist"]
-        options = dict(guild_id=guild_id, channel_id=channel_id, user_id=user_id,
-                       source_message_id=source_message_id, permissions=permissions,
-                       run_id=run_id, step_index=step_index)
-        updated = [await self._run_one(call, **options) for call in updates]
+        updated = [await self._run_one(call, **context) for call in updates]
         blocked = []
         if any(outcome.status != ToolStatus.OK for outcome in updated):
             blocked = [ToolOutcome(call_id=call.id, tool_name=call.name, arguments=call.arguments,
@@ -65,50 +55,24 @@ class ToolRunner:
                                    content="Report skipped because the requested watchlist edit failed; do not quote the old list.")
                        for call in tool_calls if call.name == "market_report"]
         blocked_ids = {outcome.call_id for outcome in blocked}
-        reads = list(
-            await asyncio.gather(
-                *[
-                    self._run_one(
-                        tool_call,
-                        guild_id=guild_id,
-                        channel_id=channel_id,
-                        user_id=user_id,
-                        source_message_id=source_message_id,
-                        permissions=permissions,
-                        run_id=run_id,
-                        step_index=step_index,
-                    )
-                    for tool_call in tool_calls if tool_call.name != "watchlist" and tool_call.id not in blocked_ids
-                ]
-            )
-        )
+        reads = await asyncio.gather(*(
+            self._run_one(call, **context)
+            for call in tool_calls if call.name != "watchlist" and call.id not in blocked_ids
+        ))
         by_id = {outcome.call_id: outcome for outcome in [*updated, *blocked, *reads]}
         return [by_id[call.id] for call in tool_calls]
 
     async def _run_one(
         self,
         tool_call: ToolCallLike,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        permissions: AgentPermissions,
-        run_id: str,
-        step_index: int,
+        **context: Unpack[ToolInvocation],
     ) -> ToolOutcome:
         started_at = time.perf_counter()
         try:
             execution = await self.executor.execute(
                 tool_name=tool_call.name,
                 arguments=tool_call.arguments,
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
-                source_message_id=source_message_id,
-                permissions=permissions,
-                run_id=run_id,
-                step_index=step_index,
+                **context,
             )
         except Exception as exc:
             return ToolOutcome(

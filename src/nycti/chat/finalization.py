@@ -23,16 +23,20 @@ LOGGER = logging.getLogger(__name__)
 ModelCall = Callable[..., Awaitable[Any]]
 
 
-async def finalize_run(
-    *,
-    run: AgentRun,
-    call_model: ModelCall,
-    chat_model: str,
-    final_max_tokens: int,
-    continuation_max_tokens: int,
-    metrics: dict[str, int | str] | None,
-    trace: AgentTrace,
-) -> tuple[str, list[str]]:
+def unusable_answer(text: str) -> str:
+    if not text:
+        return "empty"
+    if looks_like_raw_tool_dump(text):
+        return "tool_dump"
+    if looks_like_tool_call_markup(text):
+        return "tool_call_markup"
+    return ""
+
+
+async def _recover_answer(
+    run: AgentRun, call_model: ModelCall, chat_model: str, final_max_tokens: int,
+    metrics: dict[str, int | str] | None, trace: AgentTrace,
+) -> LLMChatTurn | None:
     run.step = AgentStep.FINALIZE
     run.messages.append(
         {
@@ -47,7 +51,7 @@ async def finalize_run(
     )
     if run.final_seconds_remaining() <= 0:
         _record_final_failure(run, metrics, reason="no_time_remaining")
-        return fallback_text(run), []
+        return None
     try:
         turn = await call_model(
             run=run,
@@ -62,23 +66,43 @@ async def finalize_run(
         )
     except TimeoutError:
         _record_final_failure(run, metrics, reason="timeout")
-        return fallback_text(run), []
+        return None
     except Exception as exc:
         LOGGER.warning("Final chat turn failed: %s", exc)
         _record_final_failure(run, metrics, reason="provider_error", detail=_summarize_exception(exc))
-        return fallback_text(run), []
+        return None
+    return turn
 
-    reasoning = collect_reasoning(turn)
-    if not turn.text:
-        increment_metric(metrics, "chat_empty_final_count")
-        _record_final_failure(run, metrics, reason="empty")
-        return fallback_text(run), reasoning
-    if looks_like_raw_tool_dump(turn.text):
-        _record_final_failure(run, metrics, reason="raw_output", detail="tool_dump")
-        return fallback_text(run, turn.text), reasoning
-    if looks_like_tool_call_markup(turn.text):
-        _record_final_failure(run, metrics, reason="raw_output", detail="tool_call_markup")
-        return fallback_text(run, turn.text), reasoning
+
+async def finalize_run(
+    *,
+    run: AgentRun,
+    call_model: ModelCall,
+    chat_model: str,
+    final_max_tokens: int,
+    continuation_max_tokens: int,
+    metrics: dict[str, int | str] | None,
+    trace: AgentTrace,
+    accepted_turn: LLMChatTurn | None = None,
+) -> tuple[str, list[str]]:
+    # A normal answer already contributed its reasoning in the main loop.
+    turn = accepted_turn
+    reasoning: list[str] = []
+    if turn is None:
+        turn = await _recover_answer(run, call_model, chat_model, final_max_tokens, metrics, trace)
+        if turn is None:
+            return fallback_text(run), []
+        reasoning = collect_reasoning(turn)
+        defect = unusable_answer(turn.text)
+        if defect == "empty":
+            increment_metric(metrics, "chat_empty_final_count")
+            _record_final_failure(run, metrics, reason="empty")
+            return fallback_text(run), reasoning
+        if defect:
+            _record_final_failure(run, metrics, reason="raw_output", detail=defect)
+            return fallback_text(run, turn.text), reasoning
+        run.final_status = "recovered"
+
     answer, continuation_reasoning = await continue_once_if_needed(
         run=run,
         call_model=call_model,
@@ -90,7 +114,6 @@ async def finalize_run(
         trace=trace,
     )
     reasoning.extend(continuation_reasoning)
-    run.final_status = "recovered"
     return answer, reasoning
 
 
@@ -169,6 +192,6 @@ async def continue_once_if_needed(
     finally:
         run.messages = original_messages
     increment_metric(metrics, "chat_continuation_count")
-    if not turn.text or looks_like_tool_call_markup(turn.text) or looks_like_raw_tool_dump(turn.text):
+    if unusable_answer(turn.text):
         return initial_turn.text, collect_reasoning(turn)
     return join_continuation_parts([initial_turn.text, turn.text]), collect_reasoning(turn)

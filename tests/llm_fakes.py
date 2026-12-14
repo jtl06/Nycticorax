@@ -15,20 +15,11 @@ class FakeTransport:
         self.chat_create = chat_create
         self.response_create = response_create
 
-    async def create_chat_completion(
-        self, *, client, request, timeout_seconds, max_retries
-    ):
-        if self.chat_create is None:
-            raise AssertionError("Unexpected chat-completions request")
-        return await self.chat_create(**request)
-
-    async def create_response(
-        self, *, client, request, timeout_seconds, max_retries
-    ):
-        if self.response_create is None:
-            raise AssertionError("Unexpected Responses API request")
-        return await self.response_create(**request)
-
+    async def create(self, *, client, request, responses, timeout_seconds, max_retries):
+        handler = self.response_create if responses else self.chat_create
+        if handler is None:
+            raise AssertionError("Unexpected provider endpoint")
+        return await handler(**request)
 
 
 def chat_settings(**overrides):

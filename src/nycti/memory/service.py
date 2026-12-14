@@ -377,23 +377,23 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         )
         return embedding_result.embedding
 
-    async def generate_retrieval_query_embedding(
-        self,
-        *,
-        query: str,
-    ) -> EmbeddingResult | None:
-        """Generate an embedding without touching a database session."""
-        cleaned_query = query.strip()
-        if not self.embedding_model or not cleaned_query:
+    async def generate_retrieval_query_embedding(self, *, query: str) -> EmbeddingResult | None:
+        return await self._embed(query, feature="memory_retrieve_embed")
+
+    async def generate_memory_storage_embedding(self, summary: str) -> EmbeddingResult | None:
+        return await self._embed(summary, feature="memory_store_embed")
+
+    async def _embed(self, text: str, *, feature: str) -> EmbeddingResult | None:
+        """Generate optional embeddings outside database sessions; lexical memory works without them."""
+        text = text.strip()
+        if not self.embedding_model or not text:
             return None
         try:
             return await self.llm_client.create_embedding(
-                model=self.embedding_model,
-                feature="memory_retrieve_embed",
-                text=cleaned_query,
+                model=self.embedding_model, feature=feature, text=text,
             )
         except Exception:  # pragma: no cover - defensive provider fallback
-            LOGGER.exception("Query embedding generation failed; falling back to lexical memory retrieval.")
+            LOGGER.exception("Embedding failed for %s; continuing without an embedding.", feature)
             return None
 
     @staticmethod
@@ -427,68 +427,44 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
             correction_context=correction_context,
         )
 
-    async def generate_memory_storage_embedding(
-        self,
-        summary: str,
-    ) -> EmbeddingResult | None:
-        """Generate a storage embedding without holding a database session."""
-
-        cleaned_summary = summary.strip()
-        if not self.embedding_model or not cleaned_summary:
-            return None
-        try:
-            return await self.llm_client.create_embedding(
-                model=self.embedding_model,
-                feature="memory_store_embed",
-                text=cleaned_summary,
-            )
-        except Exception:  # pragma: no cover - defensive provider fallback
-            LOGGER.exception("Memory embedding generation failed; storing memory without embedding.")
-            return None
-
-    async def attach_memory_embedding(
-        self,
-        session: AsyncSession,
-        *,
-        memory_id: int,
-        user_id: int,
-        embedding: list[float],
-    ) -> bool:
+    async def _embedding_target(
+        self, session: AsyncSession, memory_id: int, user_id: int, expected_summary: str,
+    ) -> Memory | None:
         if not await self.is_enabled(session, user_id):
-            return False
+            return None
         memory = await session.get(Memory, memory_id)
         if (
-            memory is None
-            or memory.user_id != user_id
+            memory is None or memory.user_id != user_id
             or memory.status != ACTIVE_MEMORY_STATUS
-            or memory.embedding is not None
+            or memory.embedding is not None or memory.summary != expected_summary
         ):
+            return None
+        return memory
+
+    async def memory_embedding_target_is_current(
+        self, session: AsyncSession, *, memory_id: int, user_id: int, expected_summary: str,
+    ) -> bool:
+        return await self._embedding_target(session, memory_id, user_id, expected_summary) is not None
+
+    async def attach_memory_embedding(
+        self, session: AsyncSession, *, memory_id: int, user_id: int,
+        expected_summary: str, embedding: list[float],
+    ) -> bool:
+        memory = await self._embedding_target(session, memory_id, user_id, expected_summary)
+        if memory is None:
             return False
         memory.embedding = embedding
         memory.embedding_model = self.embedding_model
         await session.flush()
         return True
 
-    async def memory_embedding_target_is_current(
-        self,
-        session: AsyncSession,
-        *,
-        memory_id: int,
-        user_id: int,
-        expected_summary: str,
-    ) -> bool:
-        """Revalidate an embedding target immediately before provider work."""
-
-        if not await self.is_enabled(session, user_id):
-            return False
-        memory = await session.get(Memory, memory_id)
-        return bool(
-            memory is not None
-            and memory.user_id == user_id
-            and memory.status == ACTIVE_MEMORY_STATUS
-            and memory.embedding is None
-            and memory.summary == expected_summary
-        )
+    @staticmethod
+    def _reinforce(memory: Memory, candidate: MemoryCandidate, entities: list[str], now: datetime) -> None:
+        memory.confidence = min(max(memory.confidence, candidate.confidence) + 0.04, 1.0)
+        memory.reinforcement_count = max(memory.reinforcement_count or 1, 1) + 1
+        memory.last_confirmed_at = memory.updated_at = now
+        memory.tags = list(dict.fromkeys([*(memory.tags or []), *candidate.tags]))[:5]
+        memory.related_entities = list(dict.fromkeys([*(memory.related_entities or []), *entities]))[:6]
 
     async def store_memory_candidate(
         self,
@@ -567,16 +543,7 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         if current is not None and self._same_memory_value(current, object_text, candidate.summary):
             current.summary = candidate.summary or current.summary
             current.object_text = object_text or current.object_text
-            current.confidence = min(max(current.confidence, candidate.confidence) + 0.04, 1.0)
-            current.reinforcement_count = max(current.reinforcement_count or 1, 1) + 1
-            current.last_confirmed_at = now
-            current.updated_at = now
-            current.tags = list(
-                dict.fromkeys([*(current.tags or []), *candidate.tags])
-            )[:5]
-            current.related_entities = list(
-                dict.fromkeys([*(current.related_entities or []), *related_entities])
-            )[:6]
+            self._reinforce(current, candidate, related_entities, now)
             await session.flush()
             return current
 
@@ -600,16 +567,7 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
             duplicate.subject_key = subject_key
             duplicate.predicate = predicate
             duplicate.object_text = object_text
-            duplicate.confidence = min(max(duplicate.confidence, candidate.confidence) + 0.04, 1.0)
-            duplicate.reinforcement_count = max(duplicate.reinforcement_count or 1, 1) + 1
-            duplicate.last_confirmed_at = now
-            duplicate.updated_at = now
-            duplicate.related_entities = list(
-                dict.fromkeys([*(duplicate.related_entities or []), *related_entities])
-            )[:6]
-            duplicate.tags = list(
-                dict.fromkeys([*(duplicate.tags or []), *candidate.tags])
-            )[:5]
+            self._reinforce(duplicate, candidate, related_entities, now)
             if candidate_embedding and duplicate.embedding is None:
                 duplicate.embedding = candidate_embedding
                 duplicate.embedding_model = self.embedding_model

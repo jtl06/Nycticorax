@@ -8,22 +8,9 @@ from typing import Any, Protocol
 
 
 class LLMTransport(Protocol):
-    async def create_chat_completion(
-        self,
-        *,
-        client: Any,
-        request: dict[str, object],
-        timeout_seconds: float | None,
-        max_retries: int | None,
-    ) -> Any: ...
-
-    async def create_response(
-        self,
-        *,
-        client: Any,
-        request: dict[str, object],
-        timeout_seconds: float | None,
-        max_retries: int | None,
+    async def create(
+        self, *, client: Any, request: dict[str, object], responses: bool,
+        timeout_seconds: float | None, max_retries: int | None,
     ) -> Any: ...
 
 
@@ -36,46 +23,12 @@ class OpenAISDKTransport:
             default=TransportTiming(),
         )
 
-    async def create_chat_completion(
-        self,
-        *,
-        client: Any,
-        request: dict[str, object],
-        timeout_seconds: float | None,
-        max_retries: int | None,
-    ) -> Any:
-        return await self._run(
-            client=client,
-            timeout_seconds=timeout_seconds,
-            max_retries=max_retries,
-            call=lambda configured: configured.chat.completions.create(**request),
-        )
-
-    async def create_response(
-        self,
-        *,
-        client: Any,
-        request: dict[str, object],
-        timeout_seconds: float | None,
-        max_retries: int | None,
-    ) -> Any:
-        return await self._run(
-            client=client,
-            timeout_seconds=timeout_seconds,
-            max_retries=max_retries,
-            call=lambda configured: configured.responses.create(**request),
-        )
-
     def timing(self) -> TransportTiming:
         return self._timing.get()
 
-    async def _run(
-        self,
-        *,
-        client: Any,
-        timeout_seconds: float | None,
-        max_retries: int | None,
-        call,
+    async def create(
+        self, *, client: Any, request: dict[str, object], responses: bool,
+        timeout_seconds: float | None, max_retries: int | None,
     ) -> Any:
         self._timing.set(TransportTiming())
         configured = _configured_client(
@@ -87,7 +40,8 @@ class OpenAISDKTransport:
         try:
             # SDK timeouts bound socket phases, not total attempt wall time.
             async with asyncio.timeout(timeout_seconds):
-                return await call(configured)
+                endpoint = configured.responses if responses else configured.chat.completions
+                return await endpoint.create(**request)
         finally:
             self._timing.set(
                 TransportTiming(

@@ -13,7 +13,7 @@ from nycti.chat.evidence_enforcement import (
 from nycti.chat.deep_research_integration import (
     build_web_research_service as build_deep_research_service,
 )
-from nycti.chat.finalization import continue_once_if_needed, finalize_run
+from nycti.chat.finalization import finalize_run, unusable_answer
 from nycti.chat.loop_messages import (
     append_assistant_tool_call_message,
     append_skipped_tool_result,
@@ -28,8 +28,6 @@ from nycti.chat.orchestrator_support import (
     format_available_tool_guidance,
     format_tool_schemas,
     increment_metric,
-    looks_like_raw_tool_dump,
-    looks_like_tool_call_markup,
     quote_verification_prompt_for_price_answer,
     output_budget_for_run,
     tool_names,
@@ -195,6 +193,9 @@ class ChatOrchestrator:
             metrics["exposed_tools"] = ", ".join(sorted(available_tool_names)) or "(none)"
             metrics["market_watchlist_symbols"] = ", ".join(market_watchlist_symbols)
             metrics["required_quote_symbols"] = ", ".join(required_quote_symbols)
+        direct_reply = ""
+        accepted_turn = None
+        accepted_tokens = 0
         while run.can_start_model_turn():
             if run.should_finalize_from_evidence():
                 run.stop_reason = StopReason.FINAL_ANSWER_WINDOW
@@ -290,18 +291,15 @@ class ChatOrchestrator:
                     run.stop_reason = StopReason.FINAL_TEXT
                     run.final_status = "success" if all(outcome.status != "error" for outcome in outcomes) else "failed"
                     increment_metric(metrics, "server_rendered_reply_count")
-                    await advance_response_progress(progress, ResponseProgressPhase.COMPOSING)
-                    return await complete_agent_run(
-                        writer=getattr(self, "telemetry_writer", None), run=run,
-                        text="\n\n".join(dict.fromkeys(outcome.direct_reply for outcome in run.outcomes if outcome.direct_reply)),
-                        reasoning=reasoning_parts, metrics=metrics, trace=trace,
-                        guild_id=guild_id, channel_id=channel_id, user_id=user_id,
-                    )
+                    direct_reply = "\n\n".join(dict.fromkeys(
+                        outcome.direct_reply for outcome in run.outcomes if outcome.direct_reply
+                    ))
+                    break
                 if run.remaining_tool_cost_units() == 0:
                     run.stop_reason = StopReason.TOOL_CALL_BUDGET
                     break
                 continue
-            if turn.text and not looks_like_raw_tool_dump(turn.text) and not looks_like_tool_call_markup(turn.text):
+            if not unusable_answer(turn.text):
                 quote_verification_prompt = quote_verification_prompt_for_price_answer(
                     request_text=request_text,
                     answer_text=turn.text,
@@ -319,30 +317,9 @@ class ChatOrchestrator:
                     continue
                 run.stop_reason = StopReason.FINAL_TEXT
                 run.final_status = "success"
-                await advance_response_progress(progress, ResponseProgressPhase.COMPOSING)
-                answer, continuation_reasoning = await continue_once_if_needed(
-                    run=run,
-                    call_model=call_model,
-                    chat_model=chat_model,
-                    initial_turn=turn,
-                    initial_max_tokens=turn_max_tokens,
-                    continuation_max_tokens=active_output_budget.continuation_tokens,
-                    metrics=metrics,
-                    trace=trace,
-                )
-                reasoning_parts.extend(continuation_reasoning)
-                answer = prepare_answer_for_delivery(run, answer, metrics=metrics)
-                return await complete_agent_run(
-                    writer=getattr(self, "telemetry_writer", None),
-                    run=run,
-                    text=answer,
-                    reasoning=reasoning_parts,
-                    metrics=metrics,
-                    trace=trace,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                )
+                accepted_turn = turn
+                accepted_tokens = turn_max_tokens
+                break
 
             increment_metric(metrics, "chat_empty_turn_count")
             if metrics is not None:
@@ -370,20 +347,16 @@ class ChatOrchestrator:
                 else StopReason.MODEL_TURN_BUDGET
             )
         await advance_response_progress(progress, ResponseProgressPhase.COMPOSING)
-        final_output_budget = output_budget_for_run(
-            run, initial=output_budget, post_tool=post_tool_output_budget,
-        )
-        final_text, final_reasoning = await finalize_run(
-            run=run,
-            call_model=call_model,
-            chat_model=chat_model,
-            final_max_tokens=final_output_budget.final_tokens,
-            continuation_max_tokens=final_output_budget.continuation_tokens,
-            metrics=metrics,
-            trace=trace,
-        )
-        reasoning_parts.extend(final_reasoning)
-        final_text = prepare_answer_for_delivery(run, final_text, metrics=metrics)
+        final_text = direct_reply
+        if not direct_reply:
+            budget = output_budget_for_run(run, initial=output_budget, post_tool=post_tool_output_budget)
+            answer, extra_reasoning = await finalize_run(
+                run=run, call_model=call_model, chat_model=chat_model,
+                accepted_turn=accepted_turn, final_max_tokens=accepted_tokens or budget.final_tokens,
+                continuation_max_tokens=budget.continuation_tokens, metrics=metrics, trace=trace,
+            )
+            reasoning_parts.extend(extra_reasoning)
+            final_text = prepare_answer_for_delivery(run, answer, metrics=metrics)
         return await complete_agent_run(
             writer=getattr(self, "telemetry_writer", None),
             run=run,

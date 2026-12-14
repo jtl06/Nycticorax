@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from nycti.chat.tools.history import execute_history
 from nycti.market_reports import _finite, fetch_quote_inputs
 
-PERIODS = {"1w", "1mo", "3mo", "6mo", "ytd", "1y"}
+PERIODS = ("1w", "1mo", "3mo", "6mo", "ytd", "1y")
 ANALYSIS_MAX_SYMBOLS = 20
 ANALYSIS_TIMEOUT_SECONDS = 20.0
 
@@ -139,8 +139,9 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
             try:
                 async with asyncio.timeout(remaining):
                     if view == "valuation":
-                        _, snapshot = await fetch_quote_inputs(symbol, primary=None,
+                        inputs = await fetch_quote_inputs(symbol, primary=None,
                             yahoo=executor.yahoo_finance_client, timeout=min(8, remaining))
+                        snapshot = inputs.yahoo
                         if (snapshot is not None and _finite(snapshot.market_cap) and snapshot.market_cap > 0
                                 and snapshot.currency and snapshot.regular_timestamp
                                 and -300 <= (now or datetime.now(timezone.utc)).timestamp() - snapshot.regular_timestamp <= 7 * 86400):

@@ -9,7 +9,7 @@ import re
 import time
 from typing import TypeGuard
 
-from nycti.twelvedata.models import TwelveDataQuote
+from nycti.twelvedata.models import TwelveDataDataError, TwelveDataQuote
 from nycti.yahoo.models import YahooMarketSnapshot
 
 SESSION_LABELS = {"pre": "premarket", "post": "after-hours", "overnight": "overnight", "regular": "regular"}
@@ -111,47 +111,60 @@ def select_quote_row(
     symbol: str, primary: TwelveDataQuote | None, yahoo: YahooMarketSnapshot | None,
     *, requested_session: str, now: datetime,
 ) -> QuoteRow:
-    selected = _select_quote_row(symbol, primary, yahoo, requested_session=requested_session, now=now)
-    regular = _select_quote_row(symbol, primary, yahoo, requested_session="regular", now=now)
-    latest = _select_quote_row(symbol, primary, yahoo, requested_session="latest", now=now)
-    extended = latest if latest.session in {"premarket", "after-hours", "overnight"} else None
+    if yahoo is not None and yahoo.symbol.upper() != symbol.upper():
+        yahoo = None
+    regular = _regular_row(symbol, primary, yahoo, now)
+    extended = extended_row(symbol, yahoo, now)
+    latest = extended or regular
+    if requested_session == "latest":
+        selected = latest
+    elif requested_session == "regular":
+        selected = regular
+    elif extended and extended.session == SESSION_LABELS[requested_session]:
+        selected = extended
+    else:
+        reason = f"no fresh {SESSION_LABELS[requested_session]} quote"
+        if yahoo is not None and latest.price is not None and latest.session in SESSION_LABELS.values():
+            reason += f"; {latest.session} data is available instead"
+        selected = QuoteRow(symbol, unavailable=reason)
     return replace(selected, regular_price=regular.price, regular_percent=regular.percent,
                    extended_price=extended.price if extended else None,
                    extended_percent=extended.percent if extended else None,
                    extended_session=extended.session if extended else "")
 
 
-def _select_quote_row(
-    symbol: str, primary: TwelveDataQuote | None, yahoo: YahooMarketSnapshot | None,
-    *, requested_session: str, now: datetime,
+def extended_row(symbol: str, yahoo: YahooMarketSnapshot | None, now: datetime) -> QuoteRow | None:
+    """An extended price must be fresh and use its own provider's regular close."""
+    if yahoo is None or yahoo.symbol.upper() != symbol.upper():
+        return None
+    stamp = _stamp(yahoo.extended_timestamp, now)
+    if (
+        not stamp or yahoo.extended_timestamp is None
+        or (yahoo.regular_timestamp and yahoo.extended_timestamp <= yahoo.regular_timestamp)
+        or now.timestamp() - yahoo.extended_timestamp > 18 * 3600
+        or yahoo.extended_session not in {"pre", "post", "overnight"}
+        or not _finite(yahoo.extended_price) or yahoo.extended_price <= 0
+    ):
+        return None
+    return QuoteRow(
+        symbol, yahoo.extended_price, _currency(yahoo.currency),
+        _percent(yahoo.extended_price, yahoo.regular_price),
+        SESSION_LABELS[yahoo.extended_session], "vs regular close", stamp, "Yahoo",
+        reference_price=yahoo.regular_price,
+    )
+
+
+def _regular_row(
+    symbol: str, primary: TwelveDataQuote | None, yahoo: YahooMarketSnapshot | None, now: datetime,
 ) -> QuoteRow:
     primary_time = _primary_time(primary.datetime) if primary is not None else None
-    # Never combine an extended price with another provider's closing-price basis.
-    if yahoo is not None and yahoo.symbol.upper() == symbol.upper():
-        ext_stamp = _stamp(yahoo.extended_timestamp, now)
+    if yahoo is not None:
         regular_stamp = _stamp(yahoo.regular_timestamp, now)
-        newer = bool(
-            ext_stamp and yahoo.extended_timestamp is not None
-            and (not yahoo.regular_timestamp or yahoo.extended_timestamp > yahoo.regular_timestamp)
-            and now.timestamp() - yahoo.extended_timestamp <= 18 * 3600
-        )
-        if (
-            requested_session != "regular" and newer
-            and yahoo.extended_session in {"pre", "post", "overnight"}
-            and requested_session in {"latest", yahoo.extended_session}
-            and _finite(yahoo.extended_price) and yahoo.extended_price > 0
-        ):
-            return QuoteRow(
-                symbol, yahoo.extended_price, _currency(yahoo.currency),
-                _percent(yahoo.extended_price, yahoo.regular_price),
-                SESSION_LABELS[yahoo.extended_session], "vs regular close", ext_stamp, "Yahoo",
-                reference_price=yahoo.regular_price,
-            )
         newer_primary_day = bool(
             primary_time and regular_stamp and yahoo.regular_timestamp is not None
             and primary_time.date() > datetime.fromtimestamp(yahoo.regular_timestamp, timezone.utc).date()
         )
-        if requested_session in {"latest", "regular"} and not newer_primary_day and regular_stamp and _finite(yahoo.regular_price) and yahoo.regular_price > 0:
+        if not newer_primary_day and regular_stamp and _finite(yahoo.regular_price) and yahoo.regular_price > 0:
             return QuoteRow(
                 symbol, yahoo.regular_price, _currency(yahoo.currency),
                 _percent(yahoo.regular_price, yahoo.regular_previous_close, yahoo.regular_percent_change),
@@ -159,15 +172,6 @@ def _select_quote_row(
                 "vs prev close", regular_stamp, "Yahoo",
                 reference_price=yahoo.regular_previous_close,
             )
-    if requested_session not in {"latest", "regular"}:
-        if yahoo is not None and yahoo.symbol.upper() == symbol.upper():
-            available = select_quote_row(symbol, primary, yahoo, requested_session="latest", now=now)
-            if available.price is not None and available.session in SESSION_LABELS.values():
-                return QuoteRow(symbol, unavailable=(
-                    f"no fresh {SESSION_LABELS[requested_session]} quote; "
-                    f"{available.session} data is available instead"
-                ))
-        return QuoteRow(symbol, unavailable=f"no fresh {SESSION_LABELS[requested_session]} quote")
     if primary is not None and primary.symbol.upper() == symbol.upper() and _finite(primary.close) and primary.close > 0:
         stamp = primary_time.isoformat(sep=" ") if primary_time else "time unavailable"
         if primary_time and len(primary.datetime or "") <= 10:
@@ -192,10 +196,10 @@ async def build_market_report(
 
     async def fetch(symbol: str) -> QuoteRow:
         async with semaphore:
-            quote, snapshot = await fetch_quote_inputs(
+            inputs = await fetch_quote_inputs(
                 symbol, primary=primary, yahoo=yahoo, timeout=min(8.0, deadline - time.monotonic()))
             return select_quote_row(
-                symbol, quote, snapshot,
+                symbol, inputs.primary, inputs.yahoo,
                 requested_session=requested_session, now=now,
             )
 
@@ -203,19 +207,36 @@ async def build_market_report(
     return MarketReport(tuple(rows), requested_session)
 
 
-async def fetch_quote_inputs(symbol: str, *, primary, yahoo, timeout: float = 8.0
-                             ) -> tuple[TwelveDataQuote | None, YahooMarketSnapshot | None]:
-    """Independent bounded failures; cancellation still propagates to the caller."""
+@dataclass(frozen=True, slots=True)
+class QuoteInputs:
+    primary: TwelveDataQuote | None
+    yahoo: YahooMarketSnapshot | None
+    primary_error: Exception | None = None
+    yahoo_error: Exception | None = None
+
+
+async def fetch_quote_inputs(
+    symbol: str, *, primary, yahoo, timeout: float | None = 8.0,
+) -> QuoteInputs:
+    """Fetch both feeds once. Reports can tolerate failures; research needs their causes."""
     async def call(client, method):
-        if client is None or timeout <= 0:
+        getter = getattr(client, method, None)
+        if not callable(getter) or (timeout is not None and timeout <= 0):
             return None
         try:
-            return await asyncio.wait_for(getattr(client, method)(symbol), timeout=timeout)
-        except Exception:
-            return None
+            async with asyncio.timeout(timeout):
+                return await getter(symbol)
+        except Exception as exc:
+            return exc
 
     quote, snapshot = await asyncio.gather(call(primary, "get_market_quote"), call(yahoo, "get_market_snapshot"))
-    return (
-        quote if isinstance(quote, TwelveDataQuote) and quote.symbol.upper() == symbol.upper() else None,
-        snapshot if isinstance(snapshot, YahooMarketSnapshot) and snapshot.symbol.upper() == symbol.upper() else None,
+    if isinstance(quote, TwelveDataQuote) and (
+        quote.symbol.upper() != symbol.upper() or not _finite(quote.close) or quote.close <= 0
+    ):
+        quote = TwelveDataDataError("Mismatched symbol or invalid price")
+    return QuoteInputs(
+        primary=quote if isinstance(quote, TwelveDataQuote) else None,
+        yahoo=snapshot if isinstance(snapshot, YahooMarketSnapshot) and snapshot.symbol.upper() == symbol.upper() else None,
+        primary_error=quote if isinstance(quote, Exception) else None,
+        yahoo_error=snapshot if isinstance(snapshot, Exception) else None,
     )

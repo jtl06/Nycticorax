@@ -146,6 +146,27 @@ class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
             all(call["model"] == "economy-model" for call in llm.calls)
         )
 
+    async def test_invalid_reductions_keep_usage_and_original_evidence(self) -> None:
+        class InvalidReducer(_HappyLLM):
+            async def complete_chat(self, **kwargs: object) -> LLMResult:
+                if kwargs["feature"] == "deep_research_reduce":
+                    return _llm_result("invalid JSON", feature="deep_research_reduce")
+                return await super().complete_chat(**kwargs)
+
+        service = WebResearchService(
+            llm_client=InvalidReducer(),  # type: ignore[arg-type]
+            tavily_client=_HappyTavily(),  # type: ignore[arg-type]
+            config=DeepResearchConfig(economy_model="economy-model"),
+        )
+        result = await service.research("Compare alpha and beta")
+        self.assertEqual([call.status for call in result.model_calls], ["ok", "invalid", "invalid"])
+        self.assertEqual(sum(usage.total_tokens for usage in result.usages), 60)
+        self.assertTrue(result.used_fallback)
+        self.assertEqual(len(result.outcomes), 2)
+        for outcome in result.outcomes:
+            self.assertIn("Extracted authoritative evidence", outcome.content)
+            self.assertNotIn("invalid JSON", outcome.content)
+
     async def test_falls_back_to_snippets_when_each_optional_stage_fails(self) -> None:
         class FailingLLM:
             async def complete_chat(self, **kwargs: object) -> LLMResult:

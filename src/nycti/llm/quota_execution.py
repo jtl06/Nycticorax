@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TypedDict, Unpack
 
 from nycti.llm.provider_policy import ProviderErrorKind, classify_provider_error
 from nycti.llm.token_quota import DailyTokenQuota, TokenQuotaRoute
@@ -22,41 +22,30 @@ _RELEASABLE_ERROR_KINDS = frozenset(
 )
 
 
+class TurnOptions(TypedDict):
+    model: str
+    feature: str
+    messages: list[dict[str, object]]
+    max_tokens: int
+    temperature: float
+    tools: list[dict[str, object]] | None
+    use_native_tools: bool
+    reasoning_effort_override: str | None
+    request_timeout_seconds: float | None
+    request_max_retries: int | None
+
+
 async def complete_chat_turn_with_quota(
-    *,
-    quota: DailyTokenQuota | None,
-    complete: Callable[..., Awaitable[LLMChatTurn]],
-    model: str,
-    feature: str,
-    messages: list[dict[str, object]],
-    max_tokens: int,
-    temperature: float,
-    tools: list[dict[str, object]] | None,
-    use_native_tools: bool,
-    reasoning_effort_override: str | None,
-    request_timeout_seconds: float | None,
-    request_max_retries: int | None,
+    *, quota: DailyTokenQuota | None, complete: Callable[..., Awaitable[LLMChatTurn]],
+    **call_kwargs: Unpack[TurnOptions],
 ) -> LLMChatTurn:
-    call_kwargs: dict[str, Any] = {
-        "model": model,
-        "feature": feature,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        "tools": tools,
-        "use_native_tools": use_native_tools,
-        "reasoning_effort_override": reasoning_effort_override,
-        "request_timeout_seconds": request_timeout_seconds,
-        "request_max_retries": request_max_retries,
-    }
     if quota is None:
         return await complete(**call_kwargs)
 
+    model = call_kwargs["model"]
     route = await quota.route(
-        model,
-        messages=messages,
-        tools=tools or (),
-        max_tokens=max_tokens,
+        model, messages=call_kwargs["messages"], tools=call_kwargs["tools"] or (),
+        max_tokens=call_kwargs["max_tokens"],
     )
     call_kwargs["model"] = route.model
     if route.reasoning_effort is not None:
@@ -67,7 +56,7 @@ async def complete_chat_turn_with_quota(
     if route.fallback_reason:
         LOGGER.info(
             "Daily token route switched feature=%s requested_model=%s active_model=%s reason=%s.",
-            feature,
+            call_kwargs["feature"],
             model,
             route.model,
             route.fallback_reason,
@@ -106,7 +95,7 @@ async def _handle_failed_reserved_call(
     route: TokenQuotaRoute,
     exc: BaseException,
     complete: Callable[..., Awaitable[LLMChatTurn]],
-    call_kwargs: dict[str, Any],
+    call_kwargs: TurnOptions,
 ) -> LLMChatTurn | None:
     kind = (
         classify_provider_error(exc)
@@ -117,7 +106,7 @@ async def _handle_failed_reserved_call(
         await quota.mark_exhausted(route.model, route=route)
         fallback_model = quota.fallback_model
         if fallback_model and fallback_model.casefold() != route.model.casefold():
-            fallback_kwargs = dict(call_kwargs)
+            fallback_kwargs = call_kwargs.copy()
             fallback_kwargs["model"] = fallback_model
             fallback_kwargs["reasoning_effort_override"] = quota.fallback_reasoning_effort
             fallback_kwargs["request_max_retries"] = 0

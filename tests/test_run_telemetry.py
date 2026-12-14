@@ -1,9 +1,9 @@
 from contextlib import asynccontextmanager
 import json
-from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from types import SimpleNamespace
 import unittest
 
+from nycti.db.models import AgentRunEvent, AgentStepEvent, ToolCallEvent, UsageEvent
 from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
 from nycti.chat.run_telemetry import (
     AgentRunTelemetryWriter,
@@ -11,27 +11,6 @@ from nycti.chat.run_telemetry import (
     _serialize_diagnostic_steps,
     _serialize_tool_fixtures,
 )
-
-
-class _Row:
-    def __init__(self, **values: object) -> None:
-        self.__dict__.update(values)
-
-
-class AgentRunEvent(_Row):
-    pass
-
-
-class AgentStepEvent(_Row):
-    pass
-
-
-class ToolCallEvent(_Row):
-    pass
-
-
-class UsageEvent(_Row):
-    pass
 
 
 class _Session:
@@ -160,6 +139,7 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
             status="error",
             provider="clarifai",
         )
+        run.add_step_record(state=AgentStep.TOOLS, tool_name="quote", status="ok", latency_ms=45)
         run.usage_records.append(
             SimpleNamespace(
                 feature="chat_reply",
@@ -172,20 +152,19 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        fake_models = ModuleType("nycti.db.models")
-        fake_models.AgentRunEvent = AgentRunEvent
-        fake_models.AgentStepEvent = AgentStepEvent
-        fake_models.ToolCallEvent = ToolCallEvent
-        fake_models.UsageEvent = UsageEvent
-        with patch.dict("sys.modules", {"nycti.db.models": fake_models}):
-            await writer.flush(run, guild_id=1, channel_id=2, user_id=3)
+        await writer.flush(run, guild_id=1, channel_id=2, user_id=3)
 
         rows = database.session_value.rows
         run_event = next(row for row in rows if isinstance(row, AgentRunEvent))
         self.assertEqual("fallback", run_event.final_status)
         self.assertEqual("provider_error", run_event.failure_reason)
         self.assertTrue(any(isinstance(row, AgentStepEvent) for row in rows))
-        self.assertTrue(any(isinstance(row, UsageEvent) for row in rows))
+        [tool] = [row for row in rows if isinstance(row, ToolCallEvent)]
+        self.assertEqual(("quote", "ok", 45, 3), (tool.tool_name, tool.status, tool.latency_ms, tool.user_id))
+        [usage] = [row for row in rows if isinstance(row, UsageEvent)]
+        self.assertEqual(("clarifai", 12, 1, 2, 3), (
+            usage.provider, usage.total_tokens, usage.guild_id, usage.channel_id, usage.user_id,
+        ))
         self.assertEqual(1, database.session_value.commits)
 
     async def test_submit_is_nonblocking_and_close_drains_queue(self) -> None:
@@ -195,14 +174,8 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
         run.stop_reason = StopReason.FINAL_TEXT
         run.add_step_record(state=AgentStep.DONE, status="stopped")
 
-        fake_models = ModuleType("nycti.db.models")
-        fake_models.AgentRunEvent = AgentRunEvent
-        fake_models.AgentStepEvent = AgentStepEvent
-        fake_models.ToolCallEvent = ToolCallEvent
-        fake_models.UsageEvent = UsageEvent
-        with patch.dict("sys.modules", {"nycti.db.models": fake_models}):
-            self.assertTrue(writer.submit(run, guild_id=1, channel_id=2, user_id=3))
-            await writer.close()
+        self.assertTrue(writer.submit(run, guild_id=1, channel_id=2, user_id=3))
+        await writer.close()
 
         self.assertEqual(1, database.session_value.commits)
         self.assertTrue(any(isinstance(row, AgentRunEvent) for row in database.session_value.rows))

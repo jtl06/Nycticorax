@@ -9,7 +9,7 @@ import math
 import struct
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Unpack
 
 from openai import AsyncOpenAI
 
@@ -30,7 +30,7 @@ from nycti.llm.provider_attempts import (
     summarize_provider_error as _summarize_provider_error,
 )
 from nycti.llm.provider_settings import FallbackProviderSettings
-from nycti.llm.quota_execution import complete_chat_turn_with_quota
+from nycti.llm.quota_execution import TurnOptions, complete_chat_turn_with_quota
 from nycti.llm.reasoning import (
     is_reasoning_model,
     reasoning_effort_for_feature as _reasoning_effort_for_feature,
@@ -193,23 +193,12 @@ class OpenAIClient:
             request_max_retries=request_max_retries,
         )
 
-    async def _complete_chat_turn_unmetered(
-        self,
-        *,
-        model: str,
-        feature: str,
-        messages: list[dict[str, object]],
-        max_tokens: int,
-        temperature: float,
-        tools: list[dict[str, object]] | None = None,
-        use_native_tools: bool = True,
-        reasoning_effort_override: str | None = None,
-        request_timeout_seconds: float | None = None,
-        request_max_retries: int | None = None,
-    ) -> LLMChatTurn:
+    async def _complete_chat_turn_unmetered(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
+        model, feature = options["model"], options["feature"]
         responses = should_use_responses_api(provider_name=self.provider_capabilities.name, model=model)
         if not responses:
-            messages = _without_responses_output_items(messages)
+            options["messages"] = _without_responses_output_items(options["messages"])
+        messages = options["messages"]
         candidates = self._chat_model_candidates(model, feature=feature)
         fallback = self._can_use_cross_provider_fallback(model=model, feature=feature)
         provider_attempts: list[LLMProviderAttempt] = []
@@ -217,19 +206,19 @@ class OpenAIClient:
             feature=feature,
             foreground_effort=str(getattr(self.settings, "openai_reasoning_effort", "") or ""),
             efficiency_effort=str(getattr(self.settings, "openai_efficiency_reasoning_effort", "") or ""),
-            override=reasoning_effort_override,
+            override=options["reasoning_effort_override"],
         )
-        native_tools = tools if use_native_tools and (responses or self.provider_capabilities.native_tools) else None
+        native_tools = options["tools"] if options["use_native_tools"] and (responses or self.provider_capabilities.native_tools) else None
         for index, candidate in enumerate(candidates):
             if responses:
                 request = build_responses_request(
-                    model=candidate, messages=messages, max_tokens=max_tokens, temperature=temperature,
+                    model=candidate, messages=messages, max_tokens=options["max_tokens"], temperature=options["temperature"],
                     reasoning_effort=_reasoning_effort_for_model(model=candidate, effort=effort),
                     tools=native_tools, service_tier=getattr(self.settings, "openai_service_tier", None) or None,
                 )
             else:
                 request = _build_chat_completion_request(
-                    model=candidate, messages=messages, max_tokens=max_tokens, temperature=temperature,
+                    model=candidate, messages=messages, max_tokens=options["max_tokens"], temperature=options["temperature"],
                     capabilities=self.provider_capabilities, reasoning_effort=effort,
                 )
                 if native_tools:
@@ -244,7 +233,8 @@ class OpenAIClient:
             try:
                 data = await self._request_turn(
                     request, model=candidate, feature=feature, responses=responses, attempts=provider_attempts,
-                    request_timeout_seconds=request_timeout_seconds, request_max_retries=request_max_retries,
+                    request_timeout_seconds=options["request_timeout_seconds"],
+                    request_max_retries=options["request_max_retries"],
                 )
             except Exception as exc:
                 kind = classify_provider_error(exc)
@@ -292,28 +282,26 @@ class OpenAIClient:
         # All candidates failed with recoverable errors, or are already cooling down.
         if not fallback:
             raise RuntimeError(f"All configured candidates for chat model {model!r} are temporarily unavailable.")
-        return await self._complete_cross_provider_fallback(
-            requested_model=model, feature=feature, messages=messages, max_tokens=max_tokens,
-            temperature=temperature, tools=tools, use_native_tools=use_native_tools,
-            reasoning_effort_override=reasoning_effort_override,
-            request_timeout_seconds=request_timeout_seconds, request_max_retries=request_max_retries,
-            prior_provider_attempts=provider_attempts,
-        )
+        return await self._complete_cross_provider_fallback(options, provider_attempts)
 
     async def _request_turn(
         self, request: dict[str, object], *, model: str, feature: str, responses: bool,
         attempts: list[LLMProviderAttempt], request_timeout_seconds: float | None,
         request_max_retries: int | None,
     ) -> ResponsesTurnData:
-        create = self._create_response if responses else self._create_chat_completion
+        if request_timeout_seconds is None and request_max_retries is None:
+            request_timeout_seconds = self.provider_capabilities.request_timeout_seconds
+            request_max_retries = self.provider_capabilities.request_max_retries
         parse = parse_responses_turn if responses else _parse_chat_completion
         # Only foreground Chat Completions gets a single busy retry. Never strip tools or context.
         retry = not responses
         while True:
             started = time.perf_counter()
             try:
-                raw = await create(request, request_timeout_seconds=request_timeout_seconds,
-                                   request_max_retries=request_max_retries)
+                raw = await self.transport.create(
+                    client=self.client, request=request, responses=responses,
+                    timeout_seconds=request_timeout_seconds, max_retries=request_max_retries,
+                )
                 parse_started = time.perf_counter()
                 data = parse(raw, requested_model=model)
             except Exception as exc:
@@ -364,41 +352,19 @@ class OpenAIClient:
         return self.fallback_client is not None and model in configured_models
 
     async def _complete_cross_provider_fallback(
-        self,
-        *,
-        requested_model: str,
-        feature: str,
-        messages: list[dict[str, object]],
-        max_tokens: int,
-        temperature: float,
-        tools: list[dict[str, object]] | None,
-        use_native_tools: bool,
-        reasoning_effort_override: str | None,
-        request_timeout_seconds: float | None,
-        request_max_retries: int | None,
-        prior_provider_attempts: list[LLMProviderAttempt],
+        self, options: TurnOptions, prior_provider_attempts: list[LLMProviderAttempt],
     ) -> LLMChatTurn:
+        requested_model = options["model"]
         assert self.fallback_client is not None
         fallback_model = self.fallback_client.settings.openai_chat_model
         LOGGER.warning(
             "Primary chat provider failed feature=%s; falling back across providers to %s model=%s.",
-            feature,
+            options["feature"],
             _provider_label(self.fallback_client.settings.openai_base_url),
             fallback_model,
         )
         try:
-            turn = await self.fallback_client.complete_chat_turn(
-                model=fallback_model,
-                feature=feature,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                tools=tools,
-                use_native_tools=use_native_tools,
-                reasoning_effort_override=reasoning_effort_override,
-                request_timeout_seconds=request_timeout_seconds,
-                request_max_retries=request_max_retries,
-            )
+            turn = await self.fallback_client.complete_chat_turn(**{**options, "model": fallback_model})
         except Exception as exc:
             fallback_attempts = _offset_provider_attempts(
                 getattr(exc, "nycti_provider_attempts", []),
@@ -421,40 +387,6 @@ class OpenAIClient:
         )
         turn.provider_attempts = [*prior_provider_attempts, *fallback_attempts]
         return turn
-
-    async def _create_chat_completion(
-        self,
-        request_kwargs: dict[str, object],
-        *,
-        request_timeout_seconds: float | None,
-        request_max_retries: int | None,
-    ):
-        if request_timeout_seconds is None and request_max_retries is None:
-            request_timeout_seconds = self.provider_capabilities.request_timeout_seconds
-            request_max_retries = self.provider_capabilities.request_max_retries
-        return await self.transport.create_chat_completion(
-            client=self.client,
-            request=request_kwargs,
-            timeout_seconds=request_timeout_seconds,
-            max_retries=request_max_retries,
-        )
-
-    async def _create_response(
-        self,
-        request_kwargs: dict[str, object],
-        *,
-        request_timeout_seconds: float | None,
-        request_max_retries: int | None,
-    ):
-        if request_timeout_seconds is None and request_max_retries is None:
-            request_timeout_seconds = self.provider_capabilities.request_timeout_seconds
-            request_max_retries = self.provider_capabilities.request_max_retries
-        return await self.transport.create_response(
-            client=self.client,
-            request=request_kwargs,
-            timeout_seconds=request_timeout_seconds,
-            max_retries=request_max_retries,
-        )
 
     def _is_chat_model_unhealthy(self, model: str) -> bool:
         unhealthy_until = self._unhealthy_chat_models_until.get(model)

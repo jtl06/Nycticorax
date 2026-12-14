@@ -10,7 +10,7 @@ except ModuleNotFoundError:  # pragma: no cover - test environments may not inst
     app_commands = None  # type: ignore[assignment]
 
 from nycti.chat.run_state import AnswerProfile
-from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
+from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
 from nycti.discord.live_benchmarks import register_live_benchmark_commands
 from nycti.formatting import format_ping_message
 from nycti.prompts import get_system_prompt
@@ -153,14 +153,7 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
     @bot.tree.command(name="cancel_all", description="Cancel all active in-flight prompts.", guild=guild)
     @app_commands.guild_only()
     async def cancel_all(interaction: discord.Interaction) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to cancel all active prompts.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "cancel all active prompts"):
             return
         cancelled_count = bot._active_requests.cancel_all()
         if cancelled_count == 0:
@@ -174,14 +167,7 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
     @bot.tree.command(name="reset", description="Hard reset runtime state for the bot.", guild=guild)
     @app_commands.guild_only()
     async def reset(interaction: discord.Interaction) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to reset bot runtime state.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "reset bot runtime state"):
             return
         cancelled_count = bot._active_requests.cancel_all()
         bot._latency_debug_enabled_users.clear()

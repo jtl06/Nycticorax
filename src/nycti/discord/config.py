@@ -9,7 +9,7 @@ except ModuleNotFoundError:  # pragma: no cover - test environments may not inst
     discord = None  # type: ignore[assignment]
     app_commands = None  # type: ignore[assignment]
 
-from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
+from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
 from nycti.timezones import canonicalize_timezone_name
 
 
@@ -48,14 +48,7 @@ def register_config_commands(bot: Any, *, guild: Any = None) -> None:
         interaction: discord.Interaction,
         channel: discord.TextChannel | None = None,
     ) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to configure the changelog channel.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "configure the changelog channel"):
             return
         async with bot.database.session() as session:
             await bot._changelog_service.set_channel_id(

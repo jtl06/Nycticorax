@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Mapping
+import logging
+from typing import Callable, Mapping
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import AgentRunEvent, AgentStepEvent, AppState, MessageDebugEvent, ToolCallEvent, UsageEvent
-from nycti.llm.client import LLMUsage
+from nycti.llm.types import LLMUsage
 from nycti.timing import CONTEXT_PROFILE_TIMING_PARTS
 
 
@@ -62,15 +63,14 @@ def _nonnegative_metric(metrics: Mapping[str, int | str], key: str) -> int:
     return max(value, 0) if isinstance(value, int) else 0
 
 
-async def record_usage(
-    session: AsyncSession,
+def usage_event(
     *,
     usage: LLMUsage,
     guild_id: int | None,
     channel_id: int | None,
     user_id: int | None,
-) -> None:
-    event = UsageEvent(
+) -> UsageEvent:
+    return UsageEvent(
         feature=usage.feature,
         provider=str(getattr(usage, "provider", "openai-default") or "openai-default")[:32],
         model=usage.model,
@@ -82,12 +82,17 @@ async def record_usage(
         total_tokens=usage.total_tokens,
         estimated_cost_usd=usage.estimated_cost_usd,
     )
-    session.add(event)
+
+
+async def record_usage(
+    session: AsyncSession, *, usage: LLMUsage,
+    guild_id: int | None, channel_id: int | None, user_id: int | None,
+) -> None:
+    session.add(usage_event(usage=usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id))
     await session.flush()
 
 
-async def record_tool_call(
-    session: AsyncSession,
+def tool_event(
     *,
     tool_name: str,
     status: str,
@@ -95,17 +100,30 @@ async def record_tool_call(
     channel_id: int | None,
     user_id: int | None,
     latency_ms: int,
-) -> None:
-    event = ToolCallEvent(
+) -> ToolCallEvent:
+    return ToolCallEvent(
         tool_name=tool_name,
-        status=status,
+        status=str(status),
         guild_id=guild_id,
         channel_id=channel_id,
         user_id=user_id,
         latency_ms=max(latency_ms, 0),
     )
-    session.add(event)
-    await session.flush()
+
+
+async def record_standalone_event(
+    database, build: Callable[..., UsageEvent | ToolCallEvent], **fields: object,
+) -> None:
+    """Best-effort write outside the batched agent telemetry path."""
+    if not hasattr(database, "session"):
+        return
+    try:
+        async with database.session() as session:
+            session.add(build(**fields))
+            await session.flush()
+            await session.commit()
+    except Exception:  # pragma: no cover - defensive telemetry path
+        logging.getLogger(__name__).exception("Failed to record %s.", build.__name__)
 
 
 async def record_message_debug_stats(

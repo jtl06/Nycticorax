@@ -86,7 +86,7 @@ async def call_agent_model(
             attrs={"feature": feature, "error_kind": error_kind},
         )
         if metrics is not None:
-            metrics["chat_llm_ms"] = int(metrics.get("chat_llm_ms", 0)) + turn_ms
+            increment_metric(metrics, "chat_llm_ms", turn_ms)
             increment_metric(metrics, "chat_cancelled_turn_count" if cancelled else "chat_provider_failure_count")
         raise
     run.model_turns += 1
@@ -112,29 +112,16 @@ async def call_agent_model(
             "tool_calls": len(turn.tool_calls),
         },
     )
+    cached = int(getattr(turn.usage, "cached_prompt_tokens", 0))
+    reasoning = int(getattr(turn.usage, "reasoning_tokens", 0))
     if metrics is not None:
-        metrics["chat_llm_ms"] = int(metrics.get("chat_llm_ms", 0)) + turn_ms
-        metrics["chat_prompt_tokens"] = (
-            int(metrics.get("chat_prompt_tokens", 0)) + turn.usage.prompt_tokens
-        )
-        cached_prompt_tokens = int(getattr(turn.usage, "cached_prompt_tokens", 0))
-        metrics["chat_cached_prompt_tokens"] = (
-            int(metrics.get("chat_cached_prompt_tokens", 0)) + cached_prompt_tokens
-        )
-        reasoning_tokens = int(getattr(turn.usage, "reasoning_tokens", 0))
-        metrics["chat_reasoning_tokens"] = (
-            int(metrics.get("chat_reasoning_tokens", 0)) + reasoning_tokens
-        )
-        metrics["chat_visible_output_tokens"] = (
-            int(metrics.get("chat_visible_output_tokens", 0))
-            + max(turn.usage.completion_tokens - reasoning_tokens, 0)
-        )
-        metrics["chat_completion_tokens"] = (
-            int(metrics.get("chat_completion_tokens", 0)) + turn.usage.completion_tokens
-        )
-        metrics["chat_total_tokens"] = (
-            int(metrics.get("chat_total_tokens", 0)) + turn.usage.total_tokens
-        )
+        increment_metric(metrics, "chat_llm_ms", turn_ms)
+        increment_metric(metrics, "chat_prompt_tokens", turn.usage.prompt_tokens)
+        increment_metric(metrics, "chat_cached_prompt_tokens", cached)
+        increment_metric(metrics, "chat_reasoning_tokens", reasoning)
+        increment_metric(metrics, "chat_visible_output_tokens", max(turn.usage.completion_tokens - reasoning, 0))
+        increment_metric(metrics, "chat_completion_tokens", turn.usage.completion_tokens)
+        increment_metric(metrics, "chat_total_tokens", turn.usage.total_tokens)
         metrics["active_chat_model"] = turn.usage.model
         metrics["active_chat_provider"] = str(
             getattr(turn.usage, "provider", "") or "unknown"
@@ -157,8 +144,8 @@ async def call_agent_model(
             "tool_calls": len(turn.tool_calls),
             "finish_reason": turn.finish_reason,
             "native_tools": bool(tools),
-            "cached_prompt_tokens": int(getattr(turn.usage, "cached_prompt_tokens", 0)),
-            "reasoning_tokens": int(getattr(turn.usage, "reasoning_tokens", 0)),
+            "cached_prompt_tokens": cached,
+            "reasoning_tokens": reasoning,
             "refusal": bool(getattr(turn, "refusal", "")),
             "incomplete_details": getattr(turn, "incomplete_details", {}),
             "answer_profile": (

@@ -61,53 +61,35 @@ class MemoryRetriever:
             return []
 
         candidate_statements = []
-        allowed_statuses = (
-            [
-                ACTIVE_MEMORY_STATUS,
-                "superseded",
-                "retracted",
-                "consolidated",
-            ]
-            if include_history
-            else [ACTIVE_MEMORY_STATUS]
+        allowed_statuses = [ACTIVE_MEMORY_STATUS]
+        if include_history:
+            allowed_statuses.extend(("superseded", "retracted", "consolidated"))
+        # Each access pool gets its own limit so one cannot crowd out the other.
+        candidates = (
+            select(Memory)
+            .where(Memory.status.in_(allowed_statuses))
+            .order_by(desc(Memory.created_at))
+            .limit(MAX_CANDIDATES_PER_ACCESS_POOL)
         )
-        private_owner_requested = (
-            normalized_owner_ids is None
-            or requester_user_id in normalized_owner_ids
-        )
-        if MemoryVisibility.PRIVATE in requested_scopes and private_owner_requested:
-            private_stmt = (
-                select(Memory)
-                .where(
+        if normalized_owner_ids is not None:
+            candidates = candidates.where(Memory.user_id.in_(normalized_owner_ids))
+        if MemoryVisibility.PRIVATE in requested_scopes and (
+            normalized_owner_ids is None or requester_user_id in normalized_owner_ids
+        ):
+            candidate_statements.append(
+                candidates.where(
                     Memory.visibility == MemoryVisibility.PRIVATE.value,
                     Memory.user_id == requester_user_id,
-                    Memory.status.in_(allowed_statuses),
                 )
-                .order_by(desc(Memory.created_at))
-                .limit(MAX_CANDIDATES_PER_ACCESS_POOL)
             )
-            if normalized_owner_ids is not None:
-                private_stmt = private_stmt.where(
-                    Memory.user_id.in_(normalized_owner_ids)
-                )
-            candidate_statements.append(private_stmt)
         guild_scopes = requested_scopes.intersection(GUILD_VISIBLE_MEMORY_SCOPES)
         if guild_id is not None and guild_scopes:
-            guild_stmt = (
-                select(Memory)
-                .where(
+            candidate_statements.append(
+                candidates.where(
                     Memory.guild_id == guild_id,
                     Memory.visibility.in_(scope.value for scope in guild_scopes),
-                    Memory.status.in_(allowed_statuses),
                 )
-                .order_by(desc(Memory.created_at))
-                .limit(MAX_CANDIDATES_PER_ACCESS_POOL)
             )
-            if normalized_owner_ids is not None:
-                guild_stmt = guild_stmt.where(
-                    Memory.user_id.in_(normalized_owner_ids)
-                )
-            candidate_statements.append(guild_stmt)
         if not candidate_statements:
             return []
 

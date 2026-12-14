@@ -195,14 +195,8 @@ def reconcile_tool_outcomes(
             increment_metric(metrics, "invalid_tool_outcome_count")
             continue
         matched_by_id[outcome.call_id] = outcome
-    ordered: list[ToolOutcome] = []
-    appended_call_ids: set[str] = set()
-    for tool_call in tool_calls:
-        call_id = str(getattr(tool_call, "id", ""))
-        if call_id in matched_by_id and call_id not in appended_call_ids:
-            ordered.append(matched_by_id[call_id])
-            appended_call_ids.add(call_id)
-    return ordered
+    # The expected mapping retains first-call order, even for duplicate IDs.
+    return [matched_by_id[key] for key in expected_by_id if key in matched_by_id]
 
 
 def append_unresolved_tool_results(

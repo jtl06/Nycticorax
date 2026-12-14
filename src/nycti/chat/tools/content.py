@@ -18,6 +18,7 @@ from nycti.message_context import (
     EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT,
     fetch_older_context_lines,
 )
+from nycti.usage import record_standalone_event, usage_event
 from nycti.python_sandbox import PythonSandboxError, run_python_sandbox
 from nycti.tavily.formatting import (
     format_tavily_extract_message,
@@ -185,11 +186,9 @@ class ContentToolMixin:
                 },
             ],
         )
-        await self._record_auxiliary_llm_usage(
-            usage=result.usage,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
+        await record_standalone_event(
+            self.database, usage_event,
+            usage=result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
         )
         return (
             "Older Discord channel context (summary):\n"
@@ -344,11 +343,9 @@ class ContentToolMixin:
             LOGGER.exception("YouTube transcript summary failed.")
             return "YouTube transcript extraction succeeded, but transcript summarization failed.", 0
 
-        await self._record_auxiliary_llm_usage(
-            usage=summary_result.usage,
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
+        await record_standalone_event(
+            self.database, usage_event,
+            usage=summary_result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
         )
         return (
             format_youtube_transcript_summary_message(

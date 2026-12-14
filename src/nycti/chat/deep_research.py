@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
 import re
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from nycti.chat.run_state import ToolOutcome, ToolStatus
@@ -367,62 +367,47 @@ class WebResearchService:
             used_fallback=used_fallback,
         )
 
-    async def _plan_queries(
+    async def _model_call(
         self,
-        question: str,
         *,
+        stage: Literal["planning", "reduction"],
+        system: str,
+        content: str,
         deadline: float,
-    ) -> tuple[tuple[str, ...], DeepResearchModelCall, bool]:
+        query: str = "",
+    ) -> tuple[str, DeepResearchModelCall]:
         started_at = time.perf_counter()
-        fallback_queries = _fallback_queries(question, self.config)
-        timeout = _stage_timeout(
-            deadline,
-            self.config.model_timeout_seconds,
-        )
+        model = self.config.economy_model
+        feature = PLAN_FEATURE if stage == "planning" else REDUCE_FEATURE
+
+        def record(status: str, error: str = "", usage: LLMUsage | None = None) -> DeepResearchModelCall:
+            return DeepResearchModelCall(
+                stage=stage,
+                feature=feature,
+                model=model,
+                status=status,
+                latency_ms=0 if status == "skipped" else _elapsed_ms(started_at),
+                usage=usage,
+                query=query,
+                error=error,
+            )
+
+        timeout = _stage_timeout(deadline, self.config.model_timeout_seconds)
         if timeout is None:
-            return fallback_queries, DeepResearchModelCall(
-                stage="planning",
-                feature=PLAN_FEATURE,
-                model=self.config.economy_model,
-                status="skipped",
-                latency_ms=0,
-                error="overall_timeout",
-            ), True
+            return "", record("skipped", "overall_timeout")
         availability = getattr(self.llm_client, "is_model_available", None)
-        if callable(availability) and not availability(self.config.economy_model):
-            return fallback_queries, DeepResearchModelCall(
-                stage="planning",
-                feature=PLAN_FEATURE,
-                model=self.config.economy_model,
-                status="unavailable",
-                latency_ms=_elapsed_ms(started_at),
-                error="model_unavailable",
-            ), True
+        if callable(availability) and not availability(model):
+            return "", record("unavailable", "model_unavailable")
         try:
             result = await asyncio.wait_for(
                 self.llm_client.complete_chat(
-                    model=self.config.economy_model,
-                    feature=PLAN_FEATURE,
+                    model=model,
+                    feature=feature,
                     messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "Decompose a rigorous research question into focused web searches. "
-                                f"Current UTC date: {datetime.now(timezone.utc).date().isoformat()}. "
-                                f"Return JSON only: {{\"queries\":[...]}} with {self.config.min_queries} "
-                                f"to {self.config.max_queries} concise, non-overlapping queries. "
-                                "Include relevant dates, versions, entities, comparison dimensions, "
-                                "primary-source terms, and a countercheck where useful. When a named "
-                                "publisher or organization has a confidently known domain, make at "
-                                "least one first-party `site:<publisher-domain>` query. Prefer official "
-                                "release notes, documentation, filings, reports, system cards, or "
-                                "announcements over community and forum pages. Do not answer the "
-                                "question and do not call tools."
-                            ),
-                        },
-                        {"role": "user", "content": question},
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": content},
                     ],
-                    max_tokens=PLAN_MAX_TOKENS,
+                    max_tokens=PLAN_MAX_TOKENS if stage == "planning" else REDUCE_MAX_TOKENS,
                     temperature=0,
                     request_timeout_seconds=timeout,
                     request_max_retries=0,
@@ -430,44 +415,42 @@ class WebResearchService:
                 timeout=timeout,
             )
         except TimeoutError:
-            return fallback_queries, DeepResearchModelCall(
-                stage="planning",
-                feature=PLAN_FEATURE,
-                model=self.config.economy_model,
-                status="timeout",
-                latency_ms=_elapsed_ms(started_at),
-                error="TimeoutError",
-            ), True
+            return "", record("timeout", "TimeoutError")
         except Exception as exc:
-            return fallback_queries, DeepResearchModelCall(
-                stage="planning",
-                feature=PLAN_FEATURE,
-                model=self.config.economy_model,
-                status="error",
-                latency_ms=_elapsed_ms(started_at),
-                error=type(exc).__name__,
-            ), True
+            return "", record("error", type(exc).__name__)
+        return result.text, record("ok", usage=result.usage)
 
-        planned = _parse_queries(result.text, self.config)
-        if len(planned) < self.config.min_queries:
-            combined = _fill_queries(planned, fallback_queries, self.config)
-            return combined, DeepResearchModelCall(
-                stage="planning",
-                feature=PLAN_FEATURE,
-                model=self.config.economy_model,
-                status="invalid",
-                latency_ms=_elapsed_ms(started_at),
-                usage=result.usage,
-                error="invalid_query_plan",
-            ), True
-        return planned, DeepResearchModelCall(
+    async def _plan_queries(
+        self,
+        question: str,
+        *,
+        deadline: float,
+    ) -> tuple[tuple[str, ...], DeepResearchModelCall, bool]:
+        text, call = await self._model_call(
             stage="planning",
-            feature=PLAN_FEATURE,
-            model=self.config.economy_model,
-            status="ok",
-            latency_ms=_elapsed_ms(started_at),
-            usage=result.usage,
-        ), False
+            deadline=deadline,
+            content=question,
+            system=(
+                "Decompose a rigorous research question into focused web searches. "
+                f"Current UTC date: {datetime.now(timezone.utc).date().isoformat()}. "
+                f"Return JSON only: {{\"queries\":[...]}} with {self.config.min_queries} "
+                f"to {self.config.max_queries} concise, non-overlapping queries. "
+                "Include relevant dates, versions, entities, comparison dimensions, "
+                "primary-source terms, and a countercheck where useful. When a named "
+                "publisher or organization has a confidently known domain, make at "
+                "least one first-party `site:<publisher-domain>` query. Prefer official "
+                "release notes, documentation, filings, reports, system cards, or "
+                "announcements over community and forum pages. Do not answer the "
+                "question and do not call tools."
+            ),
+        )
+        if call.status != "ok":
+            return _fallback_queries(question, self.config), call, True
+        planned = _parse_queries(text, self.config)
+        if len(planned) < self.config.min_queries:
+            combined = _fill_queries(planned, _fallback_queries(question, self.config), self.config)
+            return combined, replace(call, status="invalid", error="invalid_query_plan"), True
+        return planned, call, False
 
     async def _search_one(
         self,
@@ -612,126 +595,28 @@ class WebResearchService:
         )
         evidence_message = evidence_prefix + json.dumps(source_payload, ensure_ascii=False)
         fallback_ids = tuple(entry["source_id"] for entry in source_payload)
-        started_at = time.perf_counter()
-        timeout = _stage_timeout(deadline, self.config.model_timeout_seconds)
-        if timeout is None:
-            return _ReductionResult(
-                summary="",
-                selected_ids=fallback_ids,
-                call=DeepResearchModelCall(
-                    stage="reduction",
-                    feature=REDUCE_FEATURE,
-                    model=self.config.economy_model,
-                    status="skipped",
-                    latency_ms=0,
-                    query=query,
-                    error="overall_timeout",
-                ),
-            )
-        availability = getattr(self.llm_client, "is_model_available", None)
-        if callable(availability) and not availability(self.config.economy_model):
-            return _ReductionResult(
-                summary="",
-                selected_ids=fallback_ids,
-                call=DeepResearchModelCall(
-                    stage="reduction",
-                    feature=REDUCE_FEATURE,
-                    model=self.config.economy_model,
-                    status="unavailable",
-                    latency_ms=_elapsed_ms(started_at),
-                    query=query,
-                    error="model_unavailable",
-                ),
-            )
-        try:
-            result = await asyncio.wait_for(
-                self.llm_client.complete_chat(
-                    model=self.config.economy_model,
-                    feature=REDUCE_FEATURE,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "Reduce bounded web evidence for another assistant. Use only the "
-                                "provided excerpts. Return JSON only with `summary` and `source_ids`. "
-                                "The summary must be concise, preserve conflicts/uncertainty, cite "
-                                "claims with the supplied IDs like [S1], and contain no URLs. "
-                                "source_ids must contain only IDs that materially support it. Do not "
-                                "answer beyond the evidence and do not call tools."
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": evidence_message,
-                        },
-                    ],
-                    max_tokens=REDUCE_MAX_TOKENS,
-                    temperature=0,
-                    request_timeout_seconds=timeout,
-                    request_max_retries=0,
-                ),
-                timeout=timeout,
-            )
-        except TimeoutError:
-            return _reduction_fallback(
-                query,
-                self.config.economy_model,
-                fallback_ids,
-                status="timeout",
-                error="TimeoutError",
-                started_at=started_at,
-            )
-        except Exception as exc:
-            return _reduction_fallback(
-                query,
-                self.config.economy_model,
-                fallback_ids,
-                status="error",
-                error=type(exc).__name__,
-                started_at=started_at,
-            )
-
-        summary, selected_ids = _parse_reduction(
-            result.text,
-            known_ids=fallback_ids,
-            max_chars=self.config.max_reduction_chars,
-        )
-        if not summary or not selected_ids:
-            fallback = _reduction_fallback(
-                query,
-                self.config.economy_model,
-                fallback_ids,
-                status="invalid",
-                error="invalid_reduction",
-                started_at=started_at,
-            )
-            return _ReductionResult(
-                summary=fallback.summary,
-                selected_ids=fallback.selected_ids,
-                call=DeepResearchModelCall(
-                    stage=fallback.call.stage,
-                    feature=fallback.call.feature,
-                    model=fallback.call.model,
-                    status=fallback.call.status,
-                    latency_ms=fallback.call.latency_ms,
-                    usage=result.usage,
-                    query=fallback.call.query,
-                    error=fallback.call.error,
-                ),
-            )
-        return _ReductionResult(
-            summary=summary,
-            selected_ids=selected_ids,
-            call=DeepResearchModelCall(
-                stage="reduction",
-                feature=REDUCE_FEATURE,
-                model=self.config.economy_model,
-                status="ok",
-                latency_ms=_elapsed_ms(started_at),
-                usage=result.usage,
-                query=query,
+        text, call = await self._model_call(
+            stage="reduction",
+            deadline=deadline,
+            query=query,
+            content=evidence_message,
+            system=(
+                "Reduce bounded web evidence for another assistant. Use only the "
+                "provided excerpts. Return JSON only with `summary` and `source_ids`. "
+                "The summary must be concise, preserve conflicts/uncertainty, cite "
+                "claims with the supplied IDs like [S1], and contain no URLs. "
+                "source_ids must contain only IDs that materially support it. Do not "
+                "answer beyond the evidence and do not call tools."
             ),
         )
+        if call.status == "ok":
+            summary, selected_ids = _parse_reduction(
+                text, known_ids=fallback_ids, max_chars=self.config.max_reduction_chars,
+            )
+            if summary and selected_ids:
+                return _ReductionResult(summary=summary, selected_ids=selected_ids, call=call)
+            call = replace(call, status="invalid", error="invalid_reduction")
+        return _ReductionResult(summary="", selected_ids=fallback_ids, call=call)
 
     def _build_outcome(
         self,
@@ -1089,30 +974,6 @@ def _parse_reduction(
     if not selected or not cited or not cited.issubset(set(selected)):
         return "", ()
     return summary, selected
-
-
-def _reduction_fallback(
-    query: str,
-    model: str,
-    fallback_ids: tuple[str, ...],
-    *,
-    status: str,
-    error: str,
-    started_at: float,
-) -> _ReductionResult:
-    return _ReductionResult(
-        summary="",
-        selected_ids=fallback_ids,
-        call=DeepResearchModelCall(
-            stage="reduction",
-            feature=REDUCE_FEATURE,
-            model=model,
-            status=status,
-            latency_ms=_elapsed_ms(started_at),
-            query=query,
-            error=error,
-        ),
-    )
 
 
 def _canonical_url(value: str) -> str | None:

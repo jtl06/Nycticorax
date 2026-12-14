@@ -6,6 +6,19 @@ from nycti.chat.tools.registry import TOOL_SPECS
 
 
 class ToolSchemaContractTests(unittest.TestCase):
+    def test_integer_boundaries_are_the_same_for_schema_and_parser(self):
+        for name, key, required in (
+            ("annual_perf", "start_year", {"symbols": ["AAPL"]}),
+            ("channel_ctx", "multiplier", {"mode": "raw"}),
+        ):
+            spec = TOOL_SPECS[name]
+            bounds = spec.parameters["properties"][key]
+            low, high = bounds["minimum"], bounds["maximum"]
+            for value in (low - 1, low, high, high + 1):
+                with self.subTest(tool=name, value=value):
+                    parsed = spec.parse_arguments(json.dumps({**required, key: value}))
+                    self.assertEqual(low <= value <= high, parsed is not None)
+
     def test_every_parser_accepts_null_for_its_optional_schema_fields(self):
         samples = {
             "watchlist": {"action": "get", "finish": True},

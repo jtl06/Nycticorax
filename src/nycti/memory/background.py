@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
-from typing import Any
+from typing import Any, NotRequired, TypedDict, Unpack
 
 from nycti.background_worker import BoundedBackgroundWorker
 from nycti.memory.filtering import (
@@ -15,15 +15,14 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_MEMORY_QUEUE_MAXSIZE = 64
 
 
-@dataclass(frozen=True, slots=True)
-class MemoryWriteJob:
+class MemoryWriteJob(TypedDict):
     guild_id: int | None
     channel_id: int | None
     user_id: int
     source_message_id: int | None
     current_message: str
     recent_context: str
-    correction_context: bool = False
+    correction_context: NotRequired[bool]
 
 
 @dataclass(slots=True)
@@ -71,79 +70,33 @@ class BackgroundMemoryWriter:
     async def join(self) -> None:
         await self._jobs.join()
 
-    def schedule(
-        self,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        current_message: str,
-        recent_context: str,
-        correction_context: bool = False,
-    ) -> bool:
-        if should_skip_memory_extraction(
-            current_message,
-            correction_context=correction_context,
-        )[0]:
+    @staticmethod
+    def _skip(job: MemoryWriteJob) -> bool:
+        return should_skip_memory_extraction(
+            job["current_message"], correction_context=job.get("correction_context", False)
+        )[0]
+
+    def schedule(self, **job: Unpack[MemoryWriteJob]) -> bool:
+        if self._skip(job):
             return False
-        job = MemoryWriteJob(
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
-            source_message_id=source_message_id,
-            current_message=current_message,
-            recent_context=recent_context,
-            correction_context=correction_context,
-        )
         if not self._jobs.submit(job):
             LOGGER.warning(
                 "Background memory queue is full; dropping optional memory work for message %s.",
-                source_message_id,
+                job["source_message_id"],
             )
             return False
         return True
 
-    async def _run_job(self, job: MemoryWriteJob) -> None:
-        await self.run(
-            guild_id=job.guild_id,
-            channel_id=job.channel_id,
-            user_id=job.user_id,
-            source_message_id=job.source_message_id,
-            current_message=job.current_message,
-            recent_context=job.recent_context,
-            correction_context=job.correction_context,
-        )
+    async def run(self, **job: Unpack[MemoryWriteJob]) -> None:
+        if not self._skip(job):
+            await self._run_job(job)
 
-    async def run(
-        self,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        current_message: str,
-        recent_context: str,
-        correction_context: bool = False,
-    ) -> None:
-        skip, _reason = should_skip_memory_extraction(
-            current_message,
-            correction_context=correction_context,
-        )
-        if skip:
-            return
+    async def _run_job(self, job: MemoryWriteJob) -> None:
+        user_id = job["user_id"]
         user_lock = self._retain_user_lock(user_id)
         try:
             async with user_lock.lock:
-                await self._run_serialized(
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                    source_message_id=source_message_id,
-                    current_message=current_message,
-                    recent_context=recent_context,
-                    correction_context=correction_context,
-                )
+                await self._run_serialized(**job)
         except Exception as exc:  # pragma: no cover - defensive background path
             from nycti.llm.client import is_transient_provider_error
 
@@ -177,7 +130,7 @@ class BackgroundMemoryWriter:
         source_message_id: int | None,
         current_message: str,
         recent_context: str,
-        correction_context: bool,
+        correction_context: bool = False,
     ) -> None:
         from nycti.usage import record_usage
 
@@ -193,11 +146,10 @@ class BackgroundMemoryWriter:
             correction_context=correction_context,
         )
         embedding_targets: list[tuple[int, Any]] = []
-        stored_memories: list[Any] = []
+        stored_count = 0
         embedding_stored_count = 0
         consolidation_applied = False
         snapshots_refreshed = False
-        should_consider_consolidation = False
 
         async with self.database.session() as session:
             if memory_result is not None:
@@ -219,10 +171,9 @@ class BackgroundMemoryWriter:
                 )
                 if stored_memory is None:
                     continue
-                stored_memories.append(stored_memory)
+                stored_count += 1
                 if candidate.summary.strip() and stored_memory.embedding is None:
                     embedding_targets.append((int(stored_memory.id), candidate))
-            should_consider_consolidation = bool(stored_memories)
             await session.commit()
 
         for stored_memory_id, candidate in embedding_targets:
@@ -247,6 +198,7 @@ class BackgroundMemoryWriter:
                         session,
                         memory_id=stored_memory_id,
                         user_id=user_id,
+                        expected_summary=candidate.summary,
                         embedding=embedding_result.embedding,
                     )
                     embedding_stored_count += int(bool(attached))
@@ -260,7 +212,7 @@ class BackgroundMemoryWriter:
                     await session.commit()
 
         consolidation_plan: Any | None = None
-        if should_consider_consolidation:
+        if stored_count:
             async with self.database.session() as session:
                 consolidation_plan = await self.memory_service.prepare_memory_consolidation(
                     session,
@@ -290,7 +242,7 @@ class BackgroundMemoryWriter:
                     )
                     await session.commit()
 
-        if should_consider_consolidation:
+        if stored_count:
             async with self.database.session() as session:
                 await self.memory_service.rebuild_memory_snapshots(
                     session,
@@ -307,7 +259,7 @@ class BackgroundMemoryWriter:
             source_message_id,
             correction_context,
             len(candidates),
-            len(stored_memories),
+            stored_count,
             embedding_stored_count,
             consolidation_applied,
             snapshots_refreshed,

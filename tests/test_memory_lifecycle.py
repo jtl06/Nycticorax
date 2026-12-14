@@ -773,6 +773,28 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual([], summaries)
 
+    async def test_embedding_is_discarded_when_summary_changes_during_generation(self) -> None:
+        service = MemoryService(
+            _QueuedExtractor([_candidate("Helix")]), MemoryRetriever(cast(Settings, _settings())),
+            llm_client=_UnusedLLMClient(), embedding_model="fixture",
+        )
+        async with self.factory() as session:
+            session.add(UserSettings(user_id=1, memory_enabled=True))
+            await session.flush()
+            memory, _ = await self._store(service, session)
+            assert memory is not None
+            target = dict(memory_id=memory.id, user_id=1, expected_summary=memory.summary)
+            self.assertTrue(await service.memory_embedding_target_is_current(session, **target))
+            memory.summary = "Prefers Zed"
+            await session.commit()
+
+        async with self.factory() as session:
+            self.assertFalse(await service.attach_memory_embedding(session, **target, embedding=[0.1]))
+            current = await session.get(Memory, target["memory_id"])
+            self.assertIsNone(current.embedding)
+            target["expected_summary"] = current.summary
+            self.assertTrue(await service.attach_memory_embedding(session, **target, embedding=[0.2]))
+
     async def test_same_fact_reinforces_then_changed_value_supersedes(self) -> None:
         extractor = _QueuedExtractor(
             [_candidate("Helix"), _candidate("Helix"), _candidate("Zed")]

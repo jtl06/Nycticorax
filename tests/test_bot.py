@@ -327,7 +327,13 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertIn("Cancelling", response.send_message.await_args.args[0])
 
         response.send_message.reset_mock()
-        with patch("nycti.discord.core.can_manage_guild", return_value=True):
+        asyncio.run(tree.commands["reset"](interaction))  # type: ignore[operator]
+        self.assertIn("Manage Server", response.send_message.await_args.args[0])
+        self.assertTrue(response.send_message.await_args.kwargs["ephemeral"])
+        self.assertEqual(AnswerProfile.GROUNDED, bot._depth_preferences[42])
+
+        response.send_message.reset_mock()
+        with patch("nycti.discord.common.can_manage_guild", return_value=True):
             asyncio.run(tree.commands["reset"](interaction))  # type: ignore[operator]
         self.assertEqual({}, bot._depth_preferences)
         self.assertIn("cleared per-user preferences", response.send_message.await_args.args[0])

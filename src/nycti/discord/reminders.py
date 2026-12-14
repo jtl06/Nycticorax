@@ -9,7 +9,7 @@ except ModuleNotFoundError:  # pragma: no cover - test environments may not inst
     discord = None  # type: ignore[assignment]
     app_commands = None  # type: ignore[assignment]
 
-from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
+from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
 from nycti.formatting import format_reminder_list
 
 
@@ -33,14 +33,7 @@ def register_reminder_commands(bot: Any, *, guild: Any = None) -> None:
     @bot.tree.command(name="reminders_all", description="Show all pending reminders in this server.", guild=guild)
     @app_commands.guild_only()
     async def reminders_all(interaction: discord.Interaction) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to view all pending reminders.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "view all pending reminders"):
             return
         async with bot.database.session() as session:
             timezone_name = await bot.memory_service.get_timezone_name(session, interaction.user.id)
