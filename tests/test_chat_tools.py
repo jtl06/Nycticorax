@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from nycti.chat.action_confirmation import ActionConfirmationError
 from nycti.chat.tools.content import (
+    python,
     FINANCIAL_EXTRACT_FOCUS,
     default_extract_query,
     focused_extract_query,
@@ -17,6 +18,7 @@ from tool_fakes import offline_executor
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.parsing import (
+    PythonArguments,
     parse_annual_performance_arguments,
     parse_browser_extract_arguments,
     parse_channel_context_arguments,
@@ -439,7 +441,7 @@ class ChatToolExecutorPythonTests(unittest.IsolatedAsyncioTestCase):
     async def test_python_tool_runs_for_non_admin_when_enabled(self) -> None:
         executor = self._build_executor()
 
-        result = (await executor._execute_python_tool(code="result = 2 + 2")).content
+        result = (await python(executor, PythonArguments(code="result = 2 + 2"), None)).content
 
         self.assertIn("Python result", result)
         self.assertIn("result = 4", result)
@@ -447,7 +449,7 @@ class ChatToolExecutorPythonTests(unittest.IsolatedAsyncioTestCase):
     async def test_python_tool_can_be_disabled(self) -> None:
         executor = self._build_executor(python_tool_enabled=False)
 
-        result = (await executor._execute_python_tool(code="result = 2 + 2")).content
+        result = (await python(executor, PythonArguments(code="result = 2 + 2"), None)).content
 
         self.assertEqual(result, "Python execution failed because PYTHON_TOOL_ENABLED is false.")
 
@@ -486,7 +488,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _confirm(self, executor, proposal_id, *, user_id=1):
-        return await executor.confirm_action(proposal_id, guild_id=7, channel_id=99, user_id=user_id)
+        return await executor.actions.confirm_action(proposal_id, guild_id=7, channel_id=99, user_id=user_id)
 
     async def test_send_message_tool_only_creates_a_confirmation_proposal(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
@@ -585,7 +587,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                 execution = await self._propose_send(executor)
 
                 self.assertIn("unavailable to the requester/bot", execution.content)
-                self.assertEqual(0, await executor.action_confirmations.pending_count())
+                self.assertEqual(0, await executor.actions.action_confirmations.pending_count())
                 self.assertEqual([], channel.messages)
 
     async def test_send_message_rejects_private_thread_nonmember_and_locked_thread(self) -> None:
@@ -619,7 +621,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                 execution = await self._propose_send(executor)
 
                 self.assertIn("unavailable to the requester/bot", execution.content)
-                self.assertEqual(0, await executor.action_confirmations.pending_count())
+                self.assertEqual(0, await executor.actions.action_confirmations.pending_count())
                 self.assertEqual([], channel.messages)
 
     async def test_revoked_permission_stops_confirmed_send(self) -> None:
@@ -661,7 +663,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("status", result)
         self.assertIn("unknown", result)
-        self.assertIn(f"send_once:{proposal_id}", executor._claimed_action_keys)
+        self.assertIn(f"send_once:{proposal_id}", executor.actions._claimed_action_keys)
 
     async def test_reminder_proposal_has_no_side_effect_then_confirms_exactly_once(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
@@ -716,7 +718,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                 execution = await self._propose_reminder(executor, remind_at)
 
                 self.assertIn("cannot view and send here", execution.content)
-                self.assertEqual(0, await executor.action_confirmations.pending_count())
+                self.assertEqual(0, await executor.actions.action_confirmations.pending_count())
                 self.assertEqual([], reminder_service.created)
 
     async def test_concurrent_reminder_confirmation_creates_once(self) -> None:
@@ -769,9 +771,9 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
                     source_message_id=55,
                 )
                 proposal_id = proposal.content.split("`")[1]
-                stored = executor.action_confirmations._proposals[proposal_id]
+                stored = executor.actions.action_confirmations._proposals[proposal_id]
                 if expired:
-                    executor.action_confirmations._proposals[proposal_id] = replace(
+                    executor.actions.action_confirmations._proposals[proposal_id] = replace(
                         stored,
                         payload=replace(
                             stored.payload,

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from nycti.chat.action_confirmation import (
     ActionConfirmationError, ActionConfirmationStore, ActionKind, EmojiImportAction,
 )
-from nycti.chat.tools.actions import ActionToolMixin
+from nycti.chat.tools.actions import ActionService
 from nycti.db.models import Base
 from nycti.discord.emoji_import import execute_emoji_import, fetch_emoji_image
 from nycti.discord.emojis import manage_emoji
@@ -162,10 +162,8 @@ class EmojiImportTests(unittest.IsolatedAsyncioTestCase):
             get_guild=Mock(return_value=self.guild), user=SimpleNamespace(id=999), emoji_catalog=self.catalog,
             settings=SimpleNamespace(discord_guild_id=1),
         )
-        self.executor = ActionToolMixin()
-        self.executor.bot = self.bot
-        self.executor.action_confirmations = self.store
-        self.bot.agent = SimpleNamespace(tools=SimpleNamespace(executor=self.executor))
+        self.executor = ActionService(self.bot, None, None, None, None, self.store)
+        self.bot.agent = SimpleNamespace(tools=SimpleNamespace(executor=SimpleNamespace(actions=self.executor)))
 
     async def propose(self):
         return await self.store.propose(

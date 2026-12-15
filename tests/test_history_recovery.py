@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from nycti.chat.run_state import AgentPermissions, AgentRun, ToolOutcome, ToolStatus
 from nycti.chat.loop_messages import fallback_text
 from tool_fakes import offline_executor
+from nycti.chat.tools.market import single_quote
 from nycti.chat.tools.parsing import parse_price_history_arguments
 from nycti.chat.tools.history import HistoryResult
 from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
@@ -108,7 +109,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         tool = executor(TwelveDataClient(None), None)
         cancelled = []
 
-        async def one(*, symbol, **kwargs):
+        async def one(runtime, *, symbol, **kwargs):
             if symbol == "SLOW":
                 try:
                     await asyncio.Event().wait()
@@ -116,8 +117,9 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     cancelled.append(symbol)
             return HistoryResult(f"Yahoo Finance price history for: {symbol} ({symbol})\n2026-10-23: close 100", "yahoo")
 
-        tool._execute_price_history_tool = one
-        with patch("nycti.chat.tools.handlers.HISTORY_BATCH_TIMEOUT_SECONDS", 0.01):
+        with patch("nycti.chat.tools.market.execute_history", one), patch(
+            "nycti.chat.tools.market.HISTORY_BATCH_TIMEOUT_SECONDS", 0.01
+        ):
             result = await execute(tool, {"symbols": ["AAA", "SLOW", "BBB"]})
         self.assertEqual("partial", result.metrics["price_history_status"])
         self.assertEqual(2, result.metrics["price_history_success_symbol_count"])
@@ -132,7 +134,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             shares_outstanding=1e10, timezone_name="America/New_York")
         yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot))
         tool = executor(TwelveDataClient(None), yahoo)
-        text = (await tool._execute_single_stock_quote_tool(symbol="AAA")).content
+        text = (await single_quote(tool, symbol="AAA")).content
         self.assertIn("current-session fallback", text)
         self.assertIn("Market cap (regular-price basis): USD 1.0000T", text)
         self.assertIn("Shares outstanding:", text)

@@ -1,19 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 import time
 from typing import TYPE_CHECKING
 
-from nycti.chat.action_confirmation import ActionConfirmationStore
 from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolStatus
-from nycti.chat.tools.actions import ActionToolMixin
-from nycti.chat.tools.content import ContentToolMixin
+from nycti.chat.tools.actions import ActionService
 from nycti.chat.tools.market_page_client import MarketPageClient
-from nycti.chat.tools.handlers import RegisteredToolHandlerMixin, ToolExecutionContext
-from nycti.chat.tools.market import MarketToolMixin
-from nycti.chat.tools.stock_workflows import StockWorkflowMixin
-from nycti.chat.tools.memory import MemoryToolMixin
-from nycti.chat.tools.research import ResearchToolMixin
+from nycti.chat.tools.handlers import ToolExecutionContext
 from nycti.chat.tools.registry import TOOL_SPECS, get_tool_spec
 from nycti.usage import record_standalone_event, tool_event
 from nycti.timing import elapsed_ms
@@ -36,51 +31,33 @@ if TYPE_CHECKING:
 MAX_CONCURRENT_DEEP_RESEARCH_CALLS = 2
 
 
-class ChatToolExecutor(
-    RegisteredToolHandlerMixin,
-    ActionToolMixin,
-    ContentToolMixin,
-    MarketToolMixin,
-    StockWorkflowMixin,
-    MemoryToolMixin,
-    ResearchToolMixin,
-):
-    def __init__(
-        self,
-        *,
-        database: Database,
-        settings: object,
-        llm_client: OpenAIClient,
-        market_data_client: TwelveDataClient,
-        tavily_client: TavilyClient,
-        yahoo_finance_client: YahooFinanceClient | None = None,
-        browser_client: BrowserClient | None = None,
-        youtube_client: YouTubeTranscriptClient | None = None,
-        memory_service: MemoryService,
-        channel_alias_service: ChannelAliasService,
-        reminder_service: ReminderService,
-        deep_research_service: WebResearchService | None = None,
-        bot: discord.Client | None,
-    ) -> None:
-        self.database = database
-        self.settings = settings
-        self.llm_client = llm_client
-        self.market_data_client = market_data_client
-        self.yahoo_finance_client = yahoo_finance_client
-        self.tavily_client = tavily_client
-        self.market_page_client = MarketPageClient()
-        self.browser_client = browser_client
-        self.youtube_client = youtube_client
-        self.memory_service = memory_service
-        self.channel_alias_service = channel_alias_service
-        self.reminder_service = reminder_service
-        self.deep_research_service = deep_research_service
-        self.bot = bot
-        self.deep_research_semaphore = asyncio.Semaphore(
-            MAX_CONCURRENT_DEEP_RESEARCH_CALLS
+@dataclass(kw_only=True, eq=False, repr=False)
+class ChatToolExecutor:
+    """Long-lived services and admission state, never caller-specific arguments."""
+
+    database: Database
+    settings: object
+    llm_client: OpenAIClient
+    market_data_client: TwelveDataClient
+    tavily_client: TavilyClient
+    memory_service: MemoryService
+    channel_alias_service: ChannelAliasService
+    reminder_service: ReminderService
+    bot: discord.Client | None
+    yahoo_finance_client: YahooFinanceClient | None = None
+    browser_client: BrowserClient | None = None
+    youtube_client: YouTubeTranscriptClient | None = None
+    deep_research_service: WebResearchService | None = None
+    market_page_client: MarketPageClient = field(init=False, default_factory=MarketPageClient)
+    actions: ActionService = field(init=False)
+    deep_research_semaphore: asyncio.Semaphore = field(
+        init=False, default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT_DEEP_RESEARCH_CALLS)
+    )
+
+    def __post_init__(self) -> None:
+        self.actions = ActionService(
+            self.bot, self.channel_alias_service, self.database, self.memory_service, self.reminder_service,
         )
-        self.action_confirmations = ActionConfirmationStore()
-        self._claimed_action_keys: set[str] = set()
 
     def available_tool_names(
         self,

@@ -13,7 +13,7 @@ from nycti.chat.tool_eligibility import (
     select_answer_plan,
     select_eligible_tools,
 )
-from nycti.chat.tools.executor import ChatToolExecutor
+from inspect import iscoroutinefunction, signature
 from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.schemas import build_chat_tools
 
@@ -59,9 +59,10 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertIn("networkx", tools["calc"]["description"])
         self.assertIn("unsafe", tools["calc"]["description"])
 
-    def test_all_registered_handlers_exist_on_executor(self) -> None:
+    def test_all_registered_handlers_accept_runtime_payload_and_context(self) -> None:
         for spec in TOOL_SPECS.values():
-            self.assertIs(spec.handler, getattr(ChatToolExecutor, spec.handler.__name__))
+            self.assertTrue(iscoroutinefunction(spec.handler))
+            signature(spec.handler).bind(object(), object(), object())
 
     def test_tool_promotion_policy_never_restricts_read_eligibility(self) -> None:
         prompts = {

@@ -7,7 +7,7 @@ import re
 import math
 
 from nycti.chat.run_state import ToolExecutionResult, ToolStatus
-from nycti.chat.tools.stock_workflows import StockWorkflowMixin, parse_market_report
+from nycti.chat.tools.stock_workflows import market_report, parse_market_report
 from nycti.live_benchmark_fixture_tools import _MARKET_QUOTES
 from nycti.yahoo.models import YahooMarketSnapshot
 
@@ -67,9 +67,6 @@ async def execute_market_report(arguments: str, *, user_id: int, symbols: tuple[
     if payload is None:
         return ToolExecutionResult("Invalid market_report arguments", ToolStatus.ERROR)
     providers = _Providers(symbols, snapshots)
-    handler = StockWorkflowMixin()
-    handler.database = providers
-    handler.memory_service = providers
-    handler.market_data_client = None
-    handler.yahoo_finance_client = providers
-    return await handler._handle_market_report(payload, SimpleNamespace(user_id=user_id, guild_id=None))
+    runtime = SimpleNamespace(database=providers, memory_service=providers,
+                              market_data_client=None, yahoo_finance_client=providers)
+    return await market_report(runtime, payload, SimpleNamespace(user_id=user_id, guild_id=None))

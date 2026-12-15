@@ -5,6 +5,7 @@ import re
 from types import SimpleNamespace
 from typing import cast
 import unittest
+from unittest.mock import AsyncMock
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -1071,6 +1072,18 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(["nycti", "python"], consolidated.related_entities)
             self.assertIsNone(skipped)
             self.assertEqual(1, client.calls)
+
+    async def test_consolidation_skips_missing_model_and_keeps_usage_for_invalid_ids(self) -> None:
+        extractor = _QueuedExtractor([], settings=SimpleNamespace())
+        response = SimpleNamespace(text='{"should_consolidate": true, "summary": "Prefers tea", "source_ids": null}')
+        client = SimpleNamespace(complete_chat=AsyncMock(return_value=response))
+        service = MemoryService(extractor, MemoryRetriever(_settings()), llm_client=client, embedding_model=None)
+        plan = SimpleNamespace(user_id=1, sources=())
+        self.assertEqual((None, None), await service.generate_memory_consolidation(plan))
+        client.complete_chat.assert_not_awaited()
+        extractor.settings = _settings()
+        self.assertEqual((None, response), await service.generate_memory_consolidation(plan))
+        client.complete_chat.assert_awaited_once()
 
     async def test_optional_enrichment_failures_do_not_abort_memory_transaction(self) -> None:
         now = datetime.now(timezone.utc)

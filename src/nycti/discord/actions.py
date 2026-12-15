@@ -42,7 +42,7 @@ async def confirm_action_proposal(
 ) -> str:
     executor = bot.agent.tools.executor
     return await asyncio.wait_for(
-        executor.confirm_action(
+        executor.actions.confirm_action(
             normalize_proposal_id(proposal_id),
             guild_id=guild_id,
             channel_id=channel_id,

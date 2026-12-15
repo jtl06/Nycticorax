@@ -485,8 +485,10 @@ use synthetic speakers and supplied context; CLI runs use a temporary SQLite dat
 - `src/nycti/chat/tool_eligibility.py`: budget selection plus nonbinding tool-promotion hints
 - `src/nycti/chat/action_confirmation.py`: exact proposals and short-lived single-use capabilities
 - `src/nycti/chat/tool_runner.py`: concurrent execution and typed outcomes
-- `src/nycti/chat/tools/registry.py`: tool schemas, handlers, timeouts, and recovery guidance
-- `src/nycti/llm/`: provider request, fallback, circuit-breaker, and tool-call handling
+- `src/nycti/chat/tools/executor.py`: dispatches typed requests to domain functions. The action service owns
+  confirmations and rechecks access before a write; the model never supplies the caller identity.
+- `src/nycti/chat/deep_research.py`: bounded planning, parallel search, source selection and reduction
+- `src/nycti/llm/`: provider adapters normalize turns before fallback, accounting and delivery
 - `src/nycti/chat/run_telemetry.py`: buffered correlated run persistence
 - `src/nycti/memory/`: selective extraction, hybrid retrieval, profiles, and background writes
 - `src/nycti/procedures/`: candidate extraction, reinforcement, retrieval, feedback demotion, and retention

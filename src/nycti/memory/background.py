@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 from typing import Any, NotRequired, TypedDict, Unpack
 
 from nycti.background_worker import BoundedBackgroundWorker
-from nycti.memory.filtering import (
-    should_skip_memory_extraction,
-)
+from nycti.memory.filtering import should_skip_memory_extraction
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_MEMORY_QUEUE_MAXSIZE = 64
@@ -32,6 +31,12 @@ class _UserLockEntry:
 
 
 class BackgroundMemoryWriter:
+    """Serialized per-user memory pipeline.
+
+    Provider calls (extraction, embedding, consolidation) run between short committed
+    sessions; each session step re-checks opt-in and row state inside the service.
+    """
+
     def __init__(
         self,
         *,
@@ -93,10 +98,11 @@ class BackgroundMemoryWriter:
 
     async def _run_job(self, job: MemoryWriteJob) -> None:
         user_id = job["user_id"]
-        user_lock = self._retain_user_lock(user_id)
+        entry = self._user_locks.setdefault(user_id, _UserLockEntry(lock=asyncio.Lock()))
+        entry.references += 1
         try:
-            async with user_lock.lock:
-                await self._run_serialized(**job)
+            async with entry.lock:
+                await self._write(job)
         except Exception as exc:  # pragma: no cover - defensive background path
             from nycti.llm.client import is_transient_provider_error
 
@@ -106,128 +112,94 @@ class BackgroundMemoryWriter:
                 return
             LOGGER.exception("Memory extraction failed.")
         finally:
-            self._release_user_lock(user_id, user_lock)
+            entry.references -= 1
+            if entry.references == 0 and self._user_locks.get(user_id) is entry:
+                del self._user_locks[user_id]
 
-    def _retain_user_lock(self, user_id: int) -> _UserLockEntry:
-        entry = self._user_locks.get(user_id)
-        if entry is None:
-            entry = _UserLockEntry(lock=asyncio.Lock())
-            self._user_locks[user_id] = entry
-        entry.references += 1
-        return entry
-
-    def _release_user_lock(self, user_id: int, entry: _UserLockEntry) -> None:
-        entry.references -= 1
-        if entry.references == 0 and self._user_locks.get(user_id) is entry:
-            self._user_locks.pop(user_id, None)
-
-    async def _run_serialized(
-        self,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        current_message: str,
-        recent_context: str,
-        correction_context: bool = False,
-    ) -> None:
-        # Provider calls run between short committed sessions; each write re-checks state.
+    async def _tx(
+        self, job: MemoryWriteJob, step: Callable[..., Awaitable[Any]], /, *args: Any,
+        usage: Any = None, **kwargs: Any,
+    ) -> Any:
+        """Run one service step in its own committed session, recording provider usage alongside."""
         from nycti.usage import record_usage
 
-        service = self.memory_service
-
-        async def record(session: Any, result: Any) -> None:
-            await record_usage(
-                session, usage=result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
-            )
-
         async with self.database.session() as session:
-            enabled = await service.is_enabled(session, user_id)
+            if usage is not None:
+                await record_usage(
+                    session, usage=usage.usage, guild_id=job["guild_id"],
+                    channel_id=job["channel_id"], user_id=job["user_id"],
+                )
+            result = await step(session, *args, **kwargs)
             await session.commit()
-        if not enabled:
+            return result
+
+    async def _store_all(self, session: Any, job: MemoryWriteJob, candidates: list[Any]) -> list[tuple[int | None, Any]]:
+        """Store each candidate; returns (id-needing-embedding or None, candidate) per stored row."""
+        stored: list[tuple[int | None, Any]] = []
+        for candidate in candidates:
+            memory = await self.memory_service.store_memory_candidate(
+                session,
+                user_id=job["user_id"],
+                guild_id=job["guild_id"],
+                channel_id=job["channel_id"],
+                source_message_id=job["source_message_id"],
+                candidate=candidate,
+            )
+            if memory is not None:
+                needs_embedding = candidate.summary.strip() and memory.embedding is None
+                stored.append((int(memory.id) if needs_embedding else None, candidate))
+        return stored
+
+    async def _write(self, job: MemoryWriteJob) -> None:
+        service, user_id, guild_id = self.memory_service, job["user_id"], job["guild_id"]
+        correction = job.get("correction_context", False)
+        if not await self._tx(job, service.is_enabled, user_id):
             return
-
-        candidates, memory_result = await service.generate_memory_candidates(
-            current_message=current_message,
-            recent_context=recent_context,
-            correction_context=correction_context,
+        candidates, extraction = await service.generate_memory_candidates(
+            current_message=job["current_message"],
+            recent_context=job["recent_context"],
+            correction_context=correction,
         )
-        embedding_targets: list[tuple[int, Any]] = []
-        stored_count = embedding_stored_count = 0
-        consolidation_applied = False
+        stored = await self._tx(job, self._store_all, job, candidates, usage=extraction)
 
-        async with self.database.session() as session:
-            if memory_result is not None:
-                await record(session, memory_result)
-            for candidate in candidates:
-                stored_memory = await service.store_memory_candidate(
-                    session,
-                    user_id=user_id,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    source_message_id=source_message_id,
-                    candidate=candidate,
+        embedded = 0
+        for memory_id, candidate in stored:
+            if memory_id is None:
+                continue
+            target = dict(memory_id=memory_id, user_id=user_id, expected_summary=candidate.summary)
+            if not await self._tx(job, service.memory_embedding_target_is_current, **target):
+                continue
+            embedding = await service.generate_memory_storage_embedding(candidate.summary)
+            if embedding is not None:
+                attached = await self._tx(
+                    job, service.attach_memory_embedding, embedding=embedding.embedding, usage=embedding, **target
                 )
-                if stored_memory is None:
-                    continue
-                stored_count += 1
-                if candidate.summary.strip() and stored_memory.embedding is None:
-                    embedding_targets.append((int(stored_memory.id), candidate))
-            await session.commit()
+                embedded += int(bool(attached))
 
-        for stored_memory_id, candidate in embedding_targets:
-            target = dict(memory_id=stored_memory_id, user_id=user_id, expected_summary=candidate.summary)
-            async with self.database.session() as session:
-                target_is_current = await service.memory_embedding_target_is_current(session, **target)
-                await session.commit()
-            embedding_result = (
-                await service.generate_memory_storage_embedding(candidate.summary)
-                if target_is_current
-                else None
+        consolidated = False
+        if stored:
+            plan = await self._tx(
+                job, service.prepare_memory_consolidation,
+                user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
             )
-            if embedding_result is not None:
-                async with self.database.session() as session:
-                    attached = await service.attach_memory_embedding(
-                        session, embedding=embedding_result.embedding, **target
-                    )
-                    embedding_stored_count += int(bool(attached))
-                    await record(session, embedding_result)
-                    await session.commit()
+            if plan is not None:
+                decision, result = await service.generate_memory_consolidation(plan)
+                if result is not None:
+                    await self._tx(job, service.apply_memory_consolidation, plan=plan, decision=decision, usage=result)
+                    consolidated = True
+            await self._tx(
+                job, service.rebuild_memory_snapshots,
+                user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
+            )
 
-        if stored_count:
-            async with self.database.session() as session:
-                consolidation_plan = await service.prepare_memory_consolidation(
-                    session, user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
-                )
-                await session.commit()
-            if consolidation_plan is not None:
-                decision, consolidation_result = await service.generate_memory_consolidation(
-                    consolidation_plan
-                )
-                if consolidation_result is not None:
-                    async with self.database.session() as session:
-                        await service.apply_memory_consolidation(
-                            session, plan=consolidation_plan, decision=decision,
-                        )
-                        consolidation_applied = True
-                        await record(session, consolidation_result)
-                        await session.commit()
-            async with self.database.session() as session:
-                await service.rebuild_memory_snapshots(
-                    session, user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
-                )
-                await session.commit()
-
-        snapshots_refreshed = bool(stored_count)
         LOGGER.info(
             "Memory outcome message=%s correction=%s candidates=%s stored=%s embedded=%s "
             "consolidation_applied=%s snapshots_refreshed=%s.",
-            source_message_id,
-            correction_context,
+            job["source_message_id"],
+            correction,
             len(candidates),
-            stored_count,
-            embedding_stored_count,
-            consolidation_applied,
-            snapshots_refreshed,
+            len(stored),
+            embedded,
+            consolidated,
+            bool(stored),
         )

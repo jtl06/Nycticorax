@@ -28,7 +28,7 @@ class ActionCommandTests(unittest.IsolatedAsyncioTestCase):
         executor = _Executor()
         bot = SimpleNamespace(
             agent=SimpleNamespace(
-                tools=SimpleNamespace(executor=executor),
+                tools=SimpleNamespace(executor=SimpleNamespace(actions=executor)),
             )
         )
 

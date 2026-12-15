@@ -1,34 +1,46 @@
+"""Timing vocabulary: one declarative table for context profiling and additive request phases."""
 from __future__ import annotations
 
 import time
+from typing import Mapping
 
+CONTEXT_PROFILE_TIMING_PARTS = tuple(f"ctx_{name}_ms" for name in (
+    "discord recent reply links anchor msg_format member_write prepare tz mem_flag profile snapshot "
+    "watchlist chan_alias member_alias member_ids procedure related_auth embed mem_query related_mem "
+    "prepare_format prompt"
+).split())
 
-CONTEXT_PROFILE_TIMING_PARTS = (
-    "ctx_discord_ms",
-    "ctx_recent_ms",
-    "ctx_reply_ms",
-    "ctx_links_ms",
-    "ctx_anchor_ms",
-    "ctx_msg_format_ms",
-    "ctx_member_write_ms",
-    "ctx_prepare_ms",
-    "ctx_tz_ms",
-    "ctx_mem_flag_ms",
-    "ctx_profile_ms",
-    "ctx_snapshot_ms",
-    "ctx_watchlist_ms",
-    "ctx_chan_alias_ms",
-    "ctx_member_alias_ms",
-    "ctx_member_ids_ms",
-    "ctx_procedure_ms",
-    "ctx_related_auth_ms",
-    "ctx_embed_ms",
-    "ctx_mem_query_ms",
-    "ctx_related_mem_ms",
-    "ctx_prepare_format_ms",
-    "ctx_prompt_ms",
+# Reply-phase claims are granted in this order from the budget left after context and send.
+_REPLY_PHASE_SOURCES = (
+    ("timing_model_ms", "chat_llm_ms"), ("timing_tools_ms", "tool_execution_wall_ms"),
+    ("timing_memory_ms", "memory_retrieval_ms"), ("timing_vision_ms", "vision_wait_ms"),
+    ("timing_db_ms", "chat_commit_ms"),
+)
+ADDITIVE_TIMING_PARTS = (
+    "timing_total_ms", "timing_model_ms", "timing_tools_ms", "timing_memory_ms", "timing_context_ms",
+    "timing_send_ms", "timing_vision_ms", "timing_db_ms", "timing_other_ms",
 )
 
 
 def elapsed_ms(started_at: float) -> int:
     return round(max(time.perf_counter() - started_at, 0.0) * 1000)
+
+
+def build_additive_timing_metrics(metrics: Mapping[str, int | str]) -> dict[str, int]:
+    """Partition one request's wall time into non-overlapping phases."""
+    def claim(key: str, budget: int | None = None) -> int:
+        value = metrics.get(key, 0)
+        value = max(value, 0) if isinstance(value, int) else 0
+        return value if budget is None else min(value, budget)
+
+    total = claim("end_to_end_ms")
+    if total <= 0:
+        return {}
+    context = claim("context_fetch_ms", total)
+    send = claim("reply_send_ms", total - context)
+    phases = {"timing_total_ms": total}
+    remaining = total - context - send
+    for part, source in _REPLY_PHASE_SOURCES:
+        phases[part] = claim(source, remaining)
+        remaining -= phases[part]
+    return {**phases, "timing_context_ms": context, "timing_send_ms": send, "timing_other_ms": remaining}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -26,16 +27,19 @@ MAX_REMINDER_TEXT_CHARS = 500
 MAX_CHANNEL_MESSAGE_CHARS = 1_900
 
 
-class ActionToolMixin:
-    action_confirmations: ActionConfirmationStore
+@dataclass(slots=True, eq=False, repr=False)
+class ActionService:
+    """Own pending writes and revalidate access at execution time."""
+
     bot: Any
     channel_alias_service: Any
     database: Any
     memory_service: Any
     reminder_service: Any
-    _claimed_action_keys: set[str]
+    action_confirmations: ActionConfirmationStore = field(default_factory=ActionConfirmationStore)
+    _claimed_action_keys: set[str] = field(default_factory=set, init=False)
 
-    async def _propose_create_reminder_tool(
+    async def propose_reminder(
         self,
         *,
         guild_id: int | None,
@@ -95,7 +99,7 @@ class ActionToolMixin:
         )
         return proposal
 
-    async def _propose_send_channel_message_tool(
+    async def propose_message(
         self,
         *,
         guild_id: int | None,
@@ -357,19 +361,3 @@ class ActionToolMixin:
             return False
         self._claimed_action_keys.add(state_key)
         return True
-
-    async def _release_send_claim(self, idempotency_key: str) -> None:
-        state_key = f"send_once:{idempotency_key[:40]}"
-        self._claimed_action_keys.discard(state_key)
-        if not hasattr(self.database, "session"):
-            return
-        try:
-            from sqlalchemy import delete
-
-            from nycti.db.models import AppState
-
-            async with self.database.session() as session:
-                await session.execute(delete(AppState).where(AppState.key == state_key))
-                await session.commit()
-        except Exception:
-            return

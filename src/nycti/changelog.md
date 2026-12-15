@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-14 - Runtime rewrite
+- Dispatch typed inputs directly to domain functions. Keep write approvals and send-once state in an action service.
+- Run research as a bounded pipeline with shared timeout handling and parallel search and reduction.
+- Consolidate memory lifecycle operations and guard optional consolidation against malformed source IDs.
+- Project agent events into diagnostics and usage reports with one timing vocabulary.
+- Share provider turn conversion and quota reservation handling across the supported API paths.
+
 ## 2026-12-14 - Shared runtime paths
 - Share HTTP handling and market data parsing across Yahoo and Twelve Data, with provider-specific errors.
 - Consolidate memory retrieval, lifecycle updates, and background usage recording.

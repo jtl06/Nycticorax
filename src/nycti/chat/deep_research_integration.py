@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from nycti.chat.deep_research import WebResearchService, DeepResearchConfig
+from nycti.chat.deep_research import DeepResearchConfig, WebResearchService
 
 if TYPE_CHECKING:
     from nycti.config import Settings
@@ -11,20 +11,17 @@ if TYPE_CHECKING:
 
 
 def build_web_research_service(
-    settings: Settings,
-    llm_client: OpenAIClient,
-    tavily_client: TavilyClient,
+    settings: Settings, llm_client: OpenAIClient, tavily_client: TavilyClient,
 ) -> WebResearchService | None:
     """Build the callable research tool using the cheapest configured planning client."""
     if not getattr(tavily_client, "api_key", None):
         return None
-    research_client = llm_client
-    research_model = settings.openai_memory_model
-    if llm_client.fallback_client is not None:
-        research_client = llm_client.fallback_client
-        research_model = research_client.settings.openai_chat_model
+    fallback = llm_client.fallback_client
     return WebResearchService(
-        llm_client=research_client,
+        llm_client=fallback if fallback is not None else llm_client,
         tavily_client=tavily_client,
-        config=DeepResearchConfig(economy_model=research_model),
+        config=DeepResearchConfig(
+            economy_model=fallback.settings.openai_chat_model if fallback is not None
+            else settings.openai_memory_model,
+        ),
     )

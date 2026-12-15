@@ -90,10 +90,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         agent = build_agent(settings=self.settings, database=self.database, llm_client=self.llm)
         self.addAsyncCleanup(agent.close)
         runner = agent.tools
-        runner.executor._execute_stock_quote_tool = AsyncMock(side_effect=[
+        quotes = AsyncMock(side_effect=[
             [MarketResult("day and night", timestamp_count=2), MarketResult("unknown"), MarketResult("unknown")],
             [MarketResult("day", timestamp_count=1), MarketResult("night", timestamp_count=1)],
         ])
+        self.enterContext(patch("nycti.chat.tools.market.quote_results", quotes))
         run = AgentRun(messages=[])
         for call_id, symbols in (("a", '["AAA","BBB","CCC"]'), ("b", '["DDD","EEE"]')):
             call = LLMToolCall(call_id, "quote", '{"symbols":' + symbols + '}')

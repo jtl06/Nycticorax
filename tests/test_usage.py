@@ -3,7 +3,8 @@ import asyncio
 from pathlib import Path
 import unittest
 
-from nycti.usage import build_additive_timing_metrics, record_message_debug_stats
+from nycti.timing import build_additive_timing_metrics
+from nycti.usage import record_message_debug_stats
 
 
 class UsageSourceTests(unittest.TestCase):

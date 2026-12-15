@@ -8,7 +8,6 @@ from nycti.chat.run_state import (
     AgentBudget,
     AgentPermissions,
     AgentRun,
-    ToolExecutionResult,
     ToolOutcome,
     ToolStatus,
 )
@@ -16,9 +15,9 @@ from nycti.chat.tool_budget import (
     available_tools_after_budget_skip,
     select_tool_calls_within_budget,
 )
-from nycti.chat.tools.handlers import RegisteredToolHandlerMixin, ToolExecutionContext
+from nycti.chat.tools.handlers import ToolExecutionContext
 from nycti.chat.tools.parsing import DeepResearchToolArguments
-from nycti.chat.tools.research import ResearchToolMixin
+from nycti.chat.tools.research import deep_research
 from nycti.chat.tools.registry import get_tool_spec
 
 
@@ -127,10 +126,7 @@ class DeepResearchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_research_does_not_execute_specialized_tools(self) -> None:
         executor = _CapabilityGatedResearchExecutor()
 
-        result = await executor._execute_deep_research_tool(
-            question="Compare Alpha",
-            focus=None,
-        )
+        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha", focus=None), None)
 
         self.assertEqual(ToolStatus.OK, result.status)
         self.assertEqual([], executor.nested_calls)
@@ -149,7 +145,8 @@ class DeepResearchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
         tasks = [
             asyncio.create_task(
-                handler._handle_deep_research(
+                deep_research(
+                    handler,
                     DeepResearchToolArguments(
                         question=f"question {index}",
                         focus=None,
@@ -172,16 +169,17 @@ class DeepResearchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(result.status == ToolStatus.OK for result in results))
 
 
-class _BlockingDeepResearchHandler(RegisteredToolHandlerMixin):
+class _BlockingDeepResearchHandler:
     def __init__(self, *, max_concurrency: int) -> None:
         self.deep_research_semaphore = asyncio.Semaphore(max_concurrency)
+        self.deep_research_service = self
         self.release = asyncio.Event()
         self.two_started = asyncio.Event()
         self.started = 0
         self.active = 0
         self.max_active = 0
 
-    async def _execute_deep_research_tool(self, **_kwargs: object) -> ToolExecutionResult:
+    async def research(self, question: str, **_kwargs: object):
         self.started += 1
         self.active += 1
         self.max_active = max(self.max_active, self.active)
@@ -191,10 +189,12 @@ class _BlockingDeepResearchHandler(RegisteredToolHandlerMixin):
             await self.release.wait()
         finally:
             self.active -= 1
-        return ToolExecutionResult(content="Research complete.", status=ToolStatus.OK)
+        return SimpleNamespace(metrics={}, usages=(), outcomes=[SimpleNamespace(
+            content="Research complete.", status=ToolStatus.OK, provenance=(),
+        )])
 
 
-class _CapabilityGatedResearchExecutor(ResearchToolMixin):
+class _CapabilityGatedResearchExecutor:
     def __init__(self) -> None:
         web_outcome = ToolOutcome(
             call_id="web-1",
@@ -204,6 +204,7 @@ class _CapabilityGatedResearchExecutor(ResearchToolMixin):
             content="Web evidence: https://example.com/evidence",
             provenance=("https://example.com/evidence",),
         )
+        self.deep_research_semaphore = asyncio.Semaphore(2)
         self.deep_research_service = SimpleNamespace(
             research=_async_result(
                 SimpleNamespace(

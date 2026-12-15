@@ -5,12 +5,8 @@ import unittest
 
 from nycti.db.models import AgentRunEvent, AgentStepEvent, ToolCallEvent, UsageEvent
 from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
-from nycti.chat.run_telemetry import (
-    AgentRunTelemetryWriter,
-    _serialize_diagnostic_messages,
-    _serialize_diagnostic_steps,
-    _serialize_tool_fixtures,
-)
+from nycti.chat.run_telemetry import AgentRunTelemetryWriter
+from nycti.agent_trace import diagnostic_json, steps_json, tool_fixtures_json
 
 
 class _Session:
@@ -36,7 +32,7 @@ class _Database:
 
 class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
     def test_diagnostic_message_serialization_omits_image_payloads(self) -> None:
-        rendered = _serialize_diagnostic_messages(
+        rendered = diagnostic_json(
             [
                 {
                     "role": "user",
@@ -56,7 +52,7 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret-image", rendered)
 
     def test_diagnostic_message_serialization_omits_responses_continuation_state(self) -> None:
-        rendered = _serialize_diagnostic_messages(
+        rendered = diagnostic_json(
             [
                 {
                     "role": "assistant",
@@ -98,7 +94,7 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
             latency_ms=45,
         )
 
-        payload = json.loads(_serialize_diagnostic_steps(run.step_records))
+        payload = json.loads(steps_json(run.step_records))
 
         self.assertEqual("deepinfra", payload[0]["provider"])
         self.assertEqual("deepseek-ai/DeepSeek-V4-Pro", payload[0]["active_model"])
@@ -108,7 +104,7 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("abc123", payload[1]["argument_hash"])
 
     def test_tool_fixture_serialization_preserves_status_and_arguments(self) -> None:
-        rendered = _serialize_tool_fixtures(
+        rendered = tool_fixtures_json(
             [
                 ToolOutcome(
                     call_id="call-1",

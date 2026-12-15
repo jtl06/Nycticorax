@@ -5,8 +5,7 @@ from dataclasses import dataclass, field
 from typing import Callable, get_type_hints
 
 from nycti.chat.run_state import ToolExecutionResult
-from nycti.chat.tools.handlers import RegisteredToolHandlerMixin as Handlers
-from nycti.chat.tools import stock_workflows
+from nycti.chat.tools import content, handlers, market, memory, research, stock_workflows
 from nycti.chat.tools.schemas import (
     ToolInput,
     ANNUAL_PERFORMANCE_TOOL_NAME,
@@ -71,7 +70,7 @@ class ToolSpec:
 _SPECS = (
     ToolSpec(
         name="watchlist",
-        handler=stock_workflows.StockWorkflowMixin._handle_watchlist, capability="scope", read_only=False,
+        handler=stock_workflows.watchlist, capability="scope", read_only=False,
         timeout_seconds=8,
         description=(
             "Read or explicitly edit the calling user's saved stock watchlist. Use for every requested add/remove/"
@@ -83,7 +82,7 @@ _SPECS = (
     ),
     ToolSpec(
         name="market_report",
-        handler=stock_workflows.StockWorkflowMixin._handle_market_report, capability="prices", read_only=True,
+        handler=stock_workflows.market_report, capability="prices", read_only=True,
         timeout_seconds=25, budget_cost_units=4,
         description=(
             "Produce a complete, server-rendered price update as a shaded watchlist image by default (color caps at +/-15%), "
@@ -111,7 +110,7 @@ _SPECS = (
             "or transcripts, call the matching tools directly, in parallel when independent. "
             "This tool returns web evidence only; it does not execute other tools."
         ),
-        handler=Handlers._handle_deep_research, capability="research", read_only=True,
+        handler=research.deep_research, capability="research", read_only=True,
         timeout_seconds=35,
         # One research call can expand into several searches, extracts, and
         # economy-model reductions, so it must not consume the same budget as
@@ -133,7 +132,7 @@ _SPECS = (
             "The server enforces private (requester only), guild_shared, and lore visibility; "
             "the model cannot expand access. This is read-only."
         ),
-        handler=Handlers._handle_memory_search, capability="memory", read_only=True,
+        handler=memory.memory_search, capability="memory", read_only=True,
         timeout_seconds=12,
         fallback="Continue from prefetched memory/context and do not infer private memories.",
     ),
@@ -143,7 +142,7 @@ _SPECS = (
             "Search fresh public web info. Batch up to 4 independent focused queries in one call. "
             "Use for current facts and dated reference facts; set time_range when recency matters."
         ),
-        handler=Handlers._handle_web_search, capability="tavily", read_only=True,
+        handler=content.web_search, capability="tavily", read_only=True,
         timeout_seconds=15,
         fallback="If search fails, say fresh web lookup failed and avoid guessing current facts.",
     ),
@@ -169,7 +168,7 @@ _SPECS = (
             " Only memory entries explicitly about stocks or tickers define a watchlist; ambiguous prose about "
             "someone being important is not a stock instruction."
         ),
-        handler=Handlers._handle_stock_quote, capability="primary", read_only=True,
+        handler=market.stock_quote, capability="primary", read_only=True,
         timeout_seconds=15,
         fallback="If quote fails, explain the provider/symbol issue and avoid inventing prices.",
     ),
@@ -183,7 +182,7 @@ _SPECS = (
             "with quote when calculating a drawdown from the current live price."
             " For an additional reported ATH/history source, use url_extract with market_source=stockscan."
         ),
-        handler=Handlers._handle_price_history, capability="prices", read_only=True,
+        handler=market.price_history, capability="prices", read_only=True,
         timeout_seconds=35,
         fallback="Automatic alternate-provider recovery was attempted; preserve successful symbols and identify remaining gaps. Do not repeat an exhausted provider request.",
     ),
@@ -195,7 +194,7 @@ _SPECS = (
             "A successful result is self-contained for the requested years; do not follow it with quote or "
             "price-history calls unless the user also requested current/intraday data or a required field is missing."
         ),
-        handler=Handlers._handle_annual_performance, capability="yahoo", read_only=True,
+        handler=market.annual_performance, capability="yahoo", read_only=True,
         timeout_seconds=15,
         fallback="If annual history fails, report the affected symbol and do not estimate missing values.",
     ),
@@ -205,14 +204,14 @@ _SPECS = (
             "Fetch older Discord context when the recent window is insufficient. "
             "Raw is smaller; summary reads a larger window."
         ),
-        handler=Handlers._handle_channel_context, capability="message", read_only=True,
+        handler=content.channel_context, capability="message", read_only=True,
         timeout_seconds=20,
         fallback="If context fetch fails, answer from recent context and mention the gap only if material.",
     ),
     ToolSpec(
         name=IMAGE_SEARCH_TOOL_NAME,
         description="Search for direct image URLs when the user wants to see an example.",
-        handler=Handlers._handle_image_search, capability="tavily", read_only=True,
+        handler=content.image_search, capability="tavily", read_only=True,
         timeout_seconds=15,
         fallback="If image search fails, answer text-only.",
     ),
@@ -223,7 +222,7 @@ _SPECS = (
             "stockscan looks up reported ATH and history; stockanalysis looks up regular/pre/post-market quotes. "
             "These are on-demand page observations, not guaranteed live feeds. Use an exact URL for ETFs or other listings."
         ),
-        handler=Handlers._handle_url_extract, capability="extract", read_only=True,
+        handler=content.url_extract, capability="extract", read_only=True,
         timeout_seconds=20,
         fallback=(
             "If extraction is empty or the URL may be guessed, use web search to locate the exact source URL. "
@@ -233,14 +232,14 @@ _SPECS = (
     ToolSpec(
         name=BROWSER_EXTRACT_TOOL_NAME,
         description="Extract a JavaScript-heavy or blocked page with Chromium after normal extraction fails.",
-        handler=Handlers._handle_browser_extract, capability="browser", read_only=True,
+        handler=content.browser_extract, capability="browser", read_only=True,
         timeout_seconds=40,
         fallback="If browser extraction fails, summarize from available URL/search context.",
     ),
     ToolSpec(
         name=YOUTUBE_TRANSCRIPT_TOOL_NAME,
         description="Extract and summarize a transcript from a specific YouTube video URL.",
-        handler=Handlers._handle_youtube_transcript, capability="youtube", read_only=True,
+        handler=content.youtube_transcript, capability="youtube", read_only=True,
         timeout_seconds=30,
         fallback="If extraction fails, say the transcript was unavailable and do not infer its contents.",
     ),
@@ -251,7 +250,7 @@ _SPECS = (
             "math, statistics, numpy, and networkx; files, network, subprocesses, arbitrary modules, and unsafe "
             "load/save APIs remain unavailable."
         ),
-        handler=Handlers._handle_python, capability="python", read_only=True,
+        handler=content.python, capability="python", read_only=True,
         timeout_seconds=8,
         fallback="If Python is disabled or rejected, answer without executing code.",
     ),
@@ -263,7 +262,7 @@ _SPECS = (
             "the answer. Do not use it for ordinary follow-up questions, harmless ambiguity, or disagreement where "
             "there is no concrete response-quality problem."
         ),
-        handler=Handlers._handle_report_issue, capability="message", read_only=False,
+        handler=handlers.report_issue, capability="message", read_only=False,
         timeout_seconds=10,
         fallback="Continue correcting the answer even if diagnostic logging is unavailable.",
     ),
@@ -273,7 +272,7 @@ _SPECS = (
             "Propose an exact future reminder for the current user. This never creates the reminder directly; "
             "the user must confirm the validated proposal with /confirm."
         ),
-        handler=Handlers._handle_create_reminder, capability="discord", read_only=False,
+        handler=handlers.create_reminder, capability="discord", read_only=False,
         timeout_seconds=10,
         fallback="Ask for a clearer future time if the reminder proposal is invalid or ambiguous.",
     ),
@@ -284,7 +283,7 @@ _SPECS = (
             "content, including mapped member mentions, directly in the reply. Cross-channel sends never execute "
             "directly; the requesting user must confirm the validated target and content with /confirm."
         ),
-        handler=Handlers._handle_send_message, capability="discord", read_only=False,
+        handler=handlers.send_message, capability="discord", read_only=False,
         timeout_seconds=10,
         fallback="Do not create a proposal if the target channel or message content is unclear.",
     ),

@@ -13,7 +13,8 @@ from nycti.chat.deep_research import (
     MAX_REDUCTION_INPUT_CHARS,
 )
 from nycti.chat.run_state import ToolOutcome, ToolStatus
-from nycti.chat.tools.research import ResearchToolMixin
+from nycti.chat.tools.research import deep_research
+from nycti.chat.tools.parsing import DeepResearchToolArguments
 from nycti.chat.tools.parsing import parse_deep_research_arguments
 from nycti.llm.types import LLMResult, LLMUsage
 from nycti.tavily.models import (
@@ -256,10 +257,7 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = _CompositeExecutor(_StaticResearchService(research_result))
 
-        result = await executor._execute_deep_research_tool(
-            question="Compare Alpha rigorously",
-            focus="primary evidence",
-        )
+        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha rigorously", focus="primary evidence"), None)
 
         self.assertEqual(ToolStatus.OK, result.status)
         self.assertIn("Official web evidence", result.content)
@@ -288,10 +286,7 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = _CompositeExecutor(_StaticResearchService(research_result))
 
-        result = await executor._execute_deep_research_tool(
-            question="Compare Alpha rigorously",
-            focus=None,
-        )
+        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha rigorously", focus=None), None)
 
         self.assertLessEqual(len(result.content), 16_000)
         self.assertIn(web_url, result.provenance)
@@ -300,10 +295,7 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
         service = _BlockingResearchService()
         executor = _CompositeExecutor(service)
         task = asyncio.create_task(
-            executor._execute_deep_research_tool(
-                question="Research this",
-                focus=None,
-            )
+            deep_research(executor, DeepResearchToolArguments(question="Research this", focus=None), None)
         )
         await asyncio.wait_for(service.started.wait(), timeout=1)
 
@@ -347,21 +339,10 @@ class _BlockingResearchService:
         raise AssertionError("unreachable")
 
 
-class _CompositeExecutor(ResearchToolMixin):
+class _CompositeExecutor:
     def __init__(self, service: object) -> None:
-        self.deep_research_service = service  # type: ignore[assignment]
-
-    async def _execute_extract_url_tool(self, *, url: str, query: str | None) -> str:
-        return f"Tavily extract for: {url}\nPrimary filing evidence."
-
-    async def _execute_stock_quote_tool(self, *, symbols: list[str]) -> str:
-        return f"Twelve Data market quote for: Alpha ({symbols[0]})\nLast price: 10.0000"
-
-    async def _execute_youtube_transcript_tool(self, **kwargs: object) -> tuple[str, int]:
-        return f"YouTube transcript summary for: {kwargs['url']}\nSpeaker evidence.", 12
-
-    async def _execute_python_tool(self, *, code: str) -> str:
-        return "Python result (1 ms):\nresult = 0.2"
+        self.deep_research_service = service
+        self.deep_research_semaphore = asyncio.Semaphore(2)
 
 
 if __name__ == "__main__":

@@ -3,10 +3,10 @@ import json
 from types import SimpleNamespace
 import unittest
 
-from nycti.chat.tools.content import ContentToolMixin, default_extract_query
+from nycti.chat.tools.content import url_extract, default_extract_query
 from nycti.chat.tools.market_pages import market_page_info
 from nycti.chat.tools.market_page_data import MarketPageObservation
-from nycti.chat.tools.parsing import parse_extract_url_arguments
+from nycti.chat.tools.parsing import UrlExtractToolArguments, parse_extract_url_arguments
 from nycti.tavily.models import TavilyExtractResponse, TavilyExtractResult
 
 
@@ -23,17 +23,17 @@ class MarketPageTests(unittest.TestCase):
             async def direct(_):
                 return MarketPageObservation(url, "MU", "2026-10-30T00:00:00+00:00")
 
-            tool = ContentToolMixin()
+            tool = SimpleNamespace()
             tool.tavily_client = SimpleNamespace(extract=extract)
             tool.market_page_client = SimpleNamespace(get=direct)
-            self.assertTrue((await tool._execute_extract_url_tool(url=url, query=None)).content.startswith("Direct market page"))
+            self.assertTrue((await url_extract(tool, UrlExtractToolArguments(url=url, query=None), None)).content.startswith("Direct market page"))
             self.assertEqual([], calls)
 
             async def broken(_):
                 raise ValueError("layout changed")
 
             tool.market_page_client = SimpleNamespace(get=broken)
-            self.assertIn("Fallback evidence", (await tool._execute_extract_url_tool(url=url, query=None)).content)
+            self.assertIn("Fallback evidence", (await url_extract(tool, UrlExtractToolArguments(url=url, query=None), None)).content)
             self.assertEqual(1, len(calls))
         asyncio.run(run())
 
@@ -90,9 +90,9 @@ class MarketPageTests(unittest.TestCase):
                     calls.append(kwargs)
                     return TavilyExtractResponse(payload.url, [TavilyExtractResult(payload.url, evidence)])
 
-                tool = ContentToolMixin()
+                tool = SimpleNamespace()
                 tool.tavily_client = SimpleNamespace(extract=extract)
-                result = await tool._execute_extract_url_tool(url=payload.url, query="requested detail")
+                result = await url_extract(tool, UrlExtractToolArguments(url=payload.url, query="requested detail"), None)
                 self.assertEqual(1, len(calls))
                 self.assertEqual(payload.url, calls[0]["url"])
                 self.assertEqual(5, calls[0]["chunks_per_source"])
@@ -107,10 +107,9 @@ class MarketPageTests(unittest.TestCase):
         async def extract(**kwargs):
             return TavilyExtractResponse(kwargs["url"], [])
 
-        tool = ContentToolMixin()
+        tool = SimpleNamespace()
         tool.tavily_client = SimpleNamespace(extract=extract)
-        result = asyncio.run(tool._execute_extract_url_tool(
-            url="https://stockanalysis.com/stocks/mu/", query=None))
+        result = asyncio.run(url_extract(tool, UrlExtractToolArguments(url="https://stockanalysis.com/stocks/mu/", query=None), None))
         self.assertEqual("empty", result.status)
         self.assertTrue(result.content.startswith("No extractable content"))
         self.assertNotIn("Market-page interpretation", result.content)

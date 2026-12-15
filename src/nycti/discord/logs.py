@@ -1,3 +1,4 @@
+"""Declarative usage/timing/tool report over the accounting tables, shared by /logs and the daily summary."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.discord.common import require_guild_manager
-from nycti.usage import ADDITIVE_TIMING_PARTS
+from nycti.timing import ADDITIVE_TIMING_PARTS
 
 import discord
 from discord import app_commands
@@ -19,73 +20,36 @@ MAX_CATEGORY_ROWS = 6
 MAX_TOOL_ROWS = 6
 MAX_DEBUG_TIMING_ROWS = 10
 LOG_REPORT_LIMIT = 1900
-CONTEXT_FEATURES = (
-    "chat_reply",
-    "chat_reply_final",
-    "extended_context_summary",
-    "vision_context",
-)
+CONTEXT_FEATURES = ("chat_reply", "chat_reply_final", "extended_context_summary", "vision_context")
 TIMING_LABELS = {
-    "timing_total_ms": "total",
-    "timing_model_ms": "model",
-    "timing_tools_ms": "tools",
-    "timing_memory_ms": "memory",
-    "timing_context_ms": "context",
-    "timing_send_ms": "send",
-    "timing_vision_ms": "vision",
-    "timing_db_ms": "db",
-    "timing_other_ms": "other",
-    "youtube_transcript_ms": "yt_tr",
-    "tool_planner_ms": "planner",
-    "memory_retrieval_ms": "mem_get",
-    "reply_send_ms": "send",
-    "chat_synthesis_ms": "synth",
-    "chat_rewrite_ms": "rewrite",
-    "context_fetch_ms": "ctx_fetch",
-    "vision_summary_ms": "vision",
-    "web_search_ms": "web",
-    "stock_quote_ms": "quote",
+    "timing_total_ms": "total", "timing_model_ms": "model", "timing_tools_ms": "tools",
+    "timing_memory_ms": "memory", "timing_context_ms": "context", "timing_send_ms": "send",
+    "timing_vision_ms": "vision", "timing_db_ms": "db", "timing_other_ms": "other",
+    "youtube_transcript_ms": "yt_tr", "tool_planner_ms": "planner", "memory_retrieval_ms": "mem_get",
+    "reply_send_ms": "send", "chat_synthesis_ms": "synth", "chat_rewrite_ms": "rewrite",
+    "context_fetch_ms": "ctx_fetch", "vision_summary_ms": "vision", "web_search_ms": "web", "stock_quote_ms": "quote",
 }
 FEATURE_LABELS = {
-    "chat_reply": "reply",
-    "chat_tool_plan": "plan",
-    "memory_extract": "mem_ext",
-    "procedure_extract": "proc_ext",
-    "chat_reply_synthesis": "synth",
-    "chat_reply_final": "final",
-    "chat_reply_continuation": "continue",
-    "memory_retrieve_embed": "mem_emb",
-    "extended_context_summary": "ctx_sum",
-    "vision_context": "vision",
+    "chat_reply": "reply", "chat_tool_plan": "plan", "memory_extract": "mem_ext", "procedure_extract": "proc_ext",
+    "chat_reply_synthesis": "synth", "chat_reply_final": "final", "chat_reply_continuation": "continue",
+    "memory_retrieve_embed": "mem_emb", "extended_context_summary": "ctx_sum", "vision_context": "vision",
 }
-TOOL_LABELS = {
-    "yt_transcript": "yt_transcript",
-    "browser_extract": "browser_extract",
-    "url_extract": "url_extract",
-    "channel_ctx": "channel_ctx",
-    "send_msg": "send_msg",
-    "profile_update": "profile_update",
-    "reminder": "reminder",
-    "quote": "quote",
-    "price_hist": "history",
-    "img_search": "img_search",
-    "web": "web_search",
-    "calc": "calc",
-    "python": "calc",
-    "youtube_transcript": "yt_transcript",
-    "browser_extract_content": "browser_extract",
-    "extract_url_content": "url_extract",
-    "get_channel_context": "channel_ctx",
-    "send_channel_message": "send_msg",
-    "update_personal_profile": "profile_update",
-    "create_reminder": "reminder",
-    "stock_quote": "quote",
-    "price_history": "history",
-    "image_search": "img_search",
-    "web_search": "web_search",
-    "python_exec": "calc",
-    "report_issue": "feedback",
+_TOOL_ALIASES = {  # report label -> current and legacy tool names
+    "yt_transcript": ("yt_transcript", "youtube_transcript"),
+    "browser_extract": ("browser_extract", "browser_extract_content"),
+    "url_extract": ("url_extract", "extract_url_content"),
+    "channel_ctx": ("channel_ctx", "get_channel_context"),
+    "send_msg": ("send_msg", "send_channel_message"),
+    "profile_update": ("profile_update", "update_personal_profile"),
+    "reminder": ("reminder", "create_reminder"),
+    "quote": ("quote", "stock_quote"),
+    "history": ("price_hist", "price_history"),
+    "img_search": ("img_search", "image_search"),
+    "web_search": ("web", "web_search"),
+    "calc": ("calc", "python", "python_exec"),
+    "feedback": ("report_issue",),
 }
+TOOL_LABELS = {name: label for label, names in _TOOL_ALIASES.items() for name in names}
 
 
 @dataclass(slots=True)
@@ -130,194 +94,121 @@ class UsageLogsSnapshot:
     debug_timing_rows: list[DebugTimingRow]
 
 
-async def build_usage_logs_snapshot(
-    session: AsyncSession,
-    *,
-    since: datetime,
-    guild_id: int | None,
-) -> UsageLogsSnapshot:
-    from nycti.db.models import MessageDebugEvent, ToolCallEvent, UsageEvent
+async def build_usage_logs_snapshot(session: AsyncSession, *, since: datetime, guild_id: int | None) -> UsageLogsSnapshot:
+    from nycti.db.models import MessageDebugEvent as Debug, ToolCallEvent as Tool, UsageEvent as Usage
 
-    def filters(event):
-        clauses = [event.created_at >= since]
-        if guild_id is not None:
-            clauses.append(event.guild_id == guild_id)
-        return clauses
+    def total(expression: Any) -> Any:
+        return func.coalesce(func.sum(expression), 0)
 
-    token_columns = (UsageEvent.prompt_tokens, UsageEvent.completion_tokens, UsageEvent.total_tokens)
-    sums = [func.coalesce(func.sum(col), 0) for col in token_columns]
-    context = UsageEvent.feature.in_(CONTEXT_FEATURES)
-    context_sums = [func.coalesce(func.sum(case((context, col), else_=0)), 0) for col in token_columns]
-    totals = (await session.execute(
-        select(func.count(UsageEvent.id), *sums, *context_sums).where(*filters(UsageEvent))
-    )).one()
+    async def grouped(model: Any, key: Any, *columns: Any, where: tuple[Any, ...] = (), order: Any, limit: int):
+        scope = [model.created_at >= since, *([model.guild_id == guild_id] if guild_id is not None else []), *where]
+        if key is None:
+            return (await session.execute(select(*columns).where(*scope))).one()
+        statement = select(key, *columns).where(*scope).group_by(key).order_by(desc(order)).limit(limit)
+        return (await session.execute(statement)).all()
 
-    async def usage_rows(group, limit: int) -> list[UsageRow]:
-        rows = await session.execute(
-            select(group, func.count(UsageEvent.id), *sums)
-            .where(*filters(UsageEvent)).group_by(group)
-            .order_by(desc(func.sum(UsageEvent.total_tokens))).limit(limit)
-        )
-        return [UsageRow(str(label), count, int(prompt), int(completion), int(total))
-                for label, count, prompt, completion, total in rows]
-
-    tool_rows_raw = (
-        await session.execute(
-            select(
-                ToolCallEvent.tool_name,
-                func.count(ToolCallEvent.id),
-                func.coalesce(func.sum(case((ToolCallEvent.status == "ok", 1), else_=0)), 0),
-                func.coalesce(func.sum(case((ToolCallEvent.status == "error", 1), else_=0)), 0),
-                func.coalesce(func.sum(case((ToolCallEvent.status == "empty", 1), else_=0)), 0),
-                func.coalesce(func.avg(ToolCallEvent.latency_ms), 0.0),
-            )
-            .where(*filters(ToolCallEvent))
-            .group_by(ToolCallEvent.tool_name)
-            .order_by(desc(func.count(ToolCallEvent.id)))
-            .limit(MAX_TOOL_ROWS)
-        )
-    ).all()
-
-    debug_timing_rows_raw = (
-        await session.execute(
-            select(
-                MessageDebugEvent.part,
-                func.count(MessageDebugEvent.id),
-                func.coalesce(func.avg(MessageDebugEvent.latency_ms), 0.0),
-                func.coalesce(func.max(MessageDebugEvent.latency_ms), 0),
-            )
-            .where(
-                *filters(MessageDebugEvent),
-                MessageDebugEvent.part.in_(ADDITIVE_TIMING_PARTS),
-            )
-            .group_by(MessageDebugEvent.part)
-            .order_by(desc(func.avg(MessageDebugEvent.latency_ms)))
-            .limit(MAX_DEBUG_TIMING_ROWS)
-        )
-    ).all()
-
+    tokens = (Usage.prompt_tokens, Usage.completion_tokens, Usage.total_tokens)
+    usage_columns = (func.count(Usage.id), *map(total, tokens))
+    in_context = Usage.feature.in_(CONTEXT_FEATURES)
+    totals = await grouped(Usage, None, *usage_columns, *(total(case((in_context, col), else_=0)) for col in tokens),
+                           order=None, limit=1)
+    usage_rows = {
+        key: [UsageRow(str(label), *(int(value) for value in values)) for label, *values in await grouped(
+            Usage, getattr(Usage, key), *usage_columns, order=func.sum(Usage.total_tokens), limit=limit,
+        )]
+        for key, limit in (("model", MAX_MODEL_ROWS), ("feature", MAX_CATEGORY_ROWS))
+    }
+    tool_rows = await grouped(
+        Tool, Tool.tool_name, func.count(Tool.id),
+        *(total(case((Tool.status == status, 1), else_=0)) for status in ("ok", "error", "empty")),
+        func.coalesce(func.avg(Tool.latency_ms), 0.0), order=func.count(Tool.id), limit=MAX_TOOL_ROWS,
+    )
+    timing_rows = await grouped(
+        Debug, Debug.part, func.count(Debug.id), func.coalesce(func.avg(Debug.latency_ms), 0.0),
+        func.coalesce(func.max(Debug.latency_ms), 0), where=(Debug.part.in_(ADDITIVE_TIMING_PARTS),),
+        order=func.avg(Debug.latency_ms), limit=MAX_DEBUG_TIMING_ROWS,
+    )
     return UsageLogsSnapshot(
-        totals[0],
-        *(int(value) for value in totals[1:7]),
-        model_rows=await usage_rows(UsageEvent.model, MAX_MODEL_ROWS),
-        category_rows=await usage_rows(UsageEvent.feature, MAX_CATEGORY_ROWS),
-        tool_rows=[
-            ToolRow(str(name), *(int(value or 0) for value in counts), round(float(avg or 0.0)))
-            for name, *counts, avg in tool_rows_raw
-        ],
-        debug_timing_rows=[
-            DebugTimingRow(str(part), int(count or 0), round(float(avg or 0.0)), int(peak or 0))
-            for part, count, avg, peak in debug_timing_rows_raw
-        ],
+        totals[0], *(int(value) for value in totals[1:7]),
+        model_rows=usage_rows["model"], category_rows=usage_rows["feature"],
+        tool_rows=[ToolRow(str(name), *(int(value or 0) for value in counts), round(float(avg or 0.0)))
+                   for name, *counts, avg in tool_rows],
+        debug_timing_rows=[DebugTimingRow(str(part), int(count or 0), round(float(avg or 0.0)), int(peak or 0))
+                           for part, count, avg, peak in timing_rows],
     )
 
 
-def format_usage_logs_report(
-    snapshot: UsageLogsSnapshot,
-    *,
-    window_label: str,
-    now: datetime | None = None,
+def format_usage_logs_report(snapshot: UsageLogsSnapshot, *, window_label: str, now: datetime | None = None) -> str:
+    s = snapshot
+    context_share = round(s.context_total_tokens / s.total_tokens * 100.0, 1) if s.total_tokens > 0 else 0.0
+    timing = {row.part: row for row in s.debug_timing_rows}
+    total_avg = timing["timing_total_ms"].avg_latency_ms if "timing_total_ms" in timing else 0
+    usage_headers = ("ev", "p", "c", "t")
+    sections: list[tuple[str | None, tuple[str, ...], list[tuple[object, ...]]]] = [
+        ("timing_ms (avg phases add to total)", ("phase", "avg", "share", "n"), [
+            (TIMING_LABELS.get(row.part, row.part.removesuffix("_ms")), row.avg_latency_ms,
+             f"{row.avg_latency_ms / total_avg * 100:.1f}%" if total_avg > 0 else "0%", row.event_count)
+            for row in (timing[part] for part in ADDITIVE_TIMING_PARTS if part in timing)
+        ]),
+        *((None, (name, *usage_headers), [
+            (label(row.label), row.event_count, _num(row.prompt_tokens), _num(row.completion_tokens), _num(row.total_tokens))
+            for row in rows
+        ]) for name, rows, label in (("model", s.model_rows, _compact_model_name),
+                                      ("feature", s.category_rows, lambda feature: FEATURE_LABELS.get(feature, feature)))),
+        (None, ("tool", "calls", "ok", "err", "empty", "avg_ms"), [
+            (TOOL_LABELS.get(row.tool_name, row.tool_name), row.event_count, row.ok_count, row.error_count,
+             row.empty_count, row.avg_latency_ms) for row in s.tool_rows
+        ]),
+    ]
+    lines = [
+        f"Usage logs for `{window_label}`", "```text",
+        f"llm ev={_num(s.usage_event_count)} p={_num(s.prompt_tokens)} c={_num(s.completion_tokens)} t={_num(s.total_tokens)}",
+        f"ctx t={_num(s.context_total_tokens)} ({context_share}%) "
+        f"p={_num(s.context_prompt_tokens)} c={_num(s.context_completion_tokens)}",
+    ]
+    for title, headers, rows in sections:
+        lines.extend([""] + ([title] if title else []))
+        if not rows:
+            lines.extend([" | ".join(headers), "(none)"])
+            continue
+        cells = [headers, *(tuple(text if len(text := str(value)) <= 30 else text[:30].rstrip() for value in row)
+                            for row in rows)]
+        widths = [max(len(row[index]) for row in cells) for index in range(len(headers))]
+        lines.extend(" | ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip() for row in cells)
+    rendered = "\n".join(lines + ["```"]).strip()
+    return rendered if len(rendered) <= LOG_REPORT_LIMIT else rendered[: LOG_REPORT_LIMIT - 8].rstrip() + "\n...\n```"
+
+
+async def usage_logs_report(
+    database: Any, *, since: datetime, guild_id: int | None, window_label: str, now: datetime | None = None,
 ) -> str:
-    context_share = (
-        round((snapshot.context_total_tokens / snapshot.total_tokens) * 100.0, 1)
-        if snapshot.total_tokens > 0
-        else 0.0
-    )
-    lines: list[str] = [
-        f"Usage logs for `{window_label}`",
-        "```text",
-        f"llm ev={_num(snapshot.usage_event_count)} p={_num(snapshot.prompt_tokens)} "
-        f"c={_num(snapshot.completion_tokens)} t={_num(snapshot.total_tokens)}",
-        f"ctx t={_num(snapshot.context_total_tokens)} ({context_share}%) "
-        f"p={_num(snapshot.context_prompt_tokens)} c={_num(snapshot.context_completion_tokens)}",
-    ]
-    timing_by_part = {row.part: row for row in snapshot.debug_timing_rows}
-    total_timing = timing_by_part.get("timing_total_ms")
-    total_avg = total_timing.avg_latency_ms if total_timing is not None else 0
-    lines.extend(_format_section(
-        "timing_ms (avg phases add to total)",
-        ("phase", "avg", "share", "n"),
-        [(_compact_timing_name(row.part), row.avg_latency_ms,
-          _timing_share(row.avg_latency_ms, total_avg), row.event_count)
-         for row in (timing_by_part[p] for p in ADDITIVE_TIMING_PARTS if p in timing_by_part)],
-    ))
-    for name, rows, compact in (
-        ("model", snapshot.model_rows, _compact_model_name),
-        ("feature", snapshot.category_rows, _compact_feature_name),
-    ):
-        lines.extend(_format_section(
-            None, (name, "ev", "p", "c", "t"),
-            [(compact(row.label), row.event_count, _num(row.prompt_tokens),
-              _num(row.completion_tokens), _num(row.total_tokens)) for row in rows],
-        ))
-    lines.extend(_format_section(
-        None,
-        ("tool", "calls", "ok", "err", "empty", "avg_ms"),
-        [(_compact_tool_name(row.tool_name), row.event_count, row.ok_count, row.error_count,
-          row.empty_count, row.avg_latency_ms) for row in snapshot.tool_rows],
-    ))
-    lines.append("```")
-
-    rendered = "\n".join(lines).strip()
-    if len(rendered) <= LOG_REPORT_LIMIT:
-        return rendered
-    return rendered[: LOG_REPORT_LIMIT - 8].rstrip() + "\n...\n```"
-
-
-def _format_section(
-    title: str | None,
-    headers: tuple[str, ...],
-    rows: list[tuple[object, ...]],
-) -> list[str]:
-    lines = [""]
-    if title:
-        lines.append(title)
-    if not rows:
-        lines.append(" | ".join(headers))
-        lines.append("(none)")
-        return lines
-    rendered_rows = [tuple(_format_cell(value) for value in row) for row in rows]
-    widths = [
-        max(len(header), *(len(row[index]) for row in rendered_rows))
-        for index, header in enumerate(headers)
-    ]
-    lines.append(_format_aligned_row(headers, widths))
-    for row in rendered_rows:
-        lines.append(_format_aligned_row(row, widths))
-    return lines
-
-
-def _format_cell(value: object, limit: int = 30) -> str:
-    text = str(value)
-    if len(text) > limit:
-        return text[:limit].rstrip()
-    return text
-
-
-def _format_aligned_row(values: tuple[str, ...], widths: list[int]) -> str:
-    return " | ".join(value.ljust(width) for value, width in zip(values, widths)).rstrip()
+    async with database.session() as session:
+        snapshot = await build_usage_logs_snapshot(session, since=since, guild_id=guild_id)
+    return format_usage_logs_report(snapshot, window_label=window_label, now=now)
 
 
 def _num(value: int) -> str:
     return f"{value:,}"
 
 
-def _compact_timing_name(part: str) -> str:
-    return TIMING_LABELS.get(part, part.removesuffix("_ms"))
+def _compact_model_name(model: str) -> str:
+    normalized = (model or "").strip()
+    if not normalized:
+        return "(unknown)"
+    lowered = normalized.casefold()
+    if not lowered.startswith("https://clarifai.com/"):
+        return normalized
+    marker = lowered.find("/models/")
+    name = normalized[marker + len("/models/"):].split("/", 1)[0] if marker >= 0 else normalized.rsplit("/", 1)[-1]
+    compact = re.sub(r"(?<=\d)_(?=\d)", ".", name.strip().casefold()).replace("_", "-")
+    return f"clarif {compact}" if compact else "clarif"
 
 
-def _timing_share(value: int, total: int) -> str:
-    if total <= 0:
-        return "0%"
-    return f"{(value / total) * 100:.1f}%"
-
-
-def _compact_feature_name(feature: str) -> str:
-    return FEATURE_LABELS.get(feature, feature)
-
-
-def _compact_tool_name(tool_name: str) -> str:
-    return TOOL_LABELS.get(tool_name, tool_name)
+def _resolve_window(*, period: str, hours: int | None, now: datetime) -> tuple[datetime, str]:
+    if period == "week":
+        return now - timedelta(days=7), "last 7d"
+    window_hours = (hours or 24) if period == "custom" else 24
+    return now - timedelta(hours=window_hours), f"last {window_hours}h"
 
 
 def register_logs_command(bot: Any, *, guild: Any = None) -> None:
@@ -327,13 +218,7 @@ def register_logs_command(bot: Any, *, guild: Any = None) -> None:
         period="Window preset: day, week, or custom",
         hours="Used only when period is `custom` (1-720)",
     )
-    @app_commands.choices(
-        period=[
-            app_commands.Choice(name="day", value="day"),
-            app_commands.Choice(name="week", value="week"),
-            app_commands.Choice(name="custom", value="custom"),
-        ],
-    )
+    @app_commands.choices(period=[app_commands.Choice(name=name, value=name) for name in ("day", "week", "custom")])
     async def logs_command(
         interaction: discord.Interaction,
         period: str = "day",
@@ -341,46 +226,8 @@ def register_logs_command(bot: Any, *, guild: Any = None) -> None:
     ) -> None:
         if not await require_guild_manager(interaction, "view logs"):
             return
-
         now = datetime.now(timezone.utc)
         since, window_label = _resolve_window(period=period, hours=hours, now=now)
-        async with bot.database.session() as session:
-            snapshot = await build_usage_logs_snapshot(session, since=since, guild_id=interaction.guild.id)
-        report = format_usage_logs_report(snapshot, window_label=window_label, now=now)
+        report = await usage_logs_report(bot.database, since=since, guild_id=interaction.guild.id,
+                                         window_label=window_label, now=now)
         await interaction.response.send_message(report, ephemeral=True)
-
-
-def _compact_model_name(model: str) -> str:
-    normalized = (model or "").strip()
-    if not normalized:
-        return "(unknown)"
-    lower_value = normalized.casefold()
-    prefix = "https://clarifai.com/"
-    if lower_value.startswith(prefix):
-        marker = "/models/"
-        marker_index = lower_value.find(marker)
-        if marker_index >= 0:
-            start = marker_index + len(marker)
-            tail = normalized[start:]
-            model_name = tail.split("/", 1)[0]
-        else:
-            model_name = normalized.rsplit("/", 1)[-1]
-        compact = model_name.strip().casefold()
-        compact = re.sub(r"(?<=\d)_(?=\d)", ".", compact)
-        compact = compact.replace("_", "-")
-        return f"clarif {compact}" if compact else "clarif"
-    return normalized
-
-
-def _resolve_window(
-    *,
-    period: str,
-    hours: int | None,
-    now: datetime,
-) -> tuple[datetime, str]:
-    if period == "week":
-        return now - timedelta(days=7), "last 7d"
-    if period == "custom":
-        custom_hours = hours or 24
-        return now - timedelta(hours=custom_hours), f"last {custom_hours}h"
-    return now - timedelta(hours=24), "last 24h"

@@ -12,7 +12,7 @@ from nycti.agent import AgentRequest
 from nycti.bot_support import BENCHMARK_USER_ID, BENCHMARK_USER_NAME
 from nycti.runtime import isolated_agent
 from nycti.timing import elapsed_ms
-from nycti.usage import build_additive_timing_metrics
+from nycti.timing import build_additive_timing_metrics
 
 
 def main() -> None:

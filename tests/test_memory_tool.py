@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import unittest
 
 from nycti.chat.run_state import ToolStatus
-from nycti.chat.tools.memory import MemoryToolMixin
-from nycti.chat.tools.parsing import parse_memory_search_arguments
+from nycti.chat.tools.memory import memory_search
+from nycti.chat.tools.parsing import MemorySearchToolArguments, parse_memory_search_arguments
 
 
 class MemorySearchParsingTests(unittest.TestCase):
@@ -59,12 +59,14 @@ class ModelCallableMemorySearchTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = _MemoryExecutor(service)
 
-        result = await executor._execute_memory_search_tool(
-            requester_user_id=10,
-            guild_id=99,
-            query="keyboard firmware",
-            owner_user_ids=None,
-            visibility_scopes=("private", "guild_shared"),
+        result = await memory_search(
+            executor,
+            MemorySearchToolArguments(
+                query="keyboard firmware",
+                owner_user_ids=None,
+                visibility_scopes=("private", "guild_shared"),
+            ),
+            SimpleNamespace(user_id=10, guild_id=99),
         )
 
         self.assertEqual(ToolStatus.OK, result.status)
@@ -78,12 +80,14 @@ class ModelCallableMemorySearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_visible_set_does_not_hint_at_hidden_memories(self) -> None:
         executor = _MemoryExecutor(_MemoryService([]))
 
-        result = await executor._execute_memory_search_tool(
-            requester_user_id=10,
-            guild_id=99,
-            query="secret project",
-            owner_user_ids=(20,),
-            visibility_scopes=("private",),
+        result = await memory_search(
+            executor,
+            MemorySearchToolArguments(
+                query="secret project",
+                owner_user_ids=(20,),
+                visibility_scopes=("private",),
+            ),
+            SimpleNamespace(user_id=10, guild_id=99),
         )
 
         self.assertEqual(ToolStatus.EMPTY, result.status)
@@ -117,7 +121,7 @@ class _MemoryService:
         return self.memories
 
 
-class _MemoryExecutor(MemoryToolMixin):
+class _MemoryExecutor:
     def __init__(self, service: _MemoryService) -> None:
         self.database = _Database()
         self.memory_service = service
