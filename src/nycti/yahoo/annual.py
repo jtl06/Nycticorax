@@ -8,11 +8,7 @@ from nycti.yahoo.models import YahooAnnualPerformance, YahooAnnualPerformanceYea
 
 
 def parse_annual_performance(
-    requested_symbol: str,
-    payload: Mapping[str, object],
-    *,
-    start_year: int,
-    now: datetime,
+    requested_symbol: str, payload: Mapping[str, object], *, start_year: int, now: datetime,
 ) -> YahooAnnualPerformance:
     result = _chart_result(payload)
     meta = result.get("meta")
@@ -33,19 +29,14 @@ def parse_annual_performance(
         prior_points = [(date, close) for date, close in points if date.year < year]
         start_date, start_price = prior_points[-1] if prior_points else year_points[0]
         end_date, end_price = year_points[-1]
-        years.append(
-            YahooAnnualPerformanceYear(
-                year=year,
-                start_date=start_date.isoformat(),
-                end_date=end_date.isoformat(),
-                start_price=start_price,
-                end_price=end_price,
-                price_change_percent=(end_price / start_price - 1) * 100,
-                distributions_per_share=distributions.get(year, 0.0),
-                distribution_percent_of_start=distributions.get(year, 0.0) / start_price * 100,
-                partial_year=not prior_points or year == local_now.year,
-            )
-        )
+        paid = distributions.get(year, 0.0)
+        years.append(YahooAnnualPerformanceYear(
+            year=year, start_date=start_date.isoformat(), end_date=end_date.isoformat(),
+            start_price=start_price, end_price=end_price,
+            price_change_percent=(end_price / start_price - 1) * 100,
+            distributions_per_share=paid, distribution_percent_of_start=paid / start_price * 100,
+            partial_year=not prior_points or year == local_now.year,
+        ))
     if not years:
         raise ValueError("Yahoo Finance returned no annual performance rows.")
     symbol = str(meta.get("symbol", "")).strip() or requested_symbol
@@ -60,11 +51,7 @@ def parse_annual_performance(
 
 
 def format_annual_performance(performance: YahooAnnualPerformance) -> str:
-    alias = (
-        f" (Yahoo symbol {performance.symbol})"
-        if performance.symbol != performance.requested_symbol
-        else ""
-    )
+    alias = f" (Yahoo symbol {performance.symbol})" if performance.symbol != performance.requested_symbol else ""
     lines = [
         f"Yahoo Finance annual performance for {performance.requested_symbol}{alias}",
         "Method: price change uses prior calendar-year final close to each year-end close; "
@@ -82,61 +69,47 @@ def format_annual_performance(performance: YahooAnnualPerformance) -> str:
     return "\n".join(lines)
 
 
+def _sequence(value: object) -> Sequence | None:
+    return value if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) else None
+
+
 def _chart_result(payload: Mapping[str, object]) -> Mapping[str, object]:
     chart = payload.get("chart")
     if not isinstance(chart, Mapping):
         raise ValueError("Yahoo Finance response did not include chart data.")
     if chart.get("error"):
         raise ValueError(str(chart["error"]))
-    results = chart.get("result")
-    if not isinstance(results, Sequence) or isinstance(results, (str, bytes)) or not results:
+    results = _sequence(chart.get("result"))
+    if not results:
         raise ValueError("Yahoo Finance chart response did not include a result.")
-    result = results[0]
-    if not isinstance(result, Mapping):
+    if not isinstance(results[0], Mapping):
         raise ValueError("Yahoo Finance chart result had an unexpected shape.")
-    return result
+    return results[0]
 
 
-def _daily_closes(
-    result: Mapping[str, object],
-    exchange_timezone: ZoneInfo,
-) -> list[tuple[date, float]]:
-    timestamps = result.get("timestamp")
+def _daily_closes(result: Mapping[str, object], exchange_timezone: ZoneInfo) -> list[tuple[date, float]]:
     indicators = result.get("indicators")
-    if not isinstance(timestamps, Sequence) or isinstance(timestamps, (str, bytes)):
+    quotes = _sequence(indicators.get("quote")) if isinstance(indicators, Mapping) else None
+    quote = quotes[0] if quotes else None
+    timestamps = _sequence(result.get("timestamp"))
+    closes = _sequence(quote.get("close")) if isinstance(quote, Mapping) else None
+    if timestamps is None or closes is None:
         return []
-    if not isinstance(indicators, Mapping):
-        return []
-    quotes = indicators.get("quote")
-    if not isinstance(quotes, Sequence) or isinstance(quotes, (str, bytes)) or not quotes:
-        return []
-    quote = quotes[0]
-    closes = quote.get("close") if isinstance(quote, Mapping) else None
-    if not isinstance(closes, Sequence) or isinstance(closes, (str, bytes)):
-        return []
-    points: list[tuple[date, float]] = []
-    for raw_timestamp, raw_close in zip(timestamps, closes):
-        if not isinstance(raw_timestamp, (int, float)) or not isinstance(raw_close, (int, float)):
-            continue
-        date = datetime.fromtimestamp(raw_timestamp, tz=timezone.utc).astimezone(exchange_timezone).date()
-        points.append((date, float(raw_close)))
-    return sorted(points)
+    return sorted(
+        (datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(exchange_timezone).date(), float(close))
+        for stamp, close in zip(timestamps, closes)
+        if isinstance(stamp, (int, float)) and isinstance(close, (int, float))
+    )
 
 
-def _annual_distributions(
-    result: Mapping[str, object],
-    exchange_timezone: ZoneInfo,
-) -> dict[int, float]:
+def _annual_distributions(result: Mapping[str, object], exchange_timezone: ZoneInfo) -> dict[int, float]:
     events = result.get("events")
     dividends = events.get("dividends") if isinstance(events, Mapping) else None
     if not isinstance(dividends, Mapping):
         return {}
     totals: dict[int, float] = {}
     for event in dividends.values():
-        if not isinstance(event, Mapping):
-            continue
-        timestamp = event.get("date")
-        amount = event.get("amount")
+        timestamp, amount = (event.get("date"), event.get("amount")) if isinstance(event, Mapping) else (None, None)
         if not isinstance(timestamp, (int, float)) or not isinstance(amount, (int, float)):
             continue
         year = datetime.fromtimestamp(timestamp, tz=timezone.utc).astimezone(exchange_timezone).year

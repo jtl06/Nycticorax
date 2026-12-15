@@ -17,6 +17,7 @@ from nycti.twelvedata.formatting import (
 from nycti.twelvedata.models import (
     TwelveDataAPIKeyMissingError,
     TwelveDataHTTPError,
+    TwelveDataRateLimitError,
     TwelveDataQuote,
     TwelveDataPriceExtrema,
     TwelveDataSymbolMatch,
@@ -200,6 +201,16 @@ class TwelveDataProcessingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TwelveDataClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_http_429_stops_followup_history_requests(self) -> None:
+        client = TwelveDataClient("twelve-key")
+        error = HTTPError("https://example.com", 429, "Too Many Requests", {}, BytesIO(b"busy"))
+        with patch("nycti.market_transport.urlopen", side_effect=error) as fetch:
+            with self.assertRaises(TwelveDataRateLimitError):
+                await client.get_market_quote("AMD")
+            with self.assertRaisesRegex(TwelveDataRateLimitError, "cooldown"):
+                await client.get_price_history("NVDA", interval="1day", outputsize=5)
+        fetch.assert_called_once()
+
     async def test_get_market_quote_returns_structured_quote(self) -> None:
         captured_urls: list[str] = []
 
@@ -328,7 +339,7 @@ class TwelveDataClientTests(unittest.IsolatedAsyncioTestCase):
 
     def test_fetch_json_sync_wraps_url_errors(self) -> None:
         client = TwelveDataClient("twelve-key")
-        with patch("nycti.twelvedata.client.urlopen", side_effect=URLError("boom")):
+        with patch("nycti.market_transport.urlopen", side_effect=URLError("boom")):
             with self.assertRaises(TwelveDataHTTPError):
                 client._fetch_json_sync("https://example.com")
 
@@ -360,7 +371,7 @@ class TwelveDataClientTests(unittest.IsolatedAsyncioTestCase):
             return _Response()
 
         client = TwelveDataClient("twelve-key")
-        with patch("nycti.twelvedata.client.urlopen", side_effect=fake_urlopen):
+        with patch("nycti.market_transport.urlopen", side_effect=fake_urlopen):
             client._fetch_json_sync("https://example.com")
 
         assert captured_request is not None
@@ -382,7 +393,7 @@ class TwelveDataClientTests(unittest.IsolatedAsyncioTestCase):
             fp=BytesIO(payload),
         )
         client = TwelveDataClient("twelve-key")
-        with patch("nycti.twelvedata.client.urlopen", side_effect=error):
+        with patch("nycti.market_transport.urlopen", side_effect=error):
             with self.assertRaises(TwelveDataHTTPError) as raised:
                 client._fetch_json_sync("https://example.com")
         self.assertEqual(

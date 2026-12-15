@@ -37,9 +37,8 @@ class QuoteRow:
     def render(self, *, include_timestamps: bool = False) -> str:
         if self.price is None:
             return f"- {self.symbol}: unavailable ({self.unavailable or 'no usable quote'})."
-        direction = "\U0001f7e2" if self.percent is not None and self.percent > 0 else (
-            "\U0001f534" if self.percent is not None and self.percent < 0 else "\u26aa"
-        )
+        move = self.percent or 0
+        direction = "\U0001f7e2" if move > 0 else "\U0001f534" if move < 0 else "\u26aa"
         basis = self.basis if include_timestamps else self.basis.replace("regular close", "close")
         if _finite(self.reference_price) and self.reference_price > 0:
             reference = f"{self.reference_price:,.2f}"
@@ -67,10 +66,7 @@ class MarketReport:
     def render(self, *, include_timestamps: bool = False) -> str:
         label = SESSION_LABELS.get(self.requested_session, "latest available")
         header = f"Quotes ({label}):" if include_timestamps else "Quotes:"
-        rendered = header + "\n" + "\n".join(
-            row.render(include_timestamps=include_timestamps) for row in self.rows
-        )
-        return rendered
+        return header + "\n" + "\n".join(row.render(include_timestamps=include_timestamps) for row in self.rows)
 
 
 def _finite(value: object) -> TypeGuard[float | int]:
@@ -165,25 +161,22 @@ def _regular_row(
             and primary_time.date() > datetime.fromtimestamp(yahoo.regular_timestamp, timezone.utc).date()
         )
         if not newer_primary_day and regular_stamp and _finite(yahoo.regular_price) and yahoo.regular_price > 0:
-            return QuoteRow(
-                symbol, yahoo.regular_price, _currency(yahoo.currency),
-                _percent(yahoo.regular_price, yahoo.regular_previous_close, yahoo.regular_percent_change),
-                "regular" if yahoo.market_state == "REGULAR" else "last regular",
-                "vs prev close", regular_stamp, "Yahoo",
-                reference_price=yahoo.regular_previous_close,
-            )
+            return _session_row(symbol, yahoo.regular_price, yahoo.currency, yahoo.regular_previous_close,
+                                yahoo.regular_percent_change, yahoo.market_state == "REGULAR", regular_stamp, "Yahoo")
     if primary is not None and primary.symbol.upper() == symbol.upper() and _finite(primary.close) and primary.close > 0:
         stamp = primary_time.isoformat(sep=" ") if primary_time else "time unavailable"
         if primary_time and len(primary.datetime or "") <= 10:
             stamp = primary_time.date().isoformat() + " (time unavailable)"
-        return QuoteRow(
-            symbol, primary.close, _currency(primary.currency),
-            _percent(primary.close, primary.previous_close, primary.percent_change),
-            "regular" if primary.is_market_open else "last regular",
-            "vs prev close", stamp, "Twelve Data",
-            reference_price=primary.previous_close,
-        )
+        return _session_row(symbol, primary.close, primary.currency, primary.previous_close,
+                            primary.percent_change, bool(primary.is_market_open), stamp, "Twelve Data")
     return QuoteRow(symbol, unavailable="providers returned no matching price")
+
+
+def _session_row(symbol: str, price: float, currency: str | None, previous: float | None, supplied: float | None,
+                 is_open: bool, stamp: str, source: str) -> QuoteRow:
+    """Normalize either provider's regular-session values into one display row."""
+    return QuoteRow(symbol, price, _currency(currency), _percent(price, previous, supplied),
+                    "regular" if is_open else "last regular", "vs prev close", stamp, source, reference_price=previous)
 
 
 REPORT_TIMEOUT_SECONDS = 20.0

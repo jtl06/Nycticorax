@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-import gzip
 import html
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, time, timedelta, timezone
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote_plus, urlencode
-from urllib.request import Request
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from nycti.http_tls import urlopen
+from nycti.market_transport import read_json, read_url
+from nycti.market_transport import clean_text as _clean_optional_text, coerce_float as _coerce_float
+from nycti.market_transport import coerce_int as _coerce_int, require_symbol
 from nycti.yahoo.annual import parse_annual_performance
+from nycti.yahoo.formatting import yahoo_extended_hours_from_snapshot
 from nycti.yahoo.quote_cache import QuotePageCache
 from nycti.yahoo.history import parse_history
 from nycti.yahoo.models import (
@@ -27,6 +27,22 @@ YAHOO_FINANCE_PAGE_BASE_URL = "https://finance.yahoo.com"
 YAHOO_FINANCE_USER_AGENT = "Mozilla/5.0"
 EXTENDED_MARKET_STATES = {"PRE", "PREPRE", "POST", "POSTPOST"}
 DEFAULT_EXCHANGE_TIMEZONE = "America/New_York"
+# Quote-page keys normalized into a snapshot; the cache retains only these, never page HTML.
+_SNAPSHOT_FLOATS = {
+    "regular_price": "regularMarketPrice", "regular_previous_close": "regularMarketPreviousClose",
+    "regular_change": "regularMarketChange", "regular_percent_change": "regularMarketChangePercent",
+    "market_cap": "marketCap", "shares_outstanding": "sharesOutstanding",
+    "implied_shares_outstanding": "impliedSharesOutstanding",
+}
+_EXTENDED_FIELDS = (
+    ("overnight", "overnightMarketPrice", "overnightMarketTime"),
+    ("pre", "preMarketPrice", "preMarketTime"),
+    ("post", "postMarketPrice", "postMarketTime"),
+)
+_RETAINED_FIELDS = (
+    "symbol", "currency", "fullExchangeName", "exchange", "exchangeTimezoneName", "marketState", "regularMarketTime",
+    *_SNAPSHOT_FLOATS.values(), *(key for _, *keys in _EXTENDED_FIELDS for key in keys),
+)
 
 
 class YahooFinanceClient:
@@ -53,8 +69,7 @@ class YahooFinanceClient:
     async def get_price_history(self, symbol: str, *, interval: str = "1day", outputsize: int = 5,
                                 start_date: str | None = None, end_date: str | None = None,
                                 full_history: bool = False):
-        requested = _normalize_symbol(symbol)
-        normalized = {"SPX": "^GSPC"}.get(requested, requested)
+        normalized = _chart_symbol(_normalize_symbol(symbol))
         intervals = {"1day": "1d", "1min": "1m", "5min": "5m", "15min": "15m", "30min": "30m", "1h": "1h"}
         # Basket returns need the comparison close plus up to a year of daily bars.
         # The ordinary recent-candles tool remains limited to 30.
@@ -90,9 +105,8 @@ class YahooFinanceClient:
             padding = timedelta(days=1) if interval == "1day" else timedelta(0)
             params = {"period1": max(0, int((start - padding).timestamp())), "period2": int((end + padding).timestamp()),
                       "interval": intervals[interval], "includePrePost": "false"}
-            url = f"{self.base_url}/v8/finance/chart/{quote_plus(normalized)}?{urlencode(params)}"
             async with self._history_slots:
-                payload = await asyncio.to_thread(self._fetch_json, url)
+                payload = await self._chart(normalized, params)
             try:
                 series = parse_history(normalized, payload, interval=interval, start=start, end=end, outputsize=outputsize)
             except (ValueError, KeyError, OverflowError, OSError) as exc:
@@ -111,17 +125,8 @@ class YahooFinanceClient:
                 return _extended_hours_from_snapshot(snapshot)
             except (YahooFinanceDataError, YahooFinanceHTTPError, YahooFinanceNoExtendedHoursError):
                 pass
-        params = {
-            "range": "1d",
-            "interval": "1m",
-            "includePrePost": "true",
-            "events": "div,splits",
-        }
-        url = f"{self.base_url}/v8/finance/chart/{quote_plus(normalized_symbol)}?{urlencode(params)}"
-        payload = await asyncio.to_thread(self._fetch_json, url)
-        if not isinstance(payload, Mapping):
-            raise YahooFinanceDataError("Yahoo Finance chart response had an unexpected shape.")
-        return _parse_extended_hours_quote(normalized_symbol, payload)
+        params = {"range": "1d", "interval": "1m", "includePrePost": "true", "events": "div,splits"}
+        return _parse_extended_hours_quote(normalized_symbol, await self._chart(normalized_symbol, params))
 
     async def get_market_snapshot(self, symbol: str) -> YahooMarketSnapshot:
         normalized_symbol = _normalize_symbol(symbol)
@@ -133,220 +138,94 @@ class YahooFinanceClient:
             result = _quote_page_result(normalized_symbol, page_text)
             if str(result.get("symbol", "")).strip().upper() != normalized_symbol:
                 raise YahooFinanceDataError("Yahoo Finance returned a different quote symbol.")
-            # Retain only snapshot inputs, never the full HTML or unrelated page metadata.
-            fields = (
-                "symbol", "currency", "fullExchangeName", "exchange", "exchangeTimezoneName", "marketState",
-                "regularMarketPrice", "regularMarketPreviousClose", "regularMarketChange",
-                "regularMarketChangePercent", "regularMarketTime", "marketCap", "sharesOutstanding",
-                "impliedSharesOutstanding", "overnightMarketPrice", "overnightMarketTime",
-                "preMarketPrice", "preMarketTime", "postMarketPrice", "postMarketTime",
-            )
-            return {key: result[key] for key in fields if key in result}
+            return {key: result[key] for key in _RETAINED_FIELDS if key in result}
 
         result = await self._quote_cache.get(normalized_symbol, load)
         return _snapshot_from_quote_result(normalized_symbol, result, now=self._now())
 
-    async def get_annual_performance(
-        self,
-        symbol: str,
-        *,
-        start_year: int,
-    ) -> YahooAnnualPerformance:
+    async def get_annual_performance(self, symbol: str, *, start_year: int) -> YahooAnnualPerformance:
         requested_symbol = _normalize_symbol(symbol)
-        normalized_symbol = {"SPX": "^GSPC"}.get(requested_symbol, requested_symbol)
         now = self._now()
-        period_start = datetime(start_year - 1, 12, 1, tzinfo=timezone.utc)
         params = {
-            "period1": int(period_start.timestamp()),
+            "period1": int(datetime(start_year - 1, 12, 1, tzinfo=timezone.utc).timestamp()),
             "period2": int((now + timedelta(days=1)).timestamp()),
-            "interval": "1d",
-            "events": "div",
-            "includeAdjustedClose": "true",
+            "interval": "1d", "events": "div", "includeAdjustedClose": "true",
         }
-        url = f"{self.base_url}/v8/finance/chart/{quote_plus(normalized_symbol)}?{urlencode(params)}"
+        payload = await self._chart(_chart_symbol(requested_symbol), params)
+        try:
+            return parse_annual_performance(requested_symbol, payload, start_year=start_year, now=now)
+        except ValueError as exc:
+            raise YahooFinanceDataError(str(exc)) from exc
+
+    async def _chart(self, symbol: str, params: Mapping[str, object]) -> Mapping[str, object]:
+        url = f"{self.base_url}/v8/finance/chart/{quote_plus(symbol)}?{urlencode(params)}"
         payload = await asyncio.to_thread(self._fetch_json, url)
         if not isinstance(payload, Mapping):
             raise YahooFinanceDataError("Yahoo Finance chart response had an unexpected shape.")
-        try:
-            return parse_annual_performance(
-                requested_symbol,
-                payload,
-                start_year=start_year,
-                now=now,
-            )
-        except ValueError as exc:
-            raise YahooFinanceDataError(str(exc)) from exc
+        return payload
 
     def _quote_page_url(self, symbol: str) -> str:
         return f"{self.page_base_url}/quote/{quote_plus(symbol)}/"
 
     def _fetch_json_sync(self, url: str) -> object:
-        request = Request(
-            url,
-            method="GET",
-            headers={
-                "Accept": "application/json",
-                "User-Agent": YAHOO_FINANCE_USER_AGENT,
-            },
-        )
-        try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
-                raw = response.read()
-                charset = response.headers.get_content_charset() or "utf-8"
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-            message = detail or f"Yahoo Finance request failed with HTTP {exc.code}."
-            raise YahooFinanceHTTPError(message) from exc
-        except URLError as exc:
-            reason = getattr(exc, "reason", exc)
-            raise YahooFinanceHTTPError(f"Yahoo Finance request failed: {reason}.") from exc
-        if not raw:
-            raise YahooFinanceDataError("Yahoo Finance response was empty.")
-        try:
-            text = raw.decode(charset)
-        except UnicodeDecodeError as exc:
-            raise YahooFinanceDataError("Yahoo Finance response was not valid text.") from exc
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise YahooFinanceDataError("Yahoo Finance response was not valid JSON.") from exc
+        return read_json(url, {"Accept": "application/json", "User-Agent": YAHOO_FINANCE_USER_AGENT},
+                         **self._read_options("Yahoo Finance"))
 
     def _fetch_text_sync(self, url: str) -> str:
-        request = Request(
-            url,
-            method="GET",
-            headers={
-                "Accept": "text/html,application/xhtml+xml",
-                "Accept-Encoding": "gzip",
-                "User-Agent": YAHOO_FINANCE_USER_AGENT,
-            },
-        )
-        try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
-                raw = response.read()
-                encoding = response.headers.get("Content-Encoding", "")
-                charset = response.headers.get_content_charset() or "utf-8"
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-            message = detail or f"Yahoo Finance page request failed with HTTP {exc.code}."
-            raise YahooFinanceHTTPError(message) from exc
-        except URLError as exc:
-            reason = getattr(exc, "reason", exc)
-            raise YahooFinanceHTTPError(f"Yahoo Finance page request failed: {reason}.") from exc
-        if not raw:
-            raise YahooFinanceDataError("Yahoo Finance page response was empty.")
-        if encoding.casefold() == "gzip":
-            raw = gzip.decompress(raw)
-        try:
-            return raw.decode(charset)
-        except UnicodeDecodeError as exc:
-            raise YahooFinanceDataError("Yahoo Finance page response was not valid text.") from exc
+        headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Encoding": "gzip",
+                   "User-Agent": YAHOO_FINANCE_USER_AGENT}
+        return read_url(url, headers, gzip_ok=True, **self._read_options("Yahoo Finance page"))
+
+    def _read_options(self, label: str) -> dict:
+        def http_error(code: int | None, detail: str) -> Exception:
+            return YahooFinanceHTTPError(detail or f"{label} request failed with HTTP {code}.")
+        return {"timeout": self.timeout_seconds, "label": label, "http_error": http_error,
+                "data_error": YahooFinanceDataError}
 
 
-def _parse_quote_page_extended_hours_quote(
-    symbol: str,
-    page_text: str,
-    *,
-    now: datetime | None = None,
-) -> YahooExtendedHoursQuote:
-    snapshot = _parse_quote_page_market_snapshot(symbol, page_text, now=now)
-    return _extended_hours_from_snapshot(snapshot)
+def _chart_symbol(symbol: str) -> str:
+    return {"SPX": "^GSPC"}.get(symbol, symbol)
 
 
 def _extended_hours_from_snapshot(snapshot: YahooMarketSnapshot) -> YahooExtendedHoursQuote:
-    if (
-        snapshot.extended_session is not None
-        and snapshot.extended_price is not None
-        and snapshot.extended_timestamp is not None
-    ):
-        return YahooExtendedHoursQuote(
-            symbol=snapshot.symbol,
-            price=snapshot.extended_price,
-            timestamp=snapshot.extended_timestamp,
-            session=snapshot.extended_session,
-            currency=snapshot.currency,
-            exchange_name=snapshot.exchange_name,
-            timezone_name=snapshot.timezone_name,
-            market_state=snapshot.market_state,
-            regular_price=snapshot.regular_price,
-            regular_previous_close=snapshot.regular_previous_close,
-            regular_change=snapshot.regular_change,
-            regular_percent_change=snapshot.regular_percent_change,
-            regular_timestamp=snapshot.regular_timestamp,
-        )
-    raise YahooFinanceNoExtendedHoursError("Yahoo Finance page did not return a current 24h/pre/post-market price.")
+    quote = yahoo_extended_hours_from_snapshot(snapshot)
+    if quote is None:
+        raise YahooFinanceNoExtendedHoursError("Yahoo Finance page did not return a current 24h/pre/post-market price.")
+    return quote
 
 
-def _parse_quote_page_market_snapshot(
-    symbol: str,
-    page_text: str,
-    *,
-    now: datetime | None = None,
-) -> YahooMarketSnapshot:
-    result = _quote_page_result(symbol, page_text)
-    return _snapshot_from_quote_result(symbol, result, now=now)
+def _parse_quote_page_market_snapshot(symbol: str, page_text: str, *, now: datetime | None = None) -> YahooMarketSnapshot:
+    return _snapshot_from_quote_result(symbol, _quote_page_result(symbol, page_text), now=now)
 
 
 def _snapshot_from_quote_result(
     symbol: str, result: Mapping[str, object], *, now: datetime | None = None,
 ) -> YahooMarketSnapshot:
     market_state = _clean_optional_text(result.get("marketState"))
-    candidates = _quote_page_candidates(result)
+    candidates = [
+        (session, price, stamp) for session, price_key, time_key in _EXTENDED_FIELDS
+        if (price := _coerce_float(result.get(price_key))) is not None
+        and (stamp := _coerce_int(result.get(time_key))) is not None
+    ]
     preferred_sessions = _preferred_quote_page_sessions_for_time(result, now)
-    if preferred_sessions is None:
-        preferred_sessions = _preferred_quote_page_sessions_for_market_state(market_state)
+    if preferred_sessions is None and (state_session := _state_session(market_state)) is not None:
+        preferred_sessions = {state_session}
     if preferred_sessions is not None:
-        candidates = [
-            candidate for candidate in candidates if candidate[0] in preferred_sessions
-        ]
+        candidates = [candidate for candidate in candidates if candidate[0] in preferred_sessions]
     selected = max(candidates, key=lambda candidate: candidate[2]) if candidates else None
     return YahooMarketSnapshot(
         symbol=str(result.get("symbol", "")).strip() or symbol,
         currency=_clean_optional_text(result.get("currency")),
-        exchange_name=_clean_optional_text(
-            result.get("fullExchangeName") or result.get("exchange")
-        ),
+        exchange_name=_clean_optional_text(result.get("fullExchangeName") or result.get("exchange")),
         timezone_name=_clean_optional_text(result.get("exchangeTimezoneName")),
         market_state=market_state,
-        regular_price=_coerce_quote_float(result.get("regularMarketPrice")),
-        regular_previous_close=_coerce_quote_float(
-            result.get("regularMarketPreviousClose")
-        ),
-        regular_change=_coerce_quote_float(result.get("regularMarketChange")),
-        regular_percent_change=_coerce_quote_float(
-            result.get("regularMarketChangePercent")
-        ),
-        regular_timestamp=_coerce_quote_int(result.get("regularMarketTime")),
-        market_cap=_coerce_quote_float(result.get("marketCap")),
-        shares_outstanding=_coerce_quote_float(result.get("sharesOutstanding")),
-        implied_shares_outstanding=_coerce_quote_float(
-            result.get("impliedSharesOutstanding")
-        ),
-        extended_session=selected[0] if selected else None,
-        extended_price=selected[1] if selected else None,
-        extended_timestamp=selected[2] if selected else None,
+        regular_timestamp=_coerce_int(result.get("regularMarketTime")),
+        **{name: _coerce_float(result.get(key)) for name, key in _SNAPSHOT_FLOATS.items()},
+        **dict(zip(("extended_session", "extended_price", "extended_timestamp"), selected or (None, None, None))),
     )
 
 
-def _quote_page_candidates(result: Mapping[str, object]) -> list[tuple[str, float, int]]:
-    fields = (
-        ("overnight", "overnightMarketPrice", "overnightMarketTime"),
-        ("pre", "preMarketPrice", "preMarketTime"),
-        ("post", "postMarketPrice", "postMarketTime"),
-    )
-    candidates: list[tuple[str, float, int]] = []
-    for session, price_key, time_key in fields:
-        price = _coerce_quote_float(result.get(price_key))
-        timestamp = _coerce_quote_int(result.get(time_key))
-        if price is not None and timestamp is not None:
-            candidates.append((session, price, timestamp))
-    return candidates
-
-
-def _preferred_quote_page_sessions_for_time(
-    result: Mapping[str, object],
-    now: datetime | None,
-) -> set[str] | None:
+def _preferred_quote_page_sessions_for_time(result: Mapping[str, object], now: datetime | None) -> set[str] | None:
     if now is None:
         return None
     timezone_name = _clean_optional_text(result.get("exchangeTimezoneName")) or DEFAULT_EXCHANGE_TIMEZONE
@@ -355,32 +234,30 @@ def _preferred_quote_page_sessions_for_time(
     except ZoneInfoNotFoundError:
         exchange_timezone = ZoneInfo(DEFAULT_EXCHANGE_TIMEZONE)
     local_now = now.astimezone(exchange_timezone) if now.tzinfo else now.replace(tzinfo=exchange_timezone)
-    current_time = local_now.time()
-    weekday = local_now.weekday()
-    if time(4, 0) <= current_time < time(9, 30) and weekday < 5:
-        return {"pre"}
-    if time(9, 30) <= current_time < time(16, 0) and weekday < 5:
-        return set()
-    if time(16, 0) <= current_time < time(20, 0) and weekday < 5:
-        return {"post"}
-    if current_time >= time(20, 0):
+    clock, weekday = local_now.time(), local_now.weekday()
+    # US-listed session clock: overnight runs Sunday 20:00 through Friday 04:00 exchange time.
+    if clock >= time(20, 0):
         return {"overnight"} if weekday in {0, 1, 2, 3, 6} else set()
-    if current_time < time(4, 0):
+    if clock < time(4, 0):
         return {"overnight"} if weekday < 5 else set()
-    return set()
+    if weekday >= 5:
+        return set()
+    return {"pre"} if clock < time(9, 30) else set() if clock < time(16, 0) else {"post"}
 
 
-def _preferred_quote_page_sessions_for_market_state(market_state: str | None) -> set[str] | None:
-    if market_state is None:
-        return None
-    normalized = market_state.upper()
+def _state_session(market_state: str | None) -> str | None:
+    normalized = (market_state or "").upper()
     if normalized == "OVERNIGHT":
-        return {"overnight"}
-    if normalized.startswith("PRE"):
-        return {"pre"}
-    if normalized.startswith("POST"):
-        return {"post"}
-    return None
+        return "overnight"
+    return "pre" if normalized.startswith("PRE") else "post" if normalized.startswith("POST") else None
+
+
+def _first_mapping(value: object, missing: str) -> Mapping[str, object]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or not value:
+        raise YahooFinanceDataError(f"Yahoo Finance {missing} did not include a result.")
+    if not isinstance(value[0], Mapping):
+        raise YahooFinanceDataError(f"Yahoo Finance {missing} result had an unexpected shape.")
+    return value[0]
 
 
 def _quote_page_result(symbol: str, page_text: str) -> Mapping[str, object]:
@@ -391,104 +268,51 @@ def _quote_page_result(symbol: str, page_text: str) -> Mapping[str, object]:
         if "/v7/finance/quote" not in data_url or not any(f"symbols={variant}" in data_url for variant in symbol_variants):
             continue
         try:
-            outer = json.loads(html.unescape(match.group("body")))
-            body = outer.get("body")
+            body = json.loads(html.unescape(match.group("body"))).get("body")
             payload = json.loads(body) if isinstance(body, str) else body
-            return _quote_response_result(payload)
-        except YahooFinanceDataError:
-            continue
-        except (json.JSONDecodeError, TypeError):
+            if not isinstance(payload, Mapping) or not isinstance(payload.get("quoteResponse"), Mapping):
+                raise YahooFinanceDataError("Yahoo Finance page quote data did not include quoteResponse.")
+            return _first_mapping(payload["quoteResponse"].get("result"), "page quote data")
+        except (YahooFinanceDataError, json.JSONDecodeError, TypeError):
             continue
     raise YahooFinanceDataError("Yahoo Finance page did not include usable quote data.")
-
-
-def _quote_response_result(payload: object) -> Mapping[str, object]:
-    if not isinstance(payload, Mapping):
-        raise YahooFinanceDataError("Yahoo Finance page quote data had an unexpected shape.")
-    quote_response = payload.get("quoteResponse")
-    if not isinstance(quote_response, Mapping):
-        raise YahooFinanceDataError("Yahoo Finance page quote data did not include quoteResponse.")
-    results = quote_response.get("result")
-    if not isinstance(results, Sequence) or isinstance(results, (str, bytes)) or not results:
-        raise YahooFinanceDataError("Yahoo Finance page quote data did not include a result.")
-    result = results[0]
-    if not isinstance(result, Mapping):
-        raise YahooFinanceDataError("Yahoo Finance page quote result had an unexpected shape.")
-    return result
-
-
-def _coerce_quote_float(value: object) -> float | None:
-    if isinstance(value, Mapping):
-        return _coerce_float(value.get("raw"))
-    return _coerce_float(value)
-
-
-def _coerce_quote_int(value: object) -> int | None:
-    if isinstance(value, Mapping):
-        return _coerce_int(value.get("raw"))
-    return _coerce_int(value)
 
 
 def _parse_extended_hours_quote(symbol: str, payload: Mapping[str, object]) -> YahooExtendedHoursQuote:
     chart = payload.get("chart")
     if not isinstance(chart, Mapping):
         raise YahooFinanceDataError("Yahoo Finance chart response did not include chart data.")
-    error = chart.get("error")
-    if error:
-        raise YahooFinanceHTTPError(str(error))
-    results = chart.get("result")
-    if not isinstance(results, Sequence) or isinstance(results, (str, bytes)) or not results:
-        raise YahooFinanceDataError("Yahoo Finance chart response did not include a result.")
-    result = results[0]
-    if not isinstance(result, Mapping):
-        raise YahooFinanceDataError("Yahoo Finance chart result had an unexpected shape.")
+    if chart.get("error"):
+        raise YahooFinanceHTTPError(str(chart["error"]))
+    result = _first_mapping(chart.get("result"), "chart response")
     meta = result.get("meta")
     if not isinstance(meta, Mapping):
         raise YahooFinanceDataError("Yahoo Finance chart result did not include metadata.")
 
     market_state = _clean_optional_text(meta.get("marketState"))
     timestamp, price = _latest_timestamped_close(result)
-    session = _extended_session_for_market_state(market_state)
+    session = _state_session(market_state) if _state_session(market_state) != "overnight" else None
     if session is None and market_state and market_state.upper() not in EXTENDED_MARKET_STATES:
         raise YahooFinanceNoExtendedHoursError(
             f"Yahoo Finance market state is {market_state}, not an active extended-hours session."
         )
-    if session is None:
-        session = _extended_session_for_trading_period(timestamp=timestamp, meta=meta)
+    session = session or _extended_session_for_trading_period(timestamp=timestamp, meta=meta)
     if session is None:
         raise YahooFinanceNoExtendedHoursError("Yahoo Finance did not return a current pre/post-market price.")
     return YahooExtendedHoursQuote(
-        symbol=str(meta.get("symbol", "")).strip() or symbol,
-        price=price,
-        timestamp=timestamp,
-        session=session,
+        symbol=str(meta.get("symbol", "")).strip() or symbol, price=price, timestamp=timestamp, session=session,
         currency=_clean_optional_text(meta.get("currency")),
         exchange_name=_clean_optional_text(meta.get("exchangeName") or meta.get("fullExchangeName")),
-        timezone_name=_clean_optional_text(meta.get("exchangeTimezoneName")),
-        market_state=market_state,
+        timezone_name=_clean_optional_text(meta.get("exchangeTimezoneName")), market_state=market_state,
         regular_price=_coerce_float(meta.get("regularMarketPrice")),
-        regular_previous_close=_coerce_float(
-            meta.get("previousClose") or meta.get("chartPreviousClose")
-        ),
+        regular_previous_close=_coerce_float(meta.get("previousClose") or meta.get("chartPreviousClose")),
         regular_timestamp=_coerce_int(meta.get("regularMarketTime")),
     )
 
 
-def _regular_session_bounds(meta: Mapping[str, object]) -> tuple[int | None, int | None]:
-    period = meta.get("currentTradingPeriod")
-    if not isinstance(period, Mapping):
-        return None, None
-    regular = period.get("regular")
-    if not isinstance(regular, Mapping):
-        return None, None
-    return _coerce_int(regular.get("start")), _coerce_int(regular.get("end"))
-
-
 def _trading_period_bounds(meta: Mapping[str, object], name: str) -> tuple[int | None, int | None]:
     period = meta.get("currentTradingPeriod")
-    if not isinstance(period, Mapping):
-        return None, None
-    segment = period.get(name)
+    segment = period.get(name) if isinstance(period, Mapping) else None
     if not isinstance(segment, Mapping):
         return None, None
     return _coerce_int(segment.get("start")), _coerce_int(segment.get("end"))
@@ -498,7 +322,12 @@ def _latest_timestamped_close(result: Mapping[str, object]) -> tuple[int, float]
     timestamps = result.get("timestamp")
     if not isinstance(timestamps, Sequence) or isinstance(timestamps, (str, bytes)):
         raise YahooFinanceDataError("Yahoo Finance chart result did not include timestamps.")
-    closes = _close_values(result)
+    indicators = result.get("indicators")
+    if not isinstance(indicators, Mapping):
+        raise YahooFinanceDataError("Yahoo Finance chart result did not include indicators.")
+    closes = _first_mapping(indicators.get("quote"), "chart quote values").get("close")
+    if not isinstance(closes, Sequence) or isinstance(closes, (str, bytes)):
+        raise YahooFinanceDataError("Yahoo Finance quote values did not include closes.")
     for raw_timestamp, raw_close in reversed(list(zip(timestamps, closes))):
         timestamp = _coerce_int(raw_timestamp)
         close = _coerce_float(raw_close)
@@ -507,34 +336,12 @@ def _latest_timestamped_close(result: Mapping[str, object]) -> tuple[int, float]
     raise YahooFinanceNoExtendedHoursError("Yahoo Finance did not return a usable latest price.")
 
 
-def _close_values(result: Mapping[str, object]) -> Sequence[object]:
-    indicators = result.get("indicators")
-    if not isinstance(indicators, Mapping):
-        raise YahooFinanceDataError("Yahoo Finance chart result did not include indicators.")
-    quotes = indicators.get("quote")
-    if not isinstance(quotes, Sequence) or isinstance(quotes, (str, bytes)) or not quotes:
-        raise YahooFinanceDataError("Yahoo Finance chart result did not include quote values.")
-    quote_values = quotes[0]
-    if not isinstance(quote_values, Mapping):
-        raise YahooFinanceDataError("Yahoo Finance quote values had an unexpected shape.")
-    closes = quote_values.get("close")
-    if not isinstance(closes, Sequence) or isinstance(closes, (str, bytes)):
-        raise YahooFinanceDataError("Yahoo Finance quote values did not include closes.")
-    return closes
-
-
-def _extended_session_for_trading_period(
-    *,
-    timestamp: int,
-    meta: Mapping[str, object],
-) -> str | None:
-    pre_start, pre_end = _trading_period_bounds(meta, "pre")
-    if pre_start is not None and pre_end is not None and pre_start <= timestamp <= pre_end:
-        return "pre"
-    post_start, post_end = _trading_period_bounds(meta, "post")
-    if post_start is not None and post_end is not None and post_start <= timestamp <= post_end:
-        return "post"
-    regular_start, regular_end = _regular_session_bounds(meta)
+def _extended_session_for_trading_period(*, timestamp: int, meta: Mapping[str, object]) -> str | None:
+    (pre_start, pre_end), (post_start, post_end), (regular_start, regular_end) = (
+        _trading_period_bounds(meta, name) for name in ("pre", "post", "regular"))
+    for name, start, end in (("pre", pre_start, pre_end), ("post", post_start, post_end)):
+        if start is not None and end is not None and start <= timestamp <= end:
+            return name
     if pre_start is None and regular_start is not None and timestamp < regular_start:
         return "pre"
     if post_end is None and regular_end is not None and timestamp > regular_end:
@@ -542,53 +349,8 @@ def _extended_session_for_trading_period(
     return None
 
 
-def _extended_session_for_market_state(market_state: str | None) -> str | None:
-    if market_state is None:
-        return None
-    normalized = market_state.upper()
-    if normalized.startswith("PRE"):
-        return "pre"
-    if normalized.startswith("POST"):
-        return "post"
-    return None
-
-
 def _normalize_symbol(symbol: str) -> str:
-    normalized_symbol = symbol.strip().upper()
-    if not normalized_symbol:
-        raise YahooFinanceDataError("Symbol cannot be empty.")
-    return normalized_symbol
-
-
-def _clean_optional_text(value: object) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _coerce_float(value: object) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
-            return None
-    return None
-
-
-def _coerce_int(value: object) -> int | None:
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(float(value))
-        except ValueError:
-            return None
-    return None
+    return require_symbol(symbol, YahooFinanceDataError)
 
 
 class YahooFinanceError(Exception):

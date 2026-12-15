@@ -41,6 +41,20 @@ def format_runtime_preference_status(bot: Any, *, user_id: int) -> str:
     )
 
 
+async def _replied_with_status(bot: Any, interaction: discord.Interaction, show_status: bool) -> bool:
+    """Answer guild-less or argument-free preference commands; True when a reply was sent."""
+    if interaction.user is None:
+        await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
+        return True
+    if show_status:
+        await interaction.response.send_message(
+            format_runtime_preference_status(bot, user_id=interaction.user.id),
+            ephemeral=True,
+        )
+        return True
+    return False
+
+
 def register_core_commands(bot: Any, *, guild: Any = None) -> None:
     @bot.tree.command(name="ping", description="Check whether the bot is online.", guild=guild)
     async def ping(interaction: discord.Interaction) -> None:
@@ -58,16 +72,8 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
         memory: bool | None = None,
         thinking: bool | None = None,
     ) -> None:
-        if interaction.user is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
+        if await _replied_with_status(bot, interaction, debug is None and memory is None and thinking is None):
             return
-        if debug is None and memory is None and thinking is None:
-            await interaction.response.send_message(
-                format_runtime_preference_status(bot, user_id=interaction.user.id),
-                ephemeral=True,
-            )
-            return
-
         messages: list[str] = []
         for enabled, members, label in (
             (debug, bot._latency_debug_enabled_users, "Latency debug"),
@@ -90,32 +96,17 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
         mode=[app_commands.Choice(name=name, value=value) for name, value in DEPTH_CHOICES]
     )
     async def depth(interaction: discord.Interaction, mode: str | None = None) -> None:
-        if interaction.user is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        if mode is None:
-            await interaction.response.send_message(
-                format_runtime_preference_status(bot, user_id=interaction.user.id),
-                ephemeral=True,
-            )
+        if await _replied_with_status(bot, interaction, mode is None) or mode is None:
             return
         try:
-            profile = set_user_depth_preference(
-                bot,
-                user_id=interaction.user.id,
-                mode=mode,
-            )
+            profile = set_user_depth_preference(bot, user_id=interaction.user.id, mode=mode)
         except ValueError:
-            await interaction.response.send_message(
-                "Choose `quick`, `grounded`, `deep`, or `auto`.",
-                ephemeral=True,
-            )
-            return
-        if profile is None:
-            message = "Answer depth set to `auto`; Nycti will use the standard grounded budget."
+            message = "Choose `quick`, `grounded`, `deep`, or `auto`."
         else:
             message = (
-                f"Answer depth set to `{profile}` for your future requests. "
+                "Answer depth set to `auto`; Nycti will use the standard grounded budget."
+                if profile is None
+                else f"Answer depth set to `{profile}` for your future requests. "
                 "Use `/depth mode:auto` to restore automatic routing."
             )
         await interaction.response.send_message(message, ephemeral=True)
@@ -140,11 +131,8 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
         if not await require_guild_manager(interaction, "cancel all active prompts"):
             return
         cancelled_count = bot._active_requests.cancel_all()
-        if cancelled_count == 0:
-            await interaction.response.send_message("No active prompts to cancel.", ephemeral=True)
-            return
         await interaction.response.send_message(
-            f"Cancelling `{cancelled_count}` active prompt(s).",
+            f"Cancelling `{cancelled_count}` active prompt(s)." if cancelled_count else "No active prompts to cancel.",
             ephemeral=True,
         )
 

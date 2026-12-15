@@ -132,36 +132,36 @@ class BackgroundMemoryWriter:
         recent_context: str,
         correction_context: bool = False,
     ) -> None:
+        # Provider calls run between short committed sessions; each write re-checks state.
         from nycti.usage import record_usage
 
+        service = self.memory_service
+
+        async def record(session: Any, result: Any) -> None:
+            await record_usage(
+                session, usage=result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
+            )
+
         async with self.database.session() as session:
-            enabled = await self.memory_service.is_enabled(session, user_id)
+            enabled = await service.is_enabled(session, user_id)
             await session.commit()
         if not enabled:
             return
 
-        candidates, memory_result = await self.memory_service.generate_memory_candidates(
+        candidates, memory_result = await service.generate_memory_candidates(
             current_message=current_message,
             recent_context=recent_context,
             correction_context=correction_context,
         )
         embedding_targets: list[tuple[int, Any]] = []
-        stored_count = 0
-        embedding_stored_count = 0
+        stored_count = embedding_stored_count = 0
         consolidation_applied = False
-        snapshots_refreshed = False
 
         async with self.database.session() as session:
             if memory_result is not None:
-                await record_usage(
-                    session,
-                    usage=memory_result.usage,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                )
+                await record(session, memory_result)
             for candidate in candidates:
-                stored_memory = await self.memory_service.store_memory_candidate(
+                stored_memory = await service.store_memory_candidate(
                     session,
                     user_id=user_id,
                     guild_id=guild_id,
@@ -177,82 +177,49 @@ class BackgroundMemoryWriter:
             await session.commit()
 
         for stored_memory_id, candidate in embedding_targets:
+            target = dict(memory_id=stored_memory_id, user_id=user_id, expected_summary=candidate.summary)
             async with self.database.session() as session:
-                embedding_target_is_current = (
-                    await self.memory_service.memory_embedding_target_is_current(
-                        session,
-                        memory_id=stored_memory_id,
-                        user_id=user_id,
-                        expected_summary=candidate.summary,
-                    )
-                )
+                target_is_current = await service.memory_embedding_target_is_current(session, **target)
                 await session.commit()
             embedding_result = (
-                await self.memory_service.generate_memory_storage_embedding(candidate.summary)
-                if embedding_target_is_current
+                await service.generate_memory_storage_embedding(candidate.summary)
+                if target_is_current
                 else None
             )
             if embedding_result is not None:
                 async with self.database.session() as session:
-                    attached = await self.memory_service.attach_memory_embedding(
-                        session,
-                        memory_id=stored_memory_id,
-                        user_id=user_id,
-                        expected_summary=candidate.summary,
-                        embedding=embedding_result.embedding,
+                    attached = await service.attach_memory_embedding(
+                        session, embedding=embedding_result.embedding, **target
                     )
                     embedding_stored_count += int(bool(attached))
-                    await record_usage(
-                        session,
-                        usage=embedding_result.usage,
-                        guild_id=guild_id,
-                        channel_id=channel_id,
-                        user_id=user_id,
-                    )
-                    await session.commit()
-
-        consolidation_plan: Any | None = None
-        if stored_count:
-            async with self.database.session() as session:
-                consolidation_plan = await self.memory_service.prepare_memory_consolidation(
-                    session,
-                    user_id=user_id,
-                    guild_id=guild_id,
-                    now=datetime.now(timezone.utc),
-                )
-                await session.commit()
-        if consolidation_plan is not None:
-            decision, consolidation_result = (
-                await self.memory_service.generate_memory_consolidation(consolidation_plan)
-            )
-            if consolidation_result is not None:
-                async with self.database.session() as session:
-                    await self.memory_service.apply_memory_consolidation(
-                        session,
-                        plan=consolidation_plan,
-                        decision=decision,
-                    )
-                    consolidation_applied = True
-                    await record_usage(
-                        session,
-                        usage=consolidation_result.usage,
-                        guild_id=guild_id,
-                        channel_id=channel_id,
-                        user_id=user_id,
-                    )
+                    await record(session, embedding_result)
                     await session.commit()
 
         if stored_count:
             async with self.database.session() as session:
-                await self.memory_service.rebuild_memory_snapshots(
-                    session,
-                    user_id=user_id,
-                    guild_id=guild_id,
-                    now=datetime.now(timezone.utc),
+                consolidation_plan = await service.prepare_memory_consolidation(
+                    session, user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
                 )
-                snapshots_refreshed = True
+                await session.commit()
+            if consolidation_plan is not None:
+                decision, consolidation_result = await service.generate_memory_consolidation(
+                    consolidation_plan
+                )
+                if consolidation_result is not None:
+                    async with self.database.session() as session:
+                        await service.apply_memory_consolidation(
+                            session, plan=consolidation_plan, decision=decision,
+                        )
+                        consolidation_applied = True
+                        await record(session, consolidation_result)
+                        await session.commit()
+            async with self.database.session() as session:
+                await service.rebuild_memory_snapshots(
+                    session, user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
+                )
                 await session.commit()
 
+        snapshots_refreshed = bool(stored_count)
         LOGGER.info(
             "Memory outcome message=%s correction=%s candidates=%s stored=%s embedded=%s "
             "consolidation_applied=%s snapshots_refreshed=%s.",

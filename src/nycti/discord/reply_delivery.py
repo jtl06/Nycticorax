@@ -148,41 +148,14 @@ async def send_interaction_reply_chunks(
     *,
     ephemeral: bool = False,
 ) -> None:
-    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-        return
-    chunks = split_message_chunks(text)
     allowed_mentions = discord.AllowedMentions.none()
-    if not chunks:
-        try:
-            await interaction.followup.send(
-                text,
-                ephemeral=ephemeral,
-                allowed_mentions=allowed_mentions,
-            )
-        except discord.HTTPException as exc:
-            if not DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                raise
-        return
-    try:
-        await interaction.followup.send(
-            chunks[0],
-            ephemeral=ephemeral,
-            allowed_mentions=allowed_mentions,
-        )
-    except discord.HTTPException as exc:
-        if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-            return
-        raise
-    for chunk in chunks[1:]:
+    # An empty split still sends the raw text once, matching the previous behavior.
+    for chunk in split_message_chunks(text) or [text]:
         if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-            break
+            return
         try:
-            await interaction.followup.send(
-                chunk,
-                ephemeral=ephemeral,
-                allowed_mentions=allowed_mentions,
-            )
+            await interaction.followup.send(chunk, ephemeral=ephemeral, allowed_mentions=allowed_mentions)
         except discord.HTTPException as exc:
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                break
+                return
             raise

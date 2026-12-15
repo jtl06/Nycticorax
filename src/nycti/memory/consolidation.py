@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
+from typing import Any
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,9 @@ from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
     MemoryKind,
     MemoryStatus,
+    active_memory_fields,
+    as_utc,
+    close_memory,
     normalize_related_entities,
 )
 from nycti.memory.visibility import MemoryVisibility
@@ -53,6 +57,16 @@ class MemoryConsolidationDecision:
     summary: str
     source_ids: tuple[int, ...]
     related_entities: tuple[str, ...]
+
+
+def _consolidation_sources(user_id: int) -> Any:
+    """Active private fact/episode rows eligible to feed a consolidated summary."""
+    return select(Memory).where(
+        Memory.user_id == user_id,
+        Memory.visibility == MemoryVisibility.PRIVATE.value,
+        Memory.status == ACTIVE_MEMORY_STATUS,
+        Memory.memory_kind.in_([MemoryKind.FACT.value, MemoryKind.EPISODE.value]),
+    )
 
 
 class MemoryConsolidationMixin:
@@ -90,15 +104,7 @@ class MemoryConsolidationMixin:
             )
             for memory in (
                 await session.scalars(
-                    select(Memory)
-                    .where(
-                        Memory.user_id == user_id,
-                        Memory.visibility == MemoryVisibility.PRIVATE.value,
-                        Memory.status == ACTIVE_MEMORY_STATUS,
-                        Memory.memory_kind.in_(
-                            [MemoryKind.FACT.value, MemoryKind.EPISODE.value]
-                        ),
-                    )
+                    _consolidation_sources(user_id)
                     .order_by(desc(Memory.updated_at), desc(Memory.created_at))
                     .limit(MAX_CONSOLIDATION_SOURCES)
                 )
@@ -209,44 +215,29 @@ class MemoryConsolidationMixin:
         )
         if decision is None:
             return None
-        candidates = list(
-            (
+        # Re-check sources inside the write transaction: only rows unchanged since planning count.
+        planned_sources = {source.id: source for source in plan.sources}
+        candidates = [
+            memory
+            for memory in (
                 await session.scalars(
-                    select(Memory).where(
-                        Memory.id.in_(decision.source_ids),
-                        Memory.user_id == plan.user_id,
-                        Memory.visibility == MemoryVisibility.PRIVATE.value,
-                        Memory.status == ACTIVE_MEMORY_STATUS,
-                        Memory.memory_kind.in_(
-                            [MemoryKind.FACT.value, MemoryKind.EPISODE.value]
-                        ),
-                    )
+                    _consolidation_sources(plan.user_id).where(Memory.id.in_(decision.source_ids))
                 )
             ).all()
-        )
-        planned_sources = {source.id: source for source in plan.sources}
-        active_ids = {
-            memory.id
-            for memory in candidates
             if (planned := planned_sources.get(int(memory.id))) is not None
-            and memory.memory_kind == planned.memory_kind
-            and memory.predicate == planned.predicate
-            and memory.object_text == planned.object_text
-            and memory.summary == planned.summary
-        }
-        source_ids = [
-            source_id for source_id in decision.source_ids if source_id in active_ids
+            and (memory.memory_kind, memory.predicate, memory.object_text, memory.summary)
+            == (planned.memory_kind, planned.predicate, planned.object_text, planned.summary)
         ]
+        active_ids = {memory.id for memory in candidates}
+        source_ids = [source_id for source_id in decision.source_ids if source_id in active_ids]
         if len(source_ids) < 2:
             return None
-        existing = await self._find_active_typed_memory(
+        subject_key = f"user:{plan.user_id}"
+        existing = await self._find_active(
             session,
-            user_id=plan.user_id,
-            guild_id=plan.guild_id,
-            visibility=MemoryVisibility.PRIVATE,
-            memory_kind=MemoryKind.SUMMARY,
-            subject_key=f"user:{plan.user_id}",
-            predicate="consolidated_context",
+            *self._active_scope(plan.user_id, plan.guild_id, MemoryVisibility.PRIVATE, MemoryKind.SUMMARY),
+            Memory.subject_key == subject_key,
+            Memory.predicate == "consolidated_context",
         )
         supersedes_id = None
         consolidation_count = 1
@@ -256,19 +247,17 @@ class MemoryConsolidationMixin:
                 existing.reinforcement_count += 1
                 await session.flush()
                 return existing
-            existing.status = MemoryStatus.CONSOLIDATED.value
-            existing.valid_until = plan.current_time
-            existing.updated_at = plan.current_time
+            close_memory(existing, MemoryStatus.CONSOLIDATED, plan.current_time)
             supersedes_id = existing.id
             consolidation_count = (existing.consolidation_count or 0) + 1
-        consolidated = Memory(
+        consolidated = Memory(**active_memory_fields(
+            plan.current_time,
             guild_id=plan.guild_id,
             user_id=plan.user_id,
             visibility=MemoryVisibility.PRIVATE.value,
             category="project",
             memory_kind=MemoryKind.SUMMARY.value,
-            status=MemoryStatus.ACTIVE.value,
-            subject_key=f"user:{plan.user_id}",
+            subject_key=subject_key,
             predicate="consolidated_context",
             object_text=decision.summary,
             summary=decision.summary,
@@ -279,15 +268,11 @@ class MemoryConsolidationMixin:
                 / len(source_ids),
                 1.0,
             ),
-            reinforcement_count=1,
             consolidation_count=consolidation_count,
             related_entities=list(decision.related_entities),
             source_memory_ids=source_ids,
             supersedes_id=supersedes_id,
-            valid_from=plan.current_time,
-            last_confirmed_at=plan.current_time,
-            updated_at=plan.current_time,
-        )
+        ))
         session.add(consolidated)
         await session.flush()
         return consolidated
@@ -301,16 +286,12 @@ class MemoryConsolidationMixin:
         cooldown_seconds: int | None = None,
     ) -> bool:
         state = await session.get(AppState, state_key)
-        if state is None:
-            return False
         try:
-            last_run = datetime.fromisoformat(state.value)
+            last_run = as_utc(datetime.fromisoformat(state.value)) if state is not None else None
         except ValueError:
             return False
-        if last_run.tzinfo is None:
-            last_run = last_run.replace(tzinfo=timezone.utc)
         cooldown = 21600 if cooldown_seconds is None else cooldown_seconds
-        return (now - last_run.astimezone(timezone.utc)).total_seconds() < cooldown
+        return last_run is not None and (now - last_run).total_seconds() < cooldown
 
     @staticmethod
     async def _touch_consolidation_state(

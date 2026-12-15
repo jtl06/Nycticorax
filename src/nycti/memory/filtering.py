@@ -179,36 +179,36 @@ FIRST_PERSON_DECLARATIVE_PATTERN = re.compile(
 )
 
 
-def contains_sensitive_pattern(text: str) -> bool:
+def _matches_any(
+    patterns: tuple[re.Pattern[str], ...], text: str, *, reject_sensitive: bool = False
+) -> bool:
     cleaned = text.strip()
-    if not cleaned:
+    if not cleaned or (reject_sensitive and contains_sensitive_pattern(cleaned)):
         return False
-    return any(pattern.search(cleaned) for pattern in SENSITIVE_PATTERNS)
+    return any(pattern.search(cleaned) for pattern in patterns)
+
+
+def contains_sensitive_pattern(text: str) -> bool:
+    return _matches_any(SENSITIVE_PATTERNS, text)
 
 
 def contains_transient_memory_pattern(text: str) -> bool:
-    cleaned = text.strip()
-    if not cleaned:
-        return False
-    return any(pattern.search(cleaned) for pattern in TRANSIENT_MEMORY_PATTERNS)
+    return _matches_any(TRANSIENT_MEMORY_PATTERNS, text)
+
+
+def mentions_ticker(text: str, symbol: str) -> bool:
+    return re.search(
+        rf"(?<![A-Za-z0-9])\$?{re.escape(symbol)}(?![A-Za-z0-9])", text, re.IGNORECASE
+    ) is not None
 
 
 def looks_like_low_value_chatter(text: str) -> bool:
     cleaned = " ".join(text.strip().split())
-    if not cleaned:
-        return True
-    if len(cleaned) < 5:
-        return True
-    if any(pattern.match(cleaned) for pattern in LOW_VALUE_PATTERNS):
-        return True
-    return False
+    return len(cleaned) < 5 or any(pattern.match(cleaned) for pattern in LOW_VALUE_PATTERNS)
 
 
 def has_useful_memory_signal(text: str) -> bool:
-    cleaned = text.strip()
-    if not cleaned:
-        return False
-    return any(pattern.search(cleaned) for pattern in USEFUL_SIGNAL_PATTERNS)
+    return _matches_any(USEFUL_SIGNAL_PATTERNS, text)
 
 
 def has_first_person_declarative_signal(text: str) -> bool:
@@ -244,32 +244,24 @@ def has_durable_memory_signal(text: str) -> bool:
 
 
 def has_guild_lore_signal(text: str) -> bool:
-    cleaned = text.strip()
-    if not cleaned or contains_sensitive_pattern(cleaned):
-        return False
-    return any(pattern.search(cleaned) for pattern in GUILD_LORE_SIGNAL_PATTERNS) or (
-        has_emoji_meaning_signal(cleaned)
-    )
+    return _matches_any(
+        GUILD_LORE_SIGNAL_PATTERNS, text, reject_sensitive=True
+    ) or has_emoji_meaning_signal(text)
 
 
 def has_emoji_meaning_signal(text: str) -> bool:
     """Recognize explicit explanations of a custom emoji's server meaning."""
 
-    cleaned = " ".join(text.strip().split())
-    if not cleaned or contains_sensitive_pattern(cleaned):
-        return False
-    if CUSTOM_EMOJI_TOKEN_PATTERN.search(cleaned) is None:
-        return False
-    return any(pattern.search(cleaned) for pattern in EMOJI_MEANING_SIGNAL_PATTERNS)
+    cleaned = " ".join(text.split())
+    return CUSTOM_EMOJI_TOKEN_PATTERN.search(cleaned) is not None and _matches_any(
+        EMOJI_MEANING_SIGNAL_PATTERNS, cleaned, reject_sensitive=True
+    )
 
 
 def has_guild_shared_configuration_signal(text: str) -> bool:
     """Recognize an explicit instruction meant to affect future guild behavior."""
 
-    cleaned = text.strip()
-    if not cleaned or contains_sensitive_pattern(cleaned):
-        return False
-    return any(pattern.search(cleaned) for pattern in GUILD_SHARED_CONFIGURATION_PATTERNS)
+    return _matches_any(GUILD_SHARED_CONFIGURATION_PATTERNS, text, reject_sensitive=True)
 
 
 def is_shareable_market_configuration(
@@ -292,24 +284,15 @@ def is_shareable_market_configuration(
 
 
 def has_explicit_memory_directive(text: str) -> bool:
-    cleaned = text.strip()
-    return bool(cleaned) and any(
-        pattern.search(cleaned) for pattern in EXPLICIT_MEMORY_DIRECTIVE_PATTERNS
-    )
+    return _matches_any(EXPLICIT_MEMORY_DIRECTIVE_PATTERNS, text)
 
 
 def has_explicit_working_memory_directive(text: str) -> bool:
-    cleaned = text.strip()
-    return bool(cleaned) and any(
-        pattern.search(cleaned) for pattern in EXPLICIT_WORKING_MEMORY_PATTERNS
-    )
+    return _matches_any(EXPLICIT_WORKING_MEMORY_PATTERNS, text)
 
 
 def has_memory_retraction_signal(text: str) -> bool:
-    cleaned = text.strip()
-    return bool(cleaned) and any(
-        pattern.search(cleaned) for pattern in MEMORY_RETRACTION_PATTERNS
-    )
+    return _matches_any(MEMORY_RETRACTION_PATTERNS, text)
 
 
 def should_skip_memory_extraction(

@@ -197,34 +197,17 @@ async def build_usage_logs_snapshot(
     ).all()
 
     return UsageLogsSnapshot(
-        usage_event_count=totals[0],
-        prompt_tokens=int(totals[1]),
-        completion_tokens=int(totals[2]),
-        total_tokens=int(totals[3]),
-        context_prompt_tokens=int(totals[4]),
-        context_completion_tokens=int(totals[5]),
-        context_total_tokens=int(totals[6]),
+        totals[0],
+        *(int(value) for value in totals[1:7]),
         model_rows=await usage_rows(UsageEvent.model, MAX_MODEL_ROWS),
         category_rows=await usage_rows(UsageEvent.feature, MAX_CATEGORY_ROWS),
         tool_rows=[
-            ToolRow(
-                tool_name=str(tool_name),
-                event_count=int(event_count or 0),
-                ok_count=int(ok_count or 0),
-                error_count=int(error_count or 0),
-                empty_count=int(empty_count or 0),
-                avg_latency_ms=round(float(avg_latency_ms or 0.0)),
-            )
-            for tool_name, event_count, ok_count, error_count, empty_count, avg_latency_ms in tool_rows_raw
+            ToolRow(str(name), *(int(value or 0) for value in counts), round(float(avg or 0.0)))
+            for name, *counts, avg in tool_rows_raw
         ],
         debug_timing_rows=[
-            DebugTimingRow(
-                part=str(part),
-                event_count=int(event_count or 0),
-                avg_latency_ms=round(float(avg_latency_ms or 0.0)),
-                max_latency_ms=int(max_latency_ms or 0),
-            )
-            for part, event_count, avg_latency_ms, max_latency_ms in debug_timing_rows_raw
+            DebugTimingRow(str(part), int(count or 0), round(float(avg or 0.0)), int(peak or 0))
+            for part, count, avg, peak in debug_timing_rows_raw
         ],
     )
 
@@ -251,22 +234,13 @@ def format_usage_logs_report(
     timing_by_part = {row.part: row for row in snapshot.debug_timing_rows}
     total_timing = timing_by_part.get("timing_total_ms")
     total_avg = total_timing.avg_latency_ms if total_timing is not None else 0
-    lines.extend(
-        _format_section(
-            "timing_ms (avg phases add to total)",
-            ("phase", "avg", "share", "n"),
-            [
-                (
-                    _compact_timing_name(part),
-                    timing_by_part[part].avg_latency_ms,
-                    _timing_share(timing_by_part[part].avg_latency_ms, total_avg),
-                    timing_by_part[part].event_count,
-                )
-                for part in ADDITIVE_TIMING_PARTS
-                if part in timing_by_part
-            ],
-        )
-    )
+    lines.extend(_format_section(
+        "timing_ms (avg phases add to total)",
+        ("phase", "avg", "share", "n"),
+        [(_compact_timing_name(row.part), row.avg_latency_ms,
+          _timing_share(row.avg_latency_ms, total_avg), row.event_count)
+         for row in (timing_by_part[p] for p in ADDITIVE_TIMING_PARTS if p in timing_by_part)],
+    ))
     for name, rows, compact in (
         ("model", snapshot.model_rows, _compact_model_name),
         ("feature", snapshot.category_rows, _compact_feature_name),
@@ -276,23 +250,12 @@ def format_usage_logs_report(
             [(compact(row.label), row.event_count, _num(row.prompt_tokens),
               _num(row.completion_tokens), _num(row.total_tokens)) for row in rows],
         ))
-    lines.extend(
-        _format_section(
-            None,
-            ("tool", "calls", "ok", "err", "empty", "avg_ms"),
-            [
-                (
-                    _compact_tool_name(row.tool_name),
-                    row.event_count,
-                    row.ok_count,
-                    row.error_count,
-                    row.empty_count,
-                    row.avg_latency_ms,
-                )
-                for row in snapshot.tool_rows
-            ],
-        )
-    )
+    lines.extend(_format_section(
+        None,
+        ("tool", "calls", "ok", "err", "empty", "avg_ms"),
+        [(_compact_tool_name(row.tool_name), row.event_count, row.ok_count, row.error_count,
+          row.empty_count, row.avg_latency_ms) for row in snapshot.tool_rows],
+    ))
     lines.append("```")
 
     rendered = "\n".join(lines).strip()
@@ -380,24 +343,10 @@ def register_logs_command(bot: Any, *, guild: Any = None) -> None:
             return
 
         now = datetime.now(timezone.utc)
-        since, window_label = _resolve_window(
-            period=period,
-            hours=hours,
-            now=now,
-        )
-
+        since, window_label = _resolve_window(period=period, hours=hours, now=now)
         async with bot.database.session() as session:
-            snapshot = await build_usage_logs_snapshot(
-                session,
-                since=since,
-                guild_id=interaction.guild.id,
-            )
-
-        report = format_usage_logs_report(
-            snapshot,
-            window_label=window_label,
-            now=now,
-        )
+            snapshot = await build_usage_logs_snapshot(session, since=since, guild_id=interaction.guild.id)
+        report = format_usage_logs_report(snapshot, window_label=window_label, now=now)
         await interaction.response.send_message(report, ephemeral=True)
 
 

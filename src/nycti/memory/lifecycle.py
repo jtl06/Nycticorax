@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 from enum import StrEnum
 import math
 import re
-from typing import Iterable
+from typing import Any, Iterable, TypeVar
 
 from nycti.memory.filtering import tokenize
+
+_E = TypeVar("_E", bound=StrEnum)
 
 
 class MemoryKind(StrEnum):
@@ -110,11 +112,44 @@ def normalize_memory_kind(value: object, *, category: str) -> MemoryKind:
     return kind
 
 
-def normalize_memory_operation(value: object) -> MemoryOperation:
+def coerce_enum(enum_type: type[_E], value: object, default: _E) -> _E:
+    """Parse a stored or model-supplied enum value, failing closed to ``default``."""
+    if isinstance(value, enum_type):
+        return value
     try:
-        return MemoryOperation(str(value or "").strip().lower())
+        return enum_type(str(value))
     except ValueError:
-        return MemoryOperation.UPSERT
+        return default
+
+
+def normalize_memory_operation(value: object) -> MemoryOperation:
+    return coerce_enum(MemoryOperation, str(value or "").strip().lower(), MemoryOperation.UPSERT)
+
+
+def memory_kind_value(memory: object) -> str:
+    return str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
+
+
+def memory_tag_set(memory: object) -> set[str]:
+    return {str(tag).casefold() for tag in (getattr(memory, "tags", None) or [])}
+
+
+def close_memory(memory: Any, status: MemoryStatus, now: datetime) -> None:
+    """End a row's validity window without deleting its history."""
+    memory.status = status.value
+    memory.valid_until = memory.updated_at = now
+
+
+def active_memory_fields(now: datetime, **fields: object) -> dict[str, object]:
+    """Shared defaults for every newly written active memory row."""
+    return {
+        "status": ACTIVE_MEMORY_STATUS,
+        "reinforcement_count": 1,
+        "valid_from": now,
+        "last_confirmed_at": now,
+        "updated_at": now,
+        **fields,
+    }
 
 
 def normalize_predicate(value: object, *, fallback: str) -> str:
@@ -160,15 +195,15 @@ def effective_memory_confidence(
     now: datetime | None = None,
     half_life_days: int = 365,
 ) -> float:
-    current = _as_utc(now or datetime.now(timezone.utc))
+    current = as_utc(now or datetime.now(timezone.utc))
     confidence = min(max(float(getattr(memory, "confidence", 0.0) or 0.0), 0.0), 1.0)
     confirmed_at = (
         getattr(memory, "last_confirmed_at", None)
         or getattr(memory, "valid_from", None)
         or getattr(memory, "created_at", current)
     )
-    age_days = max((current - _as_utc(confirmed_at)).total_seconds() / 86_400, 0.0)
-    kind = str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
+    age_days = max((current - as_utc(confirmed_at)).total_seconds() / 86_400, 0.0)
+    kind = memory_kind_value(memory)
     effective_half_life = max(half_life_days, 1)
     if kind == MemoryKind.WORKING.value:
         effective_half_life = min(effective_half_life, 14)
@@ -177,8 +212,7 @@ def effective_memory_confidence(
     elif kind in {MemoryKind.SUMMARY.value, MemoryKind.LORE.value}:
         effective_half_life = max(effective_half_life, 540)
     category = str(getattr(memory, "category", "") or "").casefold()
-    tags = {str(tag).casefold() for tag in (getattr(memory, "tags", None) or [])}
-    if category in {"plan", "routine"} and not tags.intersection(
+    if category in {"plan", "routine"} and not memory_tag_set(memory).intersection(
         {"explicit", "corrected", "pinned"}
     ):
         effective_half_life = min(effective_half_life, 120)
@@ -189,17 +223,21 @@ def effective_memory_confidence(
 
 
 def memory_is_active(memory: object, *, now: datetime | None = None) -> bool:
-    current = _as_utc(now or datetime.now(timezone.utc))
+    current = as_utc(now or datetime.now(timezone.utc))
     if str(getattr(memory, "status", ACTIVE_MEMORY_STATUS) or ACTIVE_MEMORY_STATUS) != ACTIVE_MEMORY_STATUS:
         return False
     valid_from = getattr(memory, "valid_from", None)
-    if valid_from is not None and _as_utc(valid_from) > current:
+    if valid_from is not None and as_utc(valid_from) > current:
         return False
-    for field_name in ("valid_until", "expires_at"):
-        value = getattr(memory, field_name, None)
-        if value is not None and _as_utc(value) <= current:
-            return False
-    return True
+    return not memory_window_closed(memory, current)
+
+
+def memory_window_closed(memory: object, now: datetime) -> bool:
+    """Whether ``valid_until`` or ``expires_at`` has passed."""
+    return any(
+        (value := getattr(memory, field_name, None)) is not None and as_utc(value) <= now
+        for field_name in ("valid_until", "expires_at")
+    )
 
 
 def memory_entity_overlap(query: str, entities: Iterable[str]) -> float:
@@ -216,7 +254,8 @@ def _normalize_key_part(value: str) -> str:
     return _KEY_PART_RE.sub("_", value.strip().lower()).strip("_")
 
 
-def _as_utc(value: datetime) -> datetime:
+def as_utc(value: datetime) -> datetime:
+    """Normalize timestamps loaded by SQLite, which discards timezone metadata."""
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)

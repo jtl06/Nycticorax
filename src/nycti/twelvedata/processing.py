@@ -32,64 +32,40 @@ async def process_price_extrema(
     for _ in range(max(max_pages, 1)):
         page = await fetch_page(next_end)
         pages.append(page)
-        if not page.values:
-            coverage_complete = True
+        oldest = min((_point_date(point) for point in page.values), default=None)
+        if oldest is not None and oldest in seen_oldest_dates:
             break
-
-        oldest = min(_point_date(point) for point in page.values)
-        if oldest in seen_oldest_dates:
+        # Empty, short, or start-reaching pages prove the requested/provider range was covered.
+        if oldest is None or (requested_start is not None and oldest <= requested_start) or len(page.values) < page_size:
+            coverage_complete = True
             break
         seen_oldest_dates.add(oldest)
-        if requested_start is not None and oldest <= requested_start:
-            coverage_complete = True
-            break
-        if len(page.values) < page_size:
-            coverage_complete = True
-            break
         next_end = (oldest - timedelta(days=1)).isoformat()
 
     return summarize_price_extrema(pages, coverage_complete=coverage_complete)
 
 
-def summarize_price_extrema(
-    pages: list[TwelveDataTimeSeries],
-    *,
-    coverage_complete: bool,
-) -> TwelveDataPriceExtrema:
+def summarize_price_extrema(pages: list[TwelveDataTimeSeries], *, coverage_complete: bool) -> TwelveDataPriceExtrema:
     if not pages:
         raise TwelveDataDataError("Price extrema processing received no history pages.")
-    first_page = pages[0]
-    points_by_datetime = {
-        point.datetime: point
-        for page in pages
-        for point in page.values
-    }
-    points = sorted(points_by_datetime.values(), key=_point_date, reverse=True)
+    first = pages[0]
+    points = sorted({point.datetime: point for page in pages for point in page.values}.values(),
+                    key=_point_date, reverse=True)
     if not points:
         raise TwelveDataDataError("Price extrema processing received no historical values.")
-    points_with_high = [point for point in points if point.high is not None]
-    points_with_low = [point for point in points if point.low is not None]
-    points_with_close = [point for point in points if point.close is not None]
-    if not points_with_high or not points_with_low or not points_with_close:
+    highs, lows, closes = ([point for point in points if getattr(point, field) is not None]
+                           for field in ("high", "low", "close"))
+    if not highs or not lows or not closes:
         raise TwelveDataDataError("Price extrema processing requires high, low, and close values.")
-
     return TwelveDataPriceExtrema(
-        symbol=first_page.symbol,
-        name=first_page.name,
-        exchange=first_page.exchange,
-        instrument_type=first_page.instrument_type,
-        currency=first_page.currency,
-        coverage_start=points[-1].datetime,
-        coverage_end=points[0].datetime,
-        candle_count=len(points),
-        highest_intraday=max(points_with_high, key=lambda point: float(point.high)),
-        highest_close=max(points_with_close, key=lambda point: float(point.close)),
-        lowest_intraday=min(points_with_low, key=lambda point: float(point.low)),
-        latest=max(points_with_close, key=_point_date),
-        provider_request_count=len(pages),
-        coverage_complete=coverage_complete,
-        provider=first_page.provider,
-        adjustment=first_page.adjustment,
+        symbol=first.symbol, name=first.name, exchange=first.exchange,
+        instrument_type=first.instrument_type, currency=first.currency,
+        coverage_start=points[-1].datetime, coverage_end=points[0].datetime, candle_count=len(points),
+        highest_intraday=max(highs, key=lambda point: float(point.high)),
+        highest_close=max(closes, key=lambda point: float(point.close)),
+        lowest_intraday=min(lows, key=lambda point: float(point.low)),
+        latest=max(closes, key=_point_date), provider_request_count=len(pages),
+        coverage_complete=coverage_complete, provider=first.provider, adjustment=first.adjustment,
     )
 
 

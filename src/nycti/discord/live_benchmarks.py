@@ -63,16 +63,10 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
         case_id: str | None = None,
         repeats: int = 1,
     ) -> None:
-        request_context = await _benchmark_request_context(interaction)
+        request_context = await _managed_request_context(interaction, "run real-LLM benchmarks")
         if request_context is None:
             return
         channel_id, user_id = request_context
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to run real-LLM benchmarks.",
-                ephemeral=True,
-            )
-            return
         if not 1 <= repeats <= 3:
             await interaction.response.send_message(
                 "`repeats` must be between 1 and 3.",
@@ -180,13 +174,7 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
         interaction: discord.Interaction,
         limit: int = 10,
     ) -> None:
-        if await _benchmark_request_context(interaction) is None:
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to inspect benchmark failures.",
-                ephemeral=True,
-            )
+        if await _managed_request_context(interaction, "inspect benchmark failures") is None:
             return
         bounded_limit = min(max(limit, 1), LIVE_BENCHMARK_FAILURE_LIST_LIMIT)
         failures = await list_recent_live_benchmark_failures(
@@ -208,13 +196,7 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
         interaction: discord.Interaction,
         failure_id: int,
     ) -> None:
-        if await _benchmark_request_context(interaction) is None:
-            return
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to inspect benchmark traces.",
-                ephemeral=True,
-            )
+        if await _managed_request_context(interaction, "inspect benchmark traces") is None:
             return
         if failure_id < 1:
             await interaction.response.send_message(
@@ -334,22 +316,11 @@ def build_live_benchmark_attempt_input(
             }
         if not attempt.case.discord.is_empty:
             artifact["synthetic_discord"] = {
-                "recent_messages": [
-                    {
-                        "author": message.author,
-                        "content": message.content,
-                        "minutes_ago": message.minutes_ago,
-                    }
-                    for message in attempt.case.discord.recent_messages
-                ],
-                "reply_chain": [
-                    {
-                        "author": message.author,
-                        "content": message.content,
-                        "minutes_ago": message.minutes_ago,
-                    }
-                    for message in attempt.case.discord.reply_chain
-                ],
+                key: [
+                    {"author": m.author, "content": m.content, "minutes_ago": m.minutes_ago}
+                    for m in getattr(attempt.case.discord, key)
+                ]
+                for key in ("recent_messages", "reply_chain")
             }
     called_tools = execution.resolved_called_tools if execution is not None else ()
     return LiveBenchmarkAttemptInput(
@@ -517,79 +488,62 @@ async def _send_suite_completion(
     summary: str,
     report: str,
 ) -> None:
-    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-        return
-    is_expired = getattr(interaction, "is_expired", None)
-    expired = bool(is_expired()) if callable(is_expired) else False
-    if not expired:
-        try:
-            await interaction.followup.send(
-                summary,
-                file=_batch_report_file(report),
-                ephemeral=True,
-            )
-            return
-        except (discord.HTTPException, discord.NotFound) as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return
-            LOGGER.warning(
-                "Benchmark interaction followup expired; falling back to its channel.",
-                exc_info=True,
-            )
-    channel = getattr(interaction, "channel", None)
-    send = getattr(channel, "send", None)
-    if not callable(send):
-        LOGGER.error("Could not deliver completed benchmark batch %s.", summary[:120])
-        return
-    user_id = getattr(getattr(interaction, "user", None), "id", None)
-    mention = f"<@{user_id}> " if isinstance(user_id, int) else ""
-    try:
-        await send(
-            _bounded_message(f"{mention}{summary}", limit=1950),
-            file=_batch_report_file(report),
-            allowed_mentions=discord.AllowedMentions(
-                everyone=False,
-                roles=False,
-                users=True,
-                replied_user=False,
-            ),
-        )
-    except discord.HTTPException as exc:
-        if not DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-            raise
+    await _deliver_with_channel_fallback(
+        interaction,
+        summary,
+        report=report,
+        expired_log="Benchmark interaction followup expired; falling back to its channel.",
+        undeliverable_log="Could not deliver completed benchmark batch %s.",
+    )
 
 
 async def _send_benchmark_notice(interaction: Any, message: str) -> None:
+    await _deliver_with_channel_fallback(
+        interaction,
+        message,
+        report=None,
+        expired_log="Benchmark interaction followup expired while sending a notice.",
+        undeliverable_log="Could not deliver benchmark notice: %s",
+    )
+
+
+async def _deliver_with_channel_fallback(
+    interaction: Any,
+    message: str,
+    *,
+    report: str | None,
+    expired_log: str,
+    undeliverable_log: str,
+) -> None:
+    """Send an ephemeral followup, falling back to a mention in the channel once expired."""
     if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
         return
+
+    def file_kwargs() -> dict[str, discord.File]:
+        # discord.File streams are single-use, so build a fresh one per send attempt.
+        return {} if report is None else {"file": _batch_report_file(report)}
+
     is_expired = getattr(interaction, "is_expired", None)
-    expired = bool(is_expired()) if callable(is_expired) else False
-    if not expired:
+    if not (bool(is_expired()) if callable(is_expired) else False):
         try:
-            await interaction.followup.send(message, ephemeral=True)
+            await interaction.followup.send(message, ephemeral=True, **file_kwargs())
             return
         except (discord.HTTPException, discord.NotFound) as exc:
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
                 return
-            LOGGER.warning(
-                "Benchmark interaction followup expired while sending a notice.",
-                exc_info=True,
-            )
-    channel = getattr(interaction, "channel", None)
-    send = getattr(channel, "send", None)
+            LOGGER.warning(expired_log, exc_info=True)
+    send = getattr(getattr(interaction, "channel", None), "send", None)
     if not callable(send):
-        LOGGER.error("Could not deliver benchmark notice: %s", message[:120])
+        LOGGER.error(undeliverable_log, message[:120])
         return
     user_id = getattr(getattr(interaction, "user", None), "id", None)
     mention = f"<@{user_id}> " if isinstance(user_id, int) else ""
     try:
         await send(
             _bounded_message(f"{mention}{message}", limit=1950),
+            **file_kwargs(),
             allowed_mentions=discord.AllowedMentions(
-                everyone=False,
-                roles=False,
-                users=True,
-                replied_user=False,
+                everyone=False, roles=False, users=True, replied_user=False
             ),
         )
     except discord.HTTPException as exc:
@@ -633,6 +587,17 @@ async def _benchmark_request_context(interaction: Any) -> tuple[int, int] | None
     return channel_id, user_id
 
 
+async def _managed_request_context(interaction: Any, action: str) -> tuple[int, int] | None:
+    request_context = await _benchmark_request_context(interaction)
+    if request_context is not None and not can_manage_guild(interaction.user):
+        await interaction.response.send_message(
+            f"You need `Manage Server` permission to {action}.",
+            ephemeral=True,
+        )
+        return None
+    return request_context
+
+
 def _live_benchmark_lock(bot: Any) -> asyncio.Lock:
     lock = getattr(bot, "_live_benchmark_lock", None)
     if isinstance(lock, asyncio.Lock):
@@ -653,39 +618,27 @@ def _optional_metric(
     return None
 
 
-def _int_metric(metrics: Mapping[str, int | str], *names: str) -> int:
-    for name in names:
-        if name not in metrics:
-            continue
+def _first_int_metric(metrics: Mapping[str, int | str], names: tuple[str, ...]) -> int | None:
+    for name in (n for n in names if n in metrics):
         try:
             return max(int(metrics[name]), 0)
         except (TypeError, ValueError):
             continue
-    return 0
+    return None
 
 
-def _report_metric(
-    metrics: Mapping[str, int | str],
-    *names: str,
-) -> str:
-    for name in names:
-        if name not in metrics:
-            continue
-        value = str(metrics[name]).strip()
-        if value:
-            return _markdown_table_cell(value)
-    return "-"
+def _int_metric(metrics: Mapping[str, int | str], *names: str) -> int:
+    return _first_int_metric(metrics, names) or 0
+
+
+def _report_metric(metrics: Mapping[str, int | str], *names: str) -> str:
+    value = next((str(metrics[n]).strip() for n in names if n in metrics and str(metrics[n]).strip()), "")
+    return _markdown_table_cell(value) if value else "-"
 
 
 def _report_int_metric(metrics: Mapping[str, int | str], *names: str) -> str:
-    for name in names:
-        if name not in metrics:
-            continue
-        try:
-            return f"{max(int(metrics[name]), 0):,}"
-        except (TypeError, ValueError):
-            continue
-    return "-"
+    value = _first_int_metric(metrics, names)
+    return "-" if value is None else f"{value:,}"
 
 
 def _markdown_table_cell(value: object) -> str:

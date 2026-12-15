@@ -5,11 +5,9 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request
 
-from nycti.http_tls import urlopen
+from nycti.market_transport import clean_text, coerce_float, coerce_int, read_json, require_symbol
 from nycti.twelvedata.models import (
     TwelveDataAPIKeyMissingError,
     TwelveDataDataError,
@@ -28,6 +26,8 @@ TWELVE_DATA_USER_AGENT = (
     "Chrome/123.0.0.0 Safari/537.36"
 )
 _YAHOO_FOREX_SYMBOL_RE = re.compile(r"^(?P<pair>[A-Z]{3}(?:[A-Z]{3})?)=X$")
+_IDENTITY_FIELDS = (("name", "name"), ("exchange", "exchange"), ("instrument_type", "type"), ("currency", "currency"))
+_PRICE_FIELDS = ("open", "high", "low", "close")
 
 
 class TwelveDataClient:
@@ -50,64 +50,66 @@ class TwelveDataClient:
 
     async def get_market_quote(self, symbol: str) -> TwelveDataQuote:
         normalized_symbol = _normalize_symbol(symbol)
-        payload = await self._get_json("/quote", {"symbol": normalized_symbol})
-        if not isinstance(payload, Mapping):
-            raise TwelveDataDataError("Twelve Data quote response had an unexpected shape.")
-        return self._parse_quote(normalized_symbol, payload)
+        payload = await self._get_mapping("/quote", {"symbol": normalized_symbol}, "quote")
+        return TwelveDataQuote(
+            symbol=str(payload.get("symbol", "")).strip() or normalized_symbol,
+            **_identity(payload), datetime=clean_text(payload.get("datetime")),
+            **{key: coerce_float(payload.get(key))
+               for key in ("previous_close", "change", "percent_change", *_PRICE_FIELDS)},
+            volume=coerce_int(payload.get("volume")),
+            is_market_open=_coerce_bool(payload.get("is_market_open")),
+        )
 
     async def search_symbols(self, symbol: str, *, outputsize: int = 5) -> list[TwelveDataSymbolMatch]:
-        normalized_symbol = _normalize_symbol(symbol)
-        payload = await self._get_json(
-            "/symbol_search",
-            {"symbol": normalized_symbol, "outputsize": str(outputsize)},
+        payload = await self._get_mapping(
+            "/symbol_search", {"symbol": _normalize_symbol(symbol), "outputsize": str(outputsize)}, "symbol search",
         )
-        if not isinstance(payload, Mapping):
-            raise TwelveDataDataError("Twelve Data symbol search response had an unexpected shape.")
         raw_matches = payload.get("data")
-        if not isinstance(raw_matches, list):
-            return []
-        matches: list[TwelveDataSymbolMatch] = []
-        for item in raw_matches:
-            if not isinstance(item, Mapping):
-                continue
-            symbol_value = str(item.get("symbol", "")).strip()
-            if not symbol_value:
-                continue
-            matches.append(
-                TwelveDataSymbolMatch(
-                    symbol=symbol_value,
-                    instrument_name=_clean_optional_text(item.get("instrument_name") or item.get("name")),
-                    exchange=_clean_optional_text(item.get("exchange")),
-                    instrument_type=_clean_optional_text(item.get("instrument_type") or item.get("type")),
-                    country=_clean_optional_text(item.get("country")),
-                )
+        return [
+            TwelveDataSymbolMatch(
+                symbol=str(item["symbol"]).strip(),
+                instrument_name=clean_text(item.get("instrument_name") or item.get("name")),
+                exchange=clean_text(item.get("exchange")),
+                instrument_type=clean_text(item.get("instrument_type") or item.get("type")),
+                country=clean_text(item.get("country")),
             )
-        return matches
+            for item in (raw_matches if isinstance(raw_matches, list) else [])
+            if isinstance(item, Mapping) and str(item.get("symbol", "")).strip()
+        ]
 
-    async def get_price_history(
-        self,
-        symbol: str,
-        *,
-        interval: str = "1day",
-        outputsize: int = 5,
-        start_date: str | None = None,
-        end_date: str | None = None,
-    ) -> TwelveDataTimeSeries:
+    async def get_price_history(self, symbol: str, *, interval: str = "1day", outputsize: int = 5,
+                                start_date: str | None = None, end_date: str | None = None) -> TwelveDataTimeSeries:
         normalized_symbol = _normalize_symbol(symbol)
         normalized_interval = interval.strip() or "1day"
-        params = {
-            "symbol": normalized_symbol,
-            "interval": normalized_interval,
-            "outputsize": str(outputsize),
-        }
-        if start_date and start_date.strip():
-            params["start_date"] = start_date.strip()
-        if end_date and end_date.strip():
-            params["end_date"] = end_date.strip()
-        payload = await self._get_json("/time_series", params)
+        bounds = (("start_date", start_date), ("end_date", end_date))
+        params = {"symbol": normalized_symbol, "interval": normalized_interval, "outputsize": str(outputsize),
+                  **{key: value.strip() for key, value in bounds if value and value.strip()}}
+        payload = await self._get_mapping("/time_series", params, "time series")
+        meta = payload.get("meta")
+        meta = meta if isinstance(meta, Mapping) else {}
+        raw_values = payload.get("values")
+        if raw_values is None:
+            raise TwelveDataDataError("Twelve Data time series response did not include values.")
+        if not isinstance(raw_values, list):
+            raise TwelveDataDataError("Twelve Data time series values had an unexpected shape.")
+        values = [
+            TwelveDataTimeSeriesPoint(
+                datetime=str(clean_text(item.get("datetime"))),
+                **{key: coerce_float(item.get(key)) for key in _PRICE_FIELDS},
+                volume=coerce_int(item.get("volume")),
+            )
+            for item in raw_values if isinstance(item, Mapping) and clean_text(item.get("datetime"))
+        ]
+        return TwelveDataTimeSeries(
+            symbol=str(meta.get("symbol", "")).strip() or normalized_symbol, **_identity(meta),
+            interval=clean_text(meta.get("interval")) or normalized_interval, values=values,
+        )
+
+    async def _get_mapping(self, path: str, params: Mapping[str, str], what: str) -> Mapping[str, object]:
+        payload = await self._get_json(path, params)
         if not isinstance(payload, Mapping):
-            raise TwelveDataDataError("Twelve Data time series response had an unexpected shape.")
-        return self._parse_time_series(normalized_symbol, normalized_interval, payload)
+            raise TwelveDataDataError(f"Twelve Data {what} response had an unexpected shape.")
+        return payload
 
     async def _get_json(self, path: str, params: Mapping[str, str]) -> object:
         if self.api_key is None:
@@ -122,13 +124,7 @@ class TwelveDataClient:
             if self._clock() < self._cooldown_until:
                 raise TwelveDataRateLimitError("Twelve Data credit cooldown active; use the alternate provider.")
             try:
-                payload = await asyncio.to_thread(self._fetch_json, url)
-                if isinstance(payload, Mapping) and str(payload.get("status", "")).lower() == "error":
-                    message = str(payload.get("message", "Twelve Data request failed."))
-                    if str(payload.get("code")) == "429":
-                        raise TwelveDataRateLimitError(message)
-                    raise TwelveDataHTTPError(message)
-                return payload
+                return _raise_status(await asyncio.to_thread(self._fetch_json, url))
             except TwelveDataHTTPError as exc:
                 if isinstance(exc, TwelveDataRateLimitError) or _is_credit_limit(str(exc)):
                     self._cooldown_until = self._clock() + 60
@@ -136,106 +132,30 @@ class TwelveDataClient:
                 raise
 
     def _fetch_json_sync(self, url: str) -> object:
-        request = Request(
-            url,
-            method="GET",
-            headers={
-                "Accept": "application/json, text/plain, */*",
-                "Accept-Language": "en-US,en;q=0.9",
-                "User-Agent": TWELVE_DATA_USER_AGENT,
-            },
-        )
-        try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
-                raw = response.read()
-                charset = response.headers.get_content_charset() or "utf-8"
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-            message = _format_http_error_detail(detail, status_code=exc.code)
-            error = TwelveDataRateLimitError if exc.code == 429 else TwelveDataHTTPError
-            raise error(message) from exc
-        except URLError as exc:
-            reason = getattr(exc, "reason", exc)
-            raise TwelveDataHTTPError(f"Twelve Data request failed: {reason}.") from exc
-
-        if not raw:
-            raise TwelveDataDataError("Twelve Data response was empty.")
-
-        try:
-            text = raw.decode(charset)
-        except UnicodeDecodeError as exc:
-            raise TwelveDataDataError("Twelve Data response was not valid text.") from exc
-
-        try:
-            response_payload = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise TwelveDataDataError("Twelve Data response was not valid JSON.") from exc
-
-        if isinstance(response_payload, Mapping) and str(response_payload.get("status", "")).lower() == "error":
-            detail = str(response_payload.get("message", "Twelve Data request failed."))
-            if str(response_payload.get("code")) == "429":
-                raise TwelveDataRateLimitError(detail)
-            raise TwelveDataHTTPError(_format_http_error_detail(detail))
-        return response_payload
-
-    def _parse_quote(self, symbol: str, payload: Mapping[str, object]) -> TwelveDataQuote:
-        return TwelveDataQuote(
-            symbol=str(payload.get("symbol", "")).strip() or symbol,
-            name=_clean_optional_text(payload.get("name")),
-            exchange=_clean_optional_text(payload.get("exchange")),
-            instrument_type=_clean_optional_text(payload.get("type")),
-            currency=_clean_optional_text(payload.get("currency")),
-            datetime=_clean_optional_text(payload.get("datetime")),
-            close=_coerce_float(payload.get("close")),
-            previous_close=_coerce_float(payload.get("previous_close")),
-            change=_coerce_float(payload.get("change")),
-            percent_change=_coerce_float(payload.get("percent_change")),
-            high=_coerce_float(payload.get("high")),
-            low=_coerce_float(payload.get("low")),
-            open=_coerce_float(payload.get("open")),
-            volume=_coerce_int(payload.get("volume")),
-            is_market_open=_coerce_bool(payload.get("is_market_open")),
+        headers = {"Accept": "application/json, text/plain, */*", "Accept-Language": "en-US,en;q=0.9",
+                   "User-Agent": TWELVE_DATA_USER_AGENT}
+        return read_json(
+            url, headers, timeout=self.timeout_seconds, label="Twelve Data",
+            http_error=_http_error, data_error=TwelveDataDataError,
         )
 
-    def _parse_time_series(
-        self,
-        symbol: str,
-        interval: str,
-        payload: Mapping[str, object],
-    ) -> TwelveDataTimeSeries:
-        meta = payload.get("meta")
-        meta_mapping = meta if isinstance(meta, Mapping) else {}
-        raw_values = payload.get("values")
-        if raw_values is None:
-            raise TwelveDataDataError("Twelve Data time series response did not include values.")
-        if not isinstance(raw_values, list):
-            raise TwelveDataDataError("Twelve Data time series values had an unexpected shape.")
-        values: list[TwelveDataTimeSeriesPoint] = []
-        for item in raw_values:
-            if not isinstance(item, Mapping):
-                continue
-            datetime_value = _clean_optional_text(item.get("datetime"))
-            if not datetime_value:
-                continue
-            values.append(
-                TwelveDataTimeSeriesPoint(
-                    datetime=datetime_value,
-                    open=_coerce_float(item.get("open")),
-                    high=_coerce_float(item.get("high")),
-                    low=_coerce_float(item.get("low")),
-                    close=_coerce_float(item.get("close")),
-                    volume=_coerce_int(item.get("volume")),
-                )
-            )
-        return TwelveDataTimeSeries(
-            symbol=str(meta_mapping.get("symbol", "")).strip() or symbol,
-            name=_clean_optional_text(meta_mapping.get("name")),
-            exchange=_clean_optional_text(meta_mapping.get("exchange")),
-            instrument_type=_clean_optional_text(meta_mapping.get("type")),
-            currency=_clean_optional_text(meta_mapping.get("currency")),
-            interval=_clean_optional_text(meta_mapping.get("interval")) or interval,
-            values=values,
-        )
+
+def _identity(payload: Mapping[str, object]) -> dict[str, str | None]:
+    return {name: clean_text(payload.get(key)) for name, key in _IDENTITY_FIELDS}
+
+
+def _http_error(status_code: int | None, detail: str) -> TwelveDataHTTPError:
+    if status_code is None:
+        return TwelveDataHTTPError(detail)
+    error = TwelveDataRateLimitError if status_code == 429 else TwelveDataHTTPError
+    return error(_format_http_error_detail(detail, status_code=status_code))
+
+
+def _raise_status(payload: object) -> object:
+    if isinstance(payload, Mapping) and str(payload.get("status", "")).lower() == "error":
+        message = str(payload.get("message", "Twelve Data request failed."))
+        raise (TwelveDataRateLimitError if str(payload.get("code")) == "429" else TwelveDataHTTPError)(message)
+    return payload
 
 
 def _is_credit_limit(message: str) -> bool:
@@ -244,89 +164,31 @@ def _is_credit_limit(message: str) -> bool:
 
 
 def _normalize_symbol(symbol: str) -> str:
-    normalized_symbol = symbol.strip().upper()
-    if not normalized_symbol:
-        raise TwelveDataDataError("Symbol cannot be empty.")
+    normalized_symbol = require_symbol(symbol, TwelveDataDataError)
     yahoo_forex_match = _YAHOO_FOREX_SYMBOL_RE.fullmatch(normalized_symbol)
-    if yahoo_forex_match is not None:
-        pair = yahoo_forex_match.group("pair")
-        if len(pair) == 3:
-            return f"USD/{pair}"
-        return f"{pair[:3]}/{pair[3:]}"
-    return normalized_symbol
-
-
-def _clean_optional_text(value: object) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _coerce_float(value: object) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
-            return None
-    return None
-
-
-def _coerce_int(value: object) -> int | None:
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(float(value))
-        except ValueError:
-            return None
-    return None
+    if yahoo_forex_match is None:
+        return normalized_symbol
+    pair = yahoo_forex_match.group("pair")
+    return f"USD/{pair}" if len(pair) == 3 else f"{pair[:3]}/{pair[3:]}"
 
 
 def _coerce_bool(value: object) -> bool | None:
     if isinstance(value, bool):
         return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes"}:
-            return True
-        if normalized in {"false", "0", "no"}:
-            return False
-    return None
+    normalized = value.strip().lower() if isinstance(value, str) else ""
+    return True if normalized in {"true", "1", "yes"} else False if normalized in {"false", "0", "no"} else None
 
 
 def _format_http_error_detail(detail: str, *, status_code: int | None = None) -> str:
     trimmed = detail.strip()
-    fallback = (
-        f"Twelve Data request failed with HTTP {status_code}."
-        if status_code is not None
-        else "Twelve Data request failed."
-    )
-    if not trimmed:
-        return fallback
+    fallback = f"Twelve Data request failed{f' with HTTP {status_code}' if status_code is not None else ''}."
     try:
-        payload = json.loads(trimmed)
+        payload = json.loads(trimmed) if trimmed else None
     except json.JSONDecodeError:
         return trimmed
     if not isinstance(payload, Mapping):
-        return trimmed
-    message = _summarize_error_payload(payload)
-    return message or fallback
-
-
-def _summarize_error_payload(payload: Mapping[str, object]) -> str | None:
-    title = _clean_optional_text(payload.get("title"))
-    detail = _clean_optional_text(payload.get("detail"))
-    error_code = _clean_optional_text(payload.get("error_code"))
-    message = _clean_optional_text(payload.get("message"))
-    if title and detail:
-        if error_code and error_code not in title:
-            return f"{title} ({error_code}): {detail}"
-        return f"{title}: {detail}"
-    if message:
-        return message
-    return title or detail
+        return trimmed or fallback
+    title, body, code, message = (clean_text(payload.get(key)) for key in ("title", "detail", "error_code", "message"))
+    if title and body:
+        return f"{title} ({code}): {body}" if code and code not in title else f"{title}: {body}"
+    return message or title or body or fallback

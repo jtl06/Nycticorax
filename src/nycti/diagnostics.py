@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
+from typing import Any
 
 PLSFIX_RE = re.compile(r"\bpls\s*fix\b|\bplsfix\b|\bplease\s+fix\b", re.IGNORECASE)
 DIAGNOSTIC_BUNDLE_HOURS = 6
@@ -125,53 +127,38 @@ async def build_plsfix_diagnostic_bundle(
     return "\n".join(lines)
 
 
-def _format_agent_steps(rows: list[object]) -> list[str]:
+def _format_rows(rows: list[Any], header: str, cells: Callable[[Any], list[object]]) -> list[str]:
     if not rows:
         return ["(none)"]
-    lines = ["time | run | idx | state | feature | model | tool | status | stop | ms | tok"]
-    for row in rows:
-        lines.append(
-            " | ".join(
-                [
-                    _time(row.created_at),
-                    row.run_id[:8],
-                    str(row.step_index),
-                    row.state,
-                    row.feature or "",
-                    _compact_model(row.active_model or row.requested_model or ""),
-                    row.tool_name or "",
-                    row.status or "",
-                    row.stop_reason or "",
-                    str(row.latency_ms),
-                    str(row.total_tokens),
-                ]
-            )
-        )
-    return lines
+    return [header, *(" | ".join(str(cell) for cell in [_time(row.created_at), *cells(row)]) for row in rows)]
+
+
+def _format_agent_steps(rows: list[object]) -> list[str]:
+    return _format_rows(
+        rows,
+        "time | run | idx | state | feature | model | tool | status | stop | ms | tok",
+        lambda row: [
+            row.run_id[:8], row.step_index, row.state, row.feature or "",
+            _compact_model(row.active_model or row.requested_model or ""), row.tool_name or "",
+            row.status or "", row.stop_reason or "", row.latency_ms, row.total_tokens,
+        ],
+    )
 
 
 def _format_tool_calls(rows: list[object]) -> list[str]:
-    if not rows:
-        return ["(none)"]
-    lines = ["time | tool | status | ms | channel | user"]
-    for row in rows:
-        lines.append(
-            f"{_time(row.created_at)} | {row.tool_name} | {row.status} | "
-            f"{row.latency_ms} | {row.channel_id or ''} | {row.user_id or ''}"
-        )
-    return lines
+    return _format_rows(
+        rows,
+        "time | tool | status | ms | channel | user",
+        lambda row: [row.tool_name, row.status, row.latency_ms, row.channel_id or "", row.user_id or ""],
+    )
 
 
 def _format_message_debug_events(rows: list[object]) -> list[str]:
-    if not rows:
-        return ["(none)"]
-    lines = ["time | part | ms | source_message | channel | user"]
-    for row in rows:
-        lines.append(
-            f"{_time(row.created_at)} | {row.part} | {row.latency_ms} | "
-            f"{row.source_message_id or ''} | {row.channel_id or ''} | {row.user_id or ''}"
-        )
-    return lines
+    return _format_rows(
+        rows,
+        "time | part | ms | source_message | channel | user",
+        lambda row: [row.part, row.latency_ms, row.source_message_id or "", row.channel_id or "", row.user_id or ""],
+    )
 
 
 def _time(value: datetime) -> str:

@@ -211,18 +211,10 @@ class DiscordResponseProgress:
         self._stopped.set()
         self._updated.set()
         task = self._task
-        if task is None:
+        if task is None or (task.done() and task.cancelled()):
             return self._message
-        if task.done():
-            if task.cancelled():
-                return self._message
-            try:
-                return task.result()
-            except Exception:
-                LOGGER.debug("Discord progress worker failed; continuing.", exc_info=True)
-                return self._message
         try:
-            return await asyncio.shield(task)
+            return task.result() if task.done() else await asyncio.shield(task)
         except asyncio.CancelledError:
             task.cancel()
             with suppress(asyncio.CancelledError):
@@ -233,9 +225,7 @@ class DiscordResponseProgress:
             return self._message
 
     async def _run(self) -> discord.Message | None:
-        if await self._stopped_before_delay():
-            return None
-        if self._stopped.is_set() or self._circuit_breaker.is_open:
+        if await self._stops_within(self._delay_seconds) or self._circuit_breaker.is_open:
             return None
 
         rendered = self._render()
@@ -295,9 +285,6 @@ class DiscordResponseProgress:
             symbol_count=self._symbol_count,
             elapsed_seconds=int(time.monotonic() - self._started_at),
         )
-
-    async def _stopped_before_delay(self) -> bool:
-        return await self._stops_within(self._delay_seconds)
 
     async def _stops_within(self, timeout_seconds: float) -> bool:
         if self._stopped.is_set():

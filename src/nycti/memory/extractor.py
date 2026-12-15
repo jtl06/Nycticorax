@@ -15,6 +15,7 @@ from nycti.memory.filtering import (
     has_guild_shared_configuration_signal,
     has_memory_retraction_signal,
     has_useful_memory_signal,
+    mentions_ticker,
     should_skip_memory_extraction,
 )
 from nycti.memory.visibility import MemoryVisibility
@@ -208,15 +209,14 @@ class MemoryExtractor:
             self.settings.memory_confidence_threshold - (MEMORY_CONFIDENCE_GRACE if has_strong_signal else 0.0),
         )
 
-        if not should_store or contains_sensitive:
-            return [], result
-        if category not in ALLOWED_MEMORY_CATEGORIES:
-            return [], result
-        if confidence < effective_threshold:
-            return [], result
-        if not summary and operation is not MemoryOperation.RETRACT:
-            return [], result
-        if contains_transient_memory_pattern(summary):
+        if (
+            not should_store
+            or contains_sensitive
+            or category not in ALLOWED_MEMORY_CATEGORIES
+            or confidence < effective_threshold
+            or (not summary and operation is not MemoryOperation.RETRACT)
+            or contains_transient_memory_pattern(summary)
+        ):
             return [], result
 
         excerpt = current_message.strip()
@@ -245,22 +245,18 @@ class MemoryExtractor:
             related_entities=related_entities,
             ttl_days=ttl_days,
         )
-        emoji_candidates = self._emoji_meaning_candidates(
-            payload=payload,
-            candidate=candidate,
-            current_message=current_message,
+        # Typed emoji/ticker expansions replace the generic candidate when their payload key is present.
+        specialized = self._emoji_meaning_candidates(
+            payload=payload, candidate=candidate, current_message=current_message,
         )
-        if emoji_candidates is not None:
-            return emoji_candidates, result
-        ticker_candidates = self._ticker_interest_candidates(
-            payload=payload,
-            candidate=candidate,
-            current_message=current_message,
-            recent_context=recent_context,
-        )
-        if ticker_candidates is not None:
-            return ticker_candidates, result
-        return [candidate], result
+        if specialized is None:
+            specialized = self._ticker_interest_candidates(
+                payload=payload,
+                candidate=candidate,
+                current_message=current_message,
+                recent_context=recent_context,
+            )
+        return ([candidate] if specialized is None else specialized), result
 
     @staticmethod
     def _emoji_meaning_candidates(
@@ -315,30 +311,31 @@ class MemoryExtractor:
         raw_symbols = payload.get("ticker_symbols")
         if not isinstance(raw_symbols, list) or not raw_symbols:
             return None
-        if candidate.category != "preference" or candidate.memory_kind is not MemoryKind.FACT:
+        if (
+            candidate.category != "preference"
+            or candidate.memory_kind is not MemoryKind.FACT
+            or candidate.suggested_visibility
+            not in {MemoryVisibility.PRIVATE, MemoryVisibility.GUILD_SHARED}
+        ):
             return []
         shared = candidate.suggested_visibility is MemoryVisibility.GUILD_SHARED
-        if candidate.suggested_visibility not in {
-            MemoryVisibility.PRIVATE,
-            MemoryVisibility.GUILD_SHARED,
-        }:
-            return []
+        predicate_prefix = "shared_market_report_ticker" if shared else "stock_ticker_interest"
+        summary_template = (
+            "Include {} in shared market reports" if shared else "Follows {} as a stock ticker of interest"
+        )
 
         symbols: list[str] = []
         for raw_symbol in raw_symbols:
             symbol = str(raw_symbol).strip().removeprefix("$").upper()
             if (
-                not TICKER_SYMBOL_RE.fullmatch(symbol)
-                or symbol in symbols
-                or not _message_mentions_ticker(current_message, symbol)
-                or _ambiguous_with_context_speaker(
-                    current_message=current_message,
-                    recent_context=recent_context,
-                    symbol=symbol,
+                TICKER_SYMBOL_RE.fullmatch(symbol)
+                and symbol not in symbols
+                and mentions_ticker(current_message, symbol)
+                and not _ambiguous_with_context_speaker(
+                    current_message=current_message, recent_context=recent_context, symbol=symbol,
                 )
             ):
-                continue
-            symbols.append(symbol)
+                symbols.append(symbol)
             if len(symbols) >= MAX_TICKER_INTERESTS_PER_MESSAGE:
                 break
 
@@ -346,32 +343,10 @@ class MemoryExtractor:
             replace(
                 candidate,
                 summary=(
-                    ""
-                    if candidate.operation is MemoryOperation.RETRACT
-                    else (
-                        f"Include {symbol} in shared market reports"
-                        if shared
-                        else f"Follows {symbol} as a stock ticker of interest"
-                    )
+                    "" if candidate.operation is MemoryOperation.RETRACT else summary_template.format(symbol)
                 ),
-                tags=[
-                    "stock",
-                    "ticker",
-                    "shared_watchlist" if shared else "watchlist",
-                    symbol.casefold(),
-                ],
-                predicate=normalize_predicate(
-                    (
-                        f"shared_market_report_ticker_{symbol}"
-                        if shared
-                        else f"stock_ticker_interest_{symbol}"
-                    ),
-                    fallback=(
-                        "shared_market_report_ticker"
-                        if shared
-                        else "stock_ticker_interest"
-                    ),
-                ),
+                tags=["stock", "ticker", "shared_watchlist" if shared else "watchlist", symbol.casefold()],
+                predicate=normalize_predicate(f"{predicate_prefix}_{symbol}", fallback=predicate_prefix),
                 object_text=symbol,
                 related_entities=normalize_related_entities([symbol]),
             )
@@ -392,14 +367,6 @@ class MemoryExtractor:
         except (TypeError, ValueError):
             return None
         return parsed if 1 <= parsed <= 30 else None
-
-
-def _message_mentions_ticker(message: str, symbol: str) -> bool:
-    return re.search(
-        rf"(?<![A-Za-z0-9])\$?{re.escape(symbol)}(?![A-Za-z0-9])",
-        message,
-        re.IGNORECASE,
-    ) is not None
 
 
 def _normalize_emoji_name(value: str) -> str | None:

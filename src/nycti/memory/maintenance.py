@@ -16,7 +16,9 @@ from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
     MemoryKind,
     MemoryStatus,
+    active_memory_fields,
     build_subject_key,
+    close_memory,
     normalize_predicate,
 )
 from nycti.memory.profile import strip_sensitive_profile_lines
@@ -169,42 +171,36 @@ async def repair_memory_store(
             identity = (guild_id, symbol)
             if identity in existing_shared_symbols:
                 continue
-            predicate = f"{SHARED_MARKET_TICKER_PREFIX}{symbol.casefold()}"
-            session.add(
-                Memory(
-                    guild_id=guild_id,
-                    channel_id=memory.channel_id,
+            session.add(Memory(**active_memory_fields(
+                now,
+                guild_id=guild_id,
+                channel_id=memory.channel_id,
+                user_id=memory.user_id,
+                source_message_id=memory.source_message_id,
+                visibility=MemoryVisibility.GUILD_SHARED.value,
+                category="preference",
+                memory_kind=MemoryKind.FACT.value,
+                subject_key=build_subject_key(
                     user_id=memory.user_id,
-                    source_message_id=memory.source_message_id,
+                    guild_id=guild_id,
+                    kind=MemoryKind.FACT,
                     visibility=MemoryVisibility.GUILD_SHARED.value,
-                    category="preference",
-                    memory_kind=MemoryKind.FACT.value,
-                    status=ACTIVE_MEMORY_STATUS,
-                    subject_key=build_subject_key(
-                        user_id=memory.user_id,
-                        guild_id=guild_id,
-                        kind=MemoryKind.FACT,
-                        visibility=MemoryVisibility.GUILD_SHARED.value,
-                    ),
-                    predicate=predicate,
-                    object_text=symbol,
-                    summary=f"Include {symbol} in shared market reports",
-                    source_excerpt=memory.source_excerpt,
-                    tags=["stock", "ticker", "shared_watchlist", symbol.casefold()],
-                    confidence=memory.confidence,
-                    reinforcement_count=max(memory.reinforcement_count or 1, 1),
-                    related_entities=[symbol.casefold()],
-                    valid_from=memory.valid_from or memory.created_at,
-                    last_confirmed_at=memory.last_confirmed_at or memory.created_at,
-                    updated_at=now,
-                )
-            )
+                ),
+                predicate=f"{SHARED_MARKET_TICKER_PREFIX}{symbol.casefold()}",
+                object_text=symbol,
+                summary=f"Include {symbol} in shared market reports",
+                source_excerpt=memory.source_excerpt,
+                tags=["stock", "ticker", "shared_watchlist", symbol.casefold()],
+                confidence=memory.confidence,
+                reinforcement_count=max(memory.reinforcement_count or 1, 1),
+                related_entities=[symbol.casefold()],
+                valid_from=memory.valid_from or memory.created_at,
+                last_confirmed_at=memory.last_confirmed_at or memory.created_at,
+            )))
             existing_shared_symbols.add(identity)
             known_symbols_by_guild.setdefault(guild_id, set()).add(symbol)
             migrated_watchlist_symbols += 1
-        memory.status = MemoryStatus.CONSOLIDATED.value
-        memory.valid_until = now
-        memory.updated_at = now
+        close_memory(memory, MemoryStatus.CONSOLIDATED, now)
         retired_market_configurations += 1
 
     removed_profile_lines = 0

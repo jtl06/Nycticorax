@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable
 import re
 import time
 
@@ -68,19 +69,16 @@ class MessageContextCollector(DiscordMessageContextSource):
     ) -> tuple[list[str], list[str], list[str], list[object]]:
         context_started_at = time.perf_counter()
 
-        async def fetch_history() -> tuple[list[discord.Message], int]:
+        async def timed(awaitable: Awaitable[list[discord.Message]]) -> tuple[list[discord.Message], int]:
             started_at = time.perf_counter()
-            messages = await self._fetch_context_messages(message.channel, before=message)
-            return messages, elapsed_ms(started_at)
-
-        async def fetch_reply_chain() -> tuple[list[discord.Message], int]:
-            started_at = time.perf_counter()
-            messages = await self._collect_reply_chain_messages(message)
+            messages = await awaitable
             return messages, elapsed_ms(started_at)
 
         async with asyncio.TaskGroup() as task_group:
-            history_task = task_group.create_task(fetch_history())
-            reply_task = task_group.create_task(fetch_reply_chain())
+            history_task = task_group.create_task(
+                timed(self._fetch_context_messages(message.channel, before=message))
+            )
+            reply_task = task_group.create_task(timed(self._collect_reply_chain_messages(message)))
 
             reply_chain_messages, reply_fetch_ms = await reply_task
             attachment_task = task_group.create_task(
@@ -93,8 +91,7 @@ class MessageContextCollector(DiscordMessageContextSource):
                 for depth, item in enumerate(reply_chain_messages, start=1)
                 if message_has_visible_content(item)
             ]
-            if timing_metrics is not None:
-                timing_metrics["ctx_reply_ms"] = reply_fetch_ms + elapsed_ms(stage_started_at)
+            _record_timing(timing_metrics, "ctx_reply_ms", stage_started_at, offset_ms=reply_fetch_ms)
 
             stage_started_at = time.perf_counter()
             linked_messages = await self._collect_linked_messages(
@@ -133,8 +130,7 @@ class MessageContextCollector(DiscordMessageContextSource):
         ]
         if message_has_visible_content(message):
             history_lines.append(format_message_line(message))
-        if timing_metrics is not None:
-            timing_metrics["ctx_recent_ms"] = history_fetch_ms + elapsed_ms(stage_started_at)
+        _record_timing(timing_metrics, "ctx_recent_ms", stage_started_at, offset_ms=history_fetch_ms)
 
         stage_started_at = time.perf_counter()
         context_lines = self._compose_context_lines(
@@ -151,26 +147,20 @@ class MessageContextCollector(DiscordMessageContextSource):
                          if is_within_recent_context_window(item, reference=message))],
             covered_message_ids=covered_report_ids,
         )
-        if receipts:
-            if context_lines:
-                context_lines[-1] += "\n" + "\n".join(receipts)
+        for extra_lines in (receipts, attachment_lines):
+            if extra_lines and context_lines:
+                context_lines[-1] += "\n" + "\n".join(extra_lines)
             else:
-                context_lines.extend(receipts)
-        if attachment_lines:
-            if context_lines:
-                context_lines[-1] += "\n" + "\n".join(attachment_lines)
-            else:
-                context_lines.extend(attachment_lines)
-        image_refs = self._collect_image_refs(
-            message=message,
-            history_messages=history_messages,
-            reply_chain_messages=reply_chain_messages,
-            linked_messages=linked_messages,
-            anchor_context_messages=anchor_context_messages,
-            covered_report_ids=covered_report_ids,
-        )
+                context_lines.extend(extra_lines)
         deduped_image_refs = dedupe_image_refs(
-            image_refs,
+            self._collect_image_refs(
+                message=message,
+                history_messages=history_messages,
+                reply_chain_messages=reply_chain_messages,
+                linked_messages=linked_messages,
+                anchor_context_messages=anchor_context_messages,
+                covered_report_ids=covered_report_ids,
+            ),
             max_count=self.max_context_image_count,
         )
         image_urls = [url for _, url in deduped_image_refs]
@@ -179,13 +169,7 @@ class MessageContextCollector(DiscordMessageContextSource):
             for index, (label, _) in enumerate(deduped_image_refs, start=1)
         ]
         context_members = collect_message_members(
-            [
-                message,
-                *history_messages,
-                *reply_chain_messages,
-                *linked_messages,
-                *anchor_context_messages,
-            ]
+            [message, *history_messages, *reply_chain_messages, *linked_messages, *anchor_context_messages]
         )
         _record_timing(timing_metrics, "ctx_msg_format_ms", stage_started_at)
         _record_timing(timing_metrics, "ctx_discord_ms", context_started_at)
@@ -265,9 +249,11 @@ def _record_timing(
     timing_metrics: dict[str, int] | None,
     key: str,
     started_at: float,
+    *,
+    offset_ms: int = 0,
 ) -> None:
     if timing_metrics is not None:
-        timing_metrics[key] = elapsed_ms(started_at)
+        timing_metrics[key] = offset_ms + elapsed_ms(started_at)
 
 
 __all__ = [

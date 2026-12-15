@@ -10,37 +10,33 @@ from nycti.twelvedata.models import (
 )
 
 
-def format_market_quote_message(
-    quote: TwelveDataQuote,
-    *,
-    include_price_details: bool = True,
-) -> str:
-    header = quote.name or quote.symbol
-    lines = [f"Twelve Data market quote for: {header} ({quote.symbol})"]
+def _details(label: str, *parts: str | None) -> list[str]:
+    present = [part for part in parts if part]
+    return [f"{label}{' | '.join(present)}"] if present else []
+
+
+def _title(item: TwelveDataQuote | TwelveDataTimeSeries | TwelveDataPriceExtrema, kind: str) -> str:
+    return f"{kind} for: {item.name or item.symbol} ({item.symbol})"
+
+
+def format_market_quote_message(quote: TwelveDataQuote, *, include_price_details: bool = True) -> str:
+    lines = [_title(quote, "Twelve Data market quote")]
     if quote.name and quote.exchange:
         lines.append(
             "Current provider identity: "
             f"{quote.symbol} resolves to {quote.name} on {quote.exchange}; "
             "prefer this dated listing metadata over older symbol information."
         )
-    if quote.instrument_type or quote.exchange:
-        detail_parts = [part for part in (quote.instrument_type, quote.exchange) if part]
-        lines.append("Instrument: " + " | ".join(detail_parts))
+    lines += _details("Instrument: ", quote.instrument_type, quote.exchange)
     if not include_price_details:
         return "\n".join(lines)
-    if quote.close is not None:
-        currency_prefix = f"{quote.currency} " if quote.currency else ""
-        lines.append(f"Last price: {currency_prefix}{quote.close:.4f}")
-    else:
-        lines.append("No latest price was available.")
-        return "\n".join(lines)
+    if quote.close is None:
+        return "\n".join([*lines, "No latest price was available."])
+    lines.append(f"Last price: {quote.currency + ' ' if quote.currency else ''}{quote.close:.4f}")
     if quote.datetime:
-        lines.append(f"Quote time: {quote.datetime}")
-        session_timing = _format_us_regular_session_timing(quote)
-        if session_timing:
-            lines.append(session_timing)
+        lines += [f"Quote time: {quote.datetime}", *filter(None, [_format_us_regular_session_timing(quote)])]
     if quote.change is not None:
-        change_parts = [_format_signed_price(quote.change)]
+        change_parts = [f"{quote.change:+.4f}"]
         if quote.percent_change is not None:
             change_parts.append(f"({quote.percent_change:+.2f}%)")
         if quote.previous_close is not None:
@@ -59,42 +55,28 @@ def format_symbol_suggestions_message(symbol: str, matches: list[TwelveDataSymbo
     lines = [
         f"Twelve Data could not quote `{symbol}` directly. It may need a different exchange-specific or provider-specific symbol."
     ]
-    if not matches:
-        return "\n".join(lines)
-    lines.append("Closest matches:")
-    for match in matches[:3]:
-        detail_parts = [part for part in (match.instrument_name, match.instrument_type, match.exchange, match.country) if part]
-        details = " | ".join(detail_parts)
-        lines.append(f"- `{match.symbol}`" + (f": {details}" if details else ""))
+    lines += ["Closest matches:"] if matches else []
+    lines += [f"- `{match.symbol}`" + "".join(_details(": ", match.instrument_name, match.instrument_type,
+                                                      match.exchange, match.country)) for match in matches[:3]]
     return "\n".join(lines)
 
 
 def format_price_history_message(series: TwelveDataTimeSeries) -> str:
-    header = series.name or series.symbol
-    lines = [f"{series.provider} price history for: {header} ({series.symbol})"]
-    lines.append(f"Adjustment basis: {series.adjustment}")
-    detail_parts = [part for part in (series.interval, series.instrument_type, series.exchange) if part]
-    if detail_parts:
-        lines.append("Series: " + " | ".join(detail_parts))
+    lines = [_title(series, f"{series.provider} price history"), f"Adjustment basis: {series.adjustment}",
+             *_details("Series: ", series.interval, series.instrument_type, series.exchange)]
     if series.currency:
         lines.append(f"Currency: {series.currency}")
     if not series.values:
         lines.append("No historical price data was available.")
         return "\n".join(lines)
-    lines.append(f"Returned candles: {len(series.values)}")
-    lines.append(f"Time range: {series.values[-1].datetime} -> {series.values[0].datetime}")
-    lines.append("Recent candles:")
+    lines += [f"Returned candles: {len(series.values)}",
+              f"Time range: {series.values[-1].datetime} -> {series.values[0].datetime}", "Recent candles:"]
     displayed = series.values if len(series.values) <= 6 else [*series.values[:5], series.values[-1]]
     if len(series.values) > 6:
         lines.append("Intermediate candles omitted; includes the oldest returned comparison date.")
     for point in displayed:
-        parts = [f"close {point.close:.4f}" if point.close is not None else "close n/a"]
-        if point.open is not None:
-            parts.append(f"open {point.open:.4f}")
-        if point.high is not None:
-            parts.append(f"high {point.high:.4f}")
-        if point.low is not None:
-            parts.append(f"low {point.low:.4f}")
+        parts = [f"close {point.close:.4f}" if point.close is not None else "close n/a",
+                 *_labelled_prices(point, ("open", "high", "low"))]
         if point.volume is not None:
             parts.append(f"volume {point.volume:,}")
         lines.append(f"- {point.datetime}: " + " | ".join(parts))
@@ -102,51 +84,34 @@ def format_price_history_message(series: TwelveDataTimeSeries) -> str:
 
 
 def format_price_extrema_message(summary: TwelveDataPriceExtrema) -> str:
-    header = summary.name or summary.symbol
     currency_prefix = f"{summary.currency} " if summary.currency else ""
-    lines = [f"{summary.provider} price history for: {header} ({summary.symbol})"]
-    detail_parts = [part for part in (summary.instrument_type, summary.exchange) if part]
-    lines.append(f"Mode: compact extrema | daily | {summary.adjustment}")
-    if detail_parts:
-        lines.append("Instrument: " + " | ".join(detail_parts))
-    lines.extend(
-        [
-            f"Coverage: {summary.coverage_start} -> {summary.coverage_end}",
-            f"Daily candles processed: {summary.candle_count:,}",
-            "Full requested/provider range scanned: " + ("yes" if summary.coverage_complete else "no"),
-            f"Highest intraday: {currency_prefix}{summary.highest_intraday.high:.4f} on "
-            f"{summary.highest_intraday.datetime}",
-            f"Highest daily close: {currency_prefix}{summary.highest_close.close:.4f} on "
-            f"{summary.highest_close.datetime}",
-            f"Lowest intraday: {currency_prefix}{summary.lowest_intraday.low:.4f} on "
-            f"{summary.lowest_intraday.datetime}",
-            f"Latest history close: {currency_prefix}{summary.latest.close:.4f} on {summary.latest.datetime}",
-            f"Processor: {summary.provider_request_count} provider request(s); raw candles were not sent to the model.",
-        ]
-    )
+    lines = [
+        _title(summary, f"{summary.provider} price history"),
+        f"Mode: compact extrema | daily | {summary.adjustment}",
+        *_details("Instrument: ", summary.instrument_type, summary.exchange),
+        f"Coverage: {summary.coverage_start} -> {summary.coverage_end}",
+        f"Daily candles processed: {summary.candle_count:,}",
+        "Full requested/provider range scanned: " + ("yes" if summary.coverage_complete else "no"),
+        *(f"{label}: {currency_prefix}{getattr(point, field):.4f} on {point.datetime}" for label, point, field in (
+            ("Highest intraday", summary.highest_intraday, "high"),
+            ("Highest daily close", summary.highest_close, "close"),
+            ("Lowest intraday", summary.lowest_intraday, "low"),
+            ("Latest history close", summary.latest, "close"),
+        )),
+        f"Processor: {summary.provider_request_count} provider request(s); raw candles were not sent to the model.",
+    ]
     if not summary.coverage_complete:
         lines.append("Coverage warning: extrema are exact only for the displayed range; do not call them all-time.")
     return "\n".join(lines)
 
 
-def _format_signed_price(value: float) -> str:
-    return f"{value:+.4f}"
+_US_EXCHANGES = frozenset({
+    "AMEX", "BATS", "CBOE", "NASDAQ", "NASDAQCM", "NASDAQGM", "NASDAQGS", "NYSE", "NYSEAMERICAN", "NYSEARCA",
+})
 
 
-_US_EXCHANGES = frozenset(
-    {
-        "AMEX",
-        "BATS",
-        "CBOE",
-        "NASDAQ",
-        "NASDAQCM",
-        "NASDAQGM",
-        "NASDAQGS",
-        "NYSE",
-        "NYSEAMERICAN",
-        "NYSEARCA",
-    }
-)
+def _labelled_prices(point: object, labels: tuple[str, ...]) -> list[str]:
+    return [f"{label} {value:.4f}" for label in labels if (value := getattr(point, label)) is not None]
 
 
 def _format_us_regular_session_timing(quote: TwelveDataQuote) -> str | None:

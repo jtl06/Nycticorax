@@ -221,40 +221,34 @@ async def handle_discord_message(
             market_receipts_json=str(metrics.get(RECEIPTS_KEY, "[]")) if metrics else "[]",
             view=reply_view(actions),
         )
+        ids = {
+            "guild_id": message.guild.id,
+            "channel_id": message.channel.id,
+            "user_id": message.author.id,
+            "source_message_id": message.id,
+        }
         if delivery.complete and final_status not in {"failed", "fallback"}:
             bot._background_memory_writer.schedule(
-                guild_id=message.guild.id,
-                channel_id=message.channel.id,
-                user_id=message.author.id,
-                source_message_id=message.id,
+                **ids,
                 current_message=effective_prompt,
-                recent_context="\n".join(
-                    context_lines[-bot.settings.channel_context_limit :]
-                ),
+                recent_context="\n".join(context_lines[-bot.settings.channel_context_limit :]),
                 correction_context=correction_context,
             )
             learner = bot._background_procedure_learner
             procedure_learning_queued = learner is not None and learner.schedule_from_metrics(
-                guild_id=message.guild.id,
-                channel_id=message.channel.id,
-                user_id=message.author.id,
-                source_message_id=message.id,
-                request_text=effective_prompt,
-                metrics=metrics,
+                **ids, request_text=effective_prompt, metrics=metrics,
             )
             if metrics is not None:
                 metrics["procedure_learning_queued"] = int(procedure_learning_queued)
         if metrics is not None:
-            metrics["reply_send_ms"] = elapsed_ms(send_started_at)
-            metrics["context_fetch_ms"] = context_fetch_ms
-            metrics["end_to_end_ms"] = elapsed_ms(request_started_at)
-            metrics["reply_delivery_complete"] = int(delivery.complete)
-            metrics["reply_chunks_delivered"] = len(delivery.messages)
-            bot_message_ids = [
-                sent.id
-                for sent in delivery.messages
-                if getattr(sent, "id", None) is not None
-            ]
+            metrics.update(
+                reply_send_ms=elapsed_ms(send_started_at),
+                context_fetch_ms=context_fetch_ms,
+                end_to_end_ms=elapsed_ms(request_started_at),
+                reply_delivery_complete=int(delivery.complete),
+                reply_chunks_delivered=len(delivery.messages),
+            )
+            bot_message_ids = [sent.id for sent in delivery.messages if getattr(sent, "id", None) is not None]
             if delivery.complete and bot_message_ids:
                 snapshot = ResponseDiagnosticSnapshot(
                     captured_at=datetime.now(timezone.utc),
@@ -269,36 +263,17 @@ async def handle_discord_message(
                     reply_text=answer,
                     metrics=dict(metrics),
                 )
-                bot._response_diagnostic_cache.record(
-                    snapshot,
-                    bot_message_ids=bot_message_ids,
-                )
+                bot._response_diagnostic_cache.record(snapshot, bot_message_ids=bot_message_ids)
                 await persist_response_diagnostic_snapshot(
                     bot.database,
                     snapshot=snapshot,
-                    enabled=bool(
-                        getattr(bot.settings, "persist_bad_bot_diagnostics", False)
-                    ),
+                    enabled=bool(getattr(bot.settings, "persist_bad_bot_diagnostics", False)),
                 )
-            await bot._record_message_debug_stats(
-                metrics=metrics,
-                guild_id=message.guild.id,
-                channel_id=message.channel.id,
-                user_id=message.author.id,
-                source_message_id=message.id,
-            )
-            await send_provider_recovery_debug(
-                bot,
-                channel_id=bot.settings.error_debug_channel_id,
-                message=message,
-                metrics=metrics,
-            )
-            await send_finalization_failure_debug(
-                bot,
-                channel_id=bot.settings.error_debug_channel_id,
-                message=message,
-                metrics=metrics,
-            )
+            await bot._record_message_debug_stats(metrics=metrics, **ids)
+            for send_debug in (send_provider_recovery_debug, send_finalization_failure_debug):
+                await send_debug(
+                    bot, channel_id=bot.settings.error_debug_channel_id, message=message, metrics=metrics
+                )
     finally:
         try:
             await progress.discard()

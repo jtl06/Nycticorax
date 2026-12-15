@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-14 - Shared runtime paths
+- Share HTTP handling and market data parsing across Yahoo and Twelve Data, with provider-specific errors.
+- Consolidate memory retrieval, lifecycle updates, and background usage recording.
+- Reuse Discord context fetching, command checks, diagnostic formatting, and shutdown handling.
+
 ## 2026-12-14 - Unified agent engine
 - Use a single request-scoped engine for normal model turns, tool batches, bounded recovery and optional continuation.
 - Generate the 17 native tool schemas and decoders from typed handler inputs. Advertise the existing 1-30 history limit.

@@ -64,6 +64,16 @@ DELIVERED_REMINDER_RETENTION_DAYS = 30
 MEMORY_RETENTION_NEVER_RETRIEVED_DAYS = 180
 MEMORY_RETENTION_STALE_RETRIEVED_DAYS = 365
 RETENTION_CHECK_INTERVAL_SECONDS = 86400
+_MEMORY_MAINTENANCE_FIELDS = (
+    "sensitive_memories_deleted",
+    "sensitive_profile_lines_deleted",
+    "legacy_memories_normalized",
+    "shared_configurations_promoted",
+    "shared_watchlist_symbols_migrated",
+    "legacy_market_configurations_retired",
+)
+
+
 class NyctiCommandTree(discord.app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
@@ -227,34 +237,26 @@ class NyctiBot(commands.Bot):
                 LOGGER.exception("Could not load emoji catalog for guild %s.", guild.id)
 
     async def close(self) -> None:
-        if self._market_policy_warmup_task is not None:
-            self._market_policy_warmup_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._market_policy_warmup_task
-            self._market_policy_warmup_task = None
+        await self._cancel_task_attr("_market_policy_warmup_task")
         await self._sqlite_backup_worker.close()
         await self._emoji_backfill.close()
         await self._emoji_learner.close()
         await self._background_memory_writer.close()
         if self._background_procedure_learner is not None:
             await self._background_procedure_learner.close()
-        if self._reminder_poll_task is not None:
-            self._reminder_poll_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._reminder_poll_task
-            self._reminder_poll_task = None
-        if self._startup_changelog_task is not None:
-            self._startup_changelog_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._startup_changelog_task
-            self._startup_changelog_task = None
-        if self._daily_log_summary_task is not None:
-            self._daily_log_summary_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._daily_log_summary_task
-            self._daily_log_summary_task = None
+        for name in ("_reminder_poll_task", "_startup_changelog_task", "_daily_log_summary_task"):
+            await self._cancel_task_attr(name)
         await self.agent.close()
         await super().close()
+
+    async def _cancel_task_attr(self, name: str) -> None:
+        task = getattr(self, name)
+        if task is None:
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        setattr(self, name, None)
 
     async def _run_reminder_poll_loop(self) -> None:
         await self.wait_until_ready()
@@ -305,149 +307,57 @@ class NyctiBot(commands.Bot):
                 return
         usage_cutoff = now - timedelta(days=USAGE_EVENTS_RETENTION_DAYS)
         reminder_cutoff = now - timedelta(days=DELIVERED_REMINDER_RETENTION_DAYS)
+        never_days = getattr(
+            self.settings, "memory_retention_never_retrieved_days", MEMORY_RETENTION_NEVER_RETRIEVED_DAYS
+        )
+        stale_days = getattr(
+            self.settings, "memory_retention_stale_retrieved_days", MEMORY_RETENTION_STALE_RETRIEVED_DAYS
+        )
+        usage_days = USAGE_EVENTS_RETENTION_DAYS
         async with self.database.session() as session:
-            usage_deleted_count = await prune_usage_events_before(session, cutoff=usage_cutoff)
-            message_debug_deleted_count = await prune_message_debug_events_before(
-                session,
-                cutoff=usage_cutoff,
-            )
-            agent_telemetry_deleted_count = await prune_agent_telemetry_before(
-                session,
-                cutoff=usage_cutoff,
-            )
-            action_state_deleted_count = await prune_action_idempotency_before(
-                session,
-                cutoff=usage_cutoff,
-            )
-            feedback_snapshot_deleted_count = await prune_expired_response_diagnostics(
-                session,
-                now=now,
-            )
-            live_benchmark_deleted_count = await prune_expired_live_benchmark_attempts(
-                session,
-                now=now,
-            )
-            reminder_deleted_count = await self.reminder_service.prune_delivered_before(
-                session,
-                cutoff=reminder_cutoff,
-            )
-            memory_never_retrieved_days = getattr(
-                self.settings,
-                "memory_retention_never_retrieved_days",
-                MEMORY_RETENTION_NEVER_RETRIEVED_DAYS,
-            )
-            memory_stale_retrieved_days = getattr(
-                self.settings,
-                "memory_retention_stale_retrieved_days",
-                MEMORY_RETENTION_STALE_RETRIEVED_DAYS,
-            )
-            memory_maintenance = await repair_memory_store(
-                session,
-                now=now,
-            )
-            memory_deleted_count = await self.memory_service.prune_stale_memories(
-                session,
-                now=now,
-                never_retrieved_older_than_days=memory_never_retrieved_days,
-                stale_retrieved_older_than_days=memory_stale_retrieved_days,
-            )
-            memory_snapshot_refresh_count = (
-                await self.memory_service.refresh_all_memory_snapshots(
+            # (count, log template or None, extra log args); awaited in the original order.
+            results: list[tuple[int, str | None, tuple[object, ...]]] = [
+                (await prune_usage_events_before(session, cutoff=usage_cutoff),
+                 "Pruned %s usage event(s) older than %s days.", (usage_days,)),
+                (await prune_message_debug_events_before(session, cutoff=usage_cutoff),
+                 "Pruned %s message debug event(s) older than %s days.", (usage_days,)),
+                (await prune_agent_telemetry_before(session, cutoff=usage_cutoff),
+                 "Pruned %s agent run/step/tool telemetry event(s) older than %s days.", (usage_days,)),
+                (await prune_action_idempotency_before(session, cutoff=usage_cutoff),
+                 "Pruned %s expired action idempotency key(s).", ()),
+                (await prune_expired_response_diagnostics(session, now=now), None, ()),
+                (await prune_expired_live_benchmark_attempts(session, now=now),
+                 "Pruned %s expired live benchmark attempt(s).", ()),
+                (await self.reminder_service.prune_delivered_before(session, cutoff=reminder_cutoff),
+                 "Pruned %s delivered reminder(s) older than %s days.", (DELIVERED_REMINDER_RETENTION_DAYS,)),
+            ]
+            maintenance = await repair_memory_store(session, now=now)
+            results += [
+                (await self.memory_service.prune_stale_memories(
                     session,
                     now=now,
-                )
-            )
-            procedure_memory_pruned_count = (
-                await self.procedure_memory_service.prune(session, now=now)
-                if self.procedure_memory_service is not None
-                else 0
-            )
-            if (
-                usage_deleted_count > 0
-                or message_debug_deleted_count > 0
-                or agent_telemetry_deleted_count > 0
-                or action_state_deleted_count > 0
-                or feedback_snapshot_deleted_count > 0
-                or live_benchmark_deleted_count > 0
-                or reminder_deleted_count > 0
-                or memory_deleted_count > 0
-                or memory_snapshot_refresh_count > 0
-                or procedure_memory_pruned_count > 0
-                or memory_maintenance.sensitive_memories_deleted > 0
-                or memory_maintenance.sensitive_profile_lines_deleted > 0
-                or memory_maintenance.legacy_memories_normalized > 0
-                or memory_maintenance.shared_configurations_promoted > 0
-                or memory_maintenance.shared_watchlist_symbols_migrated > 0
-                or memory_maintenance.legacy_market_configurations_retired > 0
-            ):
+                    never_retrieved_older_than_days=never_days,
+                    stale_retrieved_older_than_days=stale_days,
+                ), "Pruned %s stale memory row(s) (never retrieved > %s days, or last retrieved > %s days).",
+                 (never_days, stale_days)),
+                (await self.memory_service.refresh_all_memory_snapshots(session, now=now), None, ()),
+                (await self.procedure_memory_service.prune(session, now=now)
+                 if self.procedure_memory_service is not None else 0,
+                 "Pruned or retired %s procedural memory row(s).", ()),
+            ]
+            maintenance_counts = tuple(getattr(maintenance, field) for field in _MEMORY_MAINTENANCE_FIELDS)
+            if any(count > 0 for count in (*(r[0] for r in results), *maintenance_counts)):
                 await session.commit()
-            if any(
-                (
-                    memory_maintenance.sensitive_memories_deleted,
-                    memory_maintenance.sensitive_profile_lines_deleted,
-                    memory_maintenance.legacy_memories_normalized,
-                    memory_maintenance.shared_configurations_promoted,
-                    memory_maintenance.shared_watchlist_symbols_migrated,
-                    memory_maintenance.legacy_market_configurations_retired,
-                )
-            ):
+            if any(maintenance_counts):
                 LOGGER.info(
                     "Memory maintenance deleted_sensitive=%s removed_profile_lines=%s "
                     "normalized_legacy=%s promoted_shared_config=%s migrated_watchlist_symbols=%s "
                     "retired_legacy_market_config=%s.",
-                    memory_maintenance.sensitive_memories_deleted,
-                    memory_maintenance.sensitive_profile_lines_deleted,
-                    memory_maintenance.legacy_memories_normalized,
-                    memory_maintenance.shared_configurations_promoted,
-                    memory_maintenance.shared_watchlist_symbols_migrated,
-                    memory_maintenance.legacy_market_configurations_retired,
+                    *maintenance_counts,
                 )
-            if usage_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s usage event(s) older than %s days.",
-                    usage_deleted_count,
-                    USAGE_EVENTS_RETENTION_DAYS,
-                )
-            if message_debug_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s message debug event(s) older than %s days.",
-                    message_debug_deleted_count,
-                    USAGE_EVENTS_RETENTION_DAYS,
-                )
-            if agent_telemetry_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s agent run/step/tool telemetry event(s) older than %s days.",
-                    agent_telemetry_deleted_count,
-                    USAGE_EVENTS_RETENTION_DAYS,
-                )
-            if action_state_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s expired action idempotency key(s).",
-                    action_state_deleted_count,
-                )
-            if live_benchmark_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s expired live benchmark attempt(s).",
-                    live_benchmark_deleted_count,
-                )
-            if reminder_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s delivered reminder(s) older than %s days.",
-                    reminder_deleted_count,
-                    DELIVERED_REMINDER_RETENTION_DAYS,
-                )
-            if memory_deleted_count > 0:
-                LOGGER.info(
-                    "Pruned %s stale memory row(s) (never retrieved > %s days, or last retrieved > %s days).",
-                    memory_deleted_count,
-                    memory_never_retrieved_days,
-                    memory_stale_retrieved_days,
-                )
-            if procedure_memory_pruned_count > 0:
-                LOGGER.info(
-                    "Pruned or retired %s procedural memory row(s).",
-                    procedure_memory_pruned_count,
-                )
+            for count, template, extra in results:
+                if template is not None and count > 0:
+                    LOGGER.info(template, count, *extra)
         self._last_retention_run_at = now
 
     async def _record_message_debug_stats(

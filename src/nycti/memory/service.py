@@ -4,6 +4,7 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import and_, delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +27,7 @@ from nycti.memory.profile import (
     strip_noncaller_profile_lines,
     strip_sensitive_profile_lines,
 )
-from nycti.memory.retriever import MemoryRetriever
+from nycti.memory.retriever import MemoryRetriever, normalize_visibility_scopes
 from nycti.memory.snapshot_service import (
     ActiveMarketWatchlist as ActiveMarketWatchlist,
     MemorySnapshotBlocks as MemorySnapshotBlocks,
@@ -38,14 +39,13 @@ from nycti.memory.lifecycle import (
     MemoryKind,
     MemoryOperation,
     MemoryStatus,
+    active_memory_fields,
     build_memory_retrieval_plan,
     build_subject_key,
+    close_memory,
+    coerce_enum,
 )
-from nycti.memory.visibility import (
-    MemoryVisibility,
-    normalize_memory_visibility,
-    validate_memory_visibility_context,
-)
+from nycti.memory.visibility import MemoryVisibility, validate_memory_visibility_context
 from nycti.timezones import DEFAULT_TIMEZONE_NAME, resolve_timezone_name
 from nycti.usage import record_usage
 
@@ -187,27 +187,13 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         limit: int | None = None,
         include_history: bool = False,
     ) -> list[Memory]:
-        enabled = (
-            await self.is_enabled(session, user_id)
-            if memory_enabled is None
-            else memory_enabled
-        )
-        if not enabled:
+        if not await self._memory_enabled(session, user_id, memory_enabled):
             return []
-        cleaned_query = query.strip()
-        enabled_owner_ids = await self.get_enabled_user_ids(session, user_ids=None)
-        memories = await self.retriever.retrieve(
-            session,
-            requester_user_id=requester_user_id,
-            guild_id=guild_id,
-            query=cleaned_query,
-            query_embedding=query_embedding,
-            owner_user_ids=enabled_owner_ids,
-            limit=limit,
-            include_history=include_history,
-        )
-        await session.flush()
-        return memories
+        return (await self._retrieve_for_owners(
+            session, [await self.get_enabled_user_ids(session, user_ids=None)],
+            requester_user_id=requester_user_id, guild_id=guild_id, query=query,
+            query_embedding=query_embedding, limit=limit, include_history=include_history,
+        ))[0]
 
     async def retrieve_relevant_for_users(
         self,
@@ -221,30 +207,15 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         limit: int | None = None,
         include_history: bool = False,
     ) -> dict[int, list[Memory]]:
-        unique_user_ids = list(dict.fromkeys(user_ids))
-        if not unique_user_ids:
-            return {}
-        enabled_user_ids = await self.get_enabled_user_ids(
-            session,
-            user_ids=unique_user_ids,
-        )
+        enabled_user_ids = await self.get_enabled_user_ids(session, user_ids=user_ids)
         if not enabled_user_ids:
             return {}
-        cleaned_query = query.strip()
-        results: dict[int, list[Memory]] = {}
-        for target_user_id in enabled_user_ids:
-            results[target_user_id] = await self.retriever.retrieve(
-                session,
-                requester_user_id=requester_user_id,
-                guild_id=guild_id,
-                query=cleaned_query,
-                query_embedding=query_embedding,
-                owner_user_ids=(target_user_id,),
-                limit=limit,
-                include_history=include_history,
-            )
-        await session.flush()
-        return results
+        results = await self._retrieve_for_owners(
+            session, [(owner,) for owner in enabled_user_ids],
+            requester_user_id=requester_user_id, guild_id=guild_id, query=query,
+            query_embedding=query_embedding, limit=limit, include_history=include_history,
+        )
+        return dict(zip(enabled_user_ids, results))
 
     async def search_memories(
         self,
@@ -261,49 +232,46 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
     ) -> list[Memory]:
         """Search memories visible to a requester; suitable for a model-callable read tool."""
 
-        if not await self.is_enabled(session, requester_user_id):
-            return []
         cleaned_query = query.strip()
-        if not cleaned_query:
+        if not await self.is_enabled(session, requester_user_id) or not cleaned_query:
             return []
-        normalized_scopes = (
-            tuple(normalize_memory_visibility(scope) for scope in visibility_scopes)
-            if visibility_scopes is not None
-            else tuple(MemoryVisibility)
-        )
-        if not normalized_scopes:
-            return []
-        requested_owner_ids = (
-            tuple(dict.fromkeys(int(owner_user_id) for owner_user_id in owner_user_ids))
-            if owner_user_ids is not None
-            else None
-        )
+        normalized_scopes = normalize_visibility_scopes(visibility_scopes)
         enabled_owner_ids = await self.get_enabled_user_ids(
             session,
-            user_ids=requested_owner_ids,
+            user_ids=None if owner_user_ids is None else (int(owner) for owner in owner_user_ids),
         )
-        if not enabled_owner_ids:
+        if not normalized_scopes or not enabled_owner_ids:
             return []
-        memories = await self.retriever.retrieve(
-            session,
-            requester_user_id=requester_user_id,
-            guild_id=guild_id,
-            query=cleaned_query,
-            query_embedding=query_embedding,
-            owner_user_ids=enabled_owner_ids,
-            visibility_scopes=normalized_scopes,
-            limit=limit,
-            include_history=(
-                include_history
-                if include_history is not None
-                else build_memory_retrieval_plan(
-                    cleaned_query,
-                    maximum=self.retriever.settings.memory_retrieval_limit,
-                ).include_history
-            ),
-        )
+        if include_history is None:
+            include_history = build_memory_retrieval_plan(
+                cleaned_query, maximum=self.retriever.settings.memory_retrieval_limit,
+            ).include_history
+        return (await self._retrieve_for_owners(
+            session, [enabled_owner_ids], requester_user_id=requester_user_id, guild_id=guild_id,
+            query=cleaned_query, query_embedding=query_embedding, limit=limit,
+            include_history=include_history, visibility_scopes=normalized_scopes,
+        ))[0]
+
+    async def _retrieve_for_owners(
+        self,
+        session: AsyncSession,
+        owner_groups: list[tuple[int, ...]],
+        *,
+        query: str,
+        **kwargs: Any,
+    ) -> list[list[Memory]]:
+        """Run gated retrieval once per owner pool, then flush retrieval counters together."""
+        results = [
+            await self.retriever.retrieve(session, query=query.strip(), owner_user_ids=owners, **kwargs)
+            for owners in owner_groups
+        ]
         await session.flush()
-        return memories
+        return results
+
+    async def _memory_enabled(
+        self, session: AsyncSession, user_id: int, known: bool | None = None,
+    ) -> bool:
+        return await self.is_enabled(session, user_id) if known is None else known
 
     async def generate_retrieval_query_embedding(self, *, query: str) -> EmbeddingResult | None:
         return await self._embed(query, feature="memory_retrieve_embed")
@@ -425,99 +393,64 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
             if visibility is None and guild_id is not None
             else visibility or MemoryVisibility.PRIVATE
         )
-        normalized_visibility = validate_memory_visibility_context(
-            selected_visibility,
-            guild_id=guild_id,
-        )
-        memory_kind = getattr(candidate, "memory_kind", MemoryKind.FACT)
-        if not isinstance(memory_kind, MemoryKind):
-            try:
-                memory_kind = MemoryKind(str(memory_kind))
-            except ValueError:
-                memory_kind = MemoryKind.FACT
+        visibility_value = validate_memory_visibility_context(selected_visibility, guild_id=guild_id)
+        memory_kind = coerce_enum(MemoryKind, getattr(candidate, "memory_kind", None), MemoryKind.FACT)
         subject_key = build_subject_key(
-            user_id=user_id,
-            guild_id=guild_id,
-            kind=memory_kind,
-            visibility=normalized_visibility.value,
+            user_id=user_id, guild_id=guild_id, kind=memory_kind, visibility=visibility_value.value,
         )
         predicate = str(getattr(candidate, "predicate", "") or "general_fact")[:64]
-        operation = getattr(candidate, "operation", MemoryOperation.UPSERT)
-        if not isinstance(operation, MemoryOperation):
-            try:
-                operation = MemoryOperation(str(operation))
-            except ValueError:
-                operation = MemoryOperation.UPSERT
-        current = await self._find_active_typed_memory(
-            session,
-            user_id=user_id,
-            guild_id=guild_id,
-            visibility=normalized_visibility,
-            memory_kind=memory_kind,
-            subject_key=subject_key,
-            predicate=predicate,
+        operation = coerce_enum(
+            MemoryOperation, getattr(candidate, "operation", None), MemoryOperation.UPSERT
+        )
+        scope = self._active_scope(user_id, guild_id, visibility_value, memory_kind)
+        current = await self._find_active(
+            session, *scope, Memory.subject_key == subject_key, Memory.predicate == predicate
         )
         if operation is MemoryOperation.RETRACT:
-            if current is None:
-                return None
-            current.status = MemoryStatus.RETRACTED.value
-            current.valid_until = now
-            current.updated_at = now
-            await session.flush()
+            if current is not None:
+                close_memory(current, MemoryStatus.RETRACTED, now)
+                await session.flush()
             return current
 
         object_text = str(getattr(candidate, "object_text", "") or candidate.summary).strip()[:180]
         related_entities = list(getattr(candidate, "related_entities", ()) or ())[:6]
+        reinforced: Memory | None = None
+        supersedes_id: int | None = None
         if current is not None and self._same_memory_value(current, object_text, candidate.summary):
+            reinforced = current
             current.summary = candidate.summary or current.summary
             current.object_text = object_text or current.object_text
-            self._reinforce(current, candidate, related_entities, now)
+        else:
+            if current is not None:
+                close_memory(current, MemoryStatus.SUPERSEDED, now)
+                supersedes_id = current.id
+            reinforced = await session.scalar(
+                select(Memory).where(*scope, func.lower(Memory.summary) == candidate.summary.lower())
+            )
+            if reinforced is not None:
+                reinforced.memory_kind = memory_kind.value
+                reinforced.status = MemoryStatus.ACTIVE.value
+                reinforced.subject_key = subject_key
+                reinforced.predicate = predicate
+                reinforced.object_text = object_text
+                if candidate_embedding and reinforced.embedding is None:
+                    reinforced.embedding = candidate_embedding
+                    reinforced.embedding_model = self.embedding_model
+        if reinforced is not None:
+            self._reinforce(reinforced, candidate, related_entities, now)
             await session.flush()
-            return current
-
-        supersedes_id: int | None = None
-        if current is not None:
-            current.status = MemoryStatus.SUPERSEDED.value
-            current.valid_until = now
-            current.updated_at = now
-            supersedes_id = current.id
-        duplicate = await self._find_duplicate(
-            session,
-            user_id=user_id,
-            guild_id=guild_id,
-            visibility=normalized_visibility,
-            memory_kind=memory_kind,
-            summary=candidate.summary,
-        )
-        if duplicate is not None:
-            duplicate.memory_kind = memory_kind.value
-            duplicate.status = MemoryStatus.ACTIVE.value
-            duplicate.subject_key = subject_key
-            duplicate.predicate = predicate
-            duplicate.object_text = object_text
-            self._reinforce(duplicate, candidate, related_entities, now)
-            if candidate_embedding and duplicate.embedding is None:
-                duplicate.embedding = candidate_embedding
-                duplicate.embedding_model = self.embedding_model
-            await session.flush()
-            return duplicate
+            return reinforced
 
         ttl_days = getattr(candidate, "ttl_days", None)
-        expires_at = (
-            now + timedelta(days=ttl_days)
-            if memory_kind is MemoryKind.WORKING and isinstance(ttl_days, int)
-            else None
-        )
-
-        memory = Memory(
+        memory = Memory(**active_memory_fields(
+            now,
             guild_id=guild_id,
             channel_id=channel_id,
             user_id=user_id,
             source_message_id=source_message_id,
-            visibility=normalized_visibility.value,
+            visibility=visibility_value.value,
             category=candidate.category,
             memory_kind=memory_kind.value,
-            status=MemoryStatus.ACTIVE.value,
             subject_key=subject_key,
             predicate=predicate,
             object_text=object_text,
@@ -527,15 +460,15 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
             embedding=candidate_embedding,
             embedding_model=self.embedding_model,
             confidence=candidate.confidence,
-            reinforcement_count=1,
             consolidation_count=0,
             related_entities=related_entities,
             supersedes_id=supersedes_id,
-            valid_from=now,
-            expires_at=expires_at,
-            last_confirmed_at=now,
-            updated_at=now,
-        )
+            expires_at=(
+                now + timedelta(days=ttl_days)
+                if memory_kind is MemoryKind.WORKING and isinstance(ttl_days, int)
+                else None
+            ),
+        ))
         session.add(memory)
         await session.flush()
         return memory
@@ -562,10 +495,7 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
             if guild_id is None or memory.guild_id != guild_id:
                 return None
         memory.visibility = normalized_visibility.value
-        try:
-            memory_kind = MemoryKind(memory.memory_kind)
-        except ValueError:
-            memory_kind = MemoryKind.FACT
+        memory_kind = coerce_enum(MemoryKind, memory.memory_kind, MemoryKind.FACT)
         if normalized_visibility is MemoryVisibility.LORE:
             memory_kind = MemoryKind.LORE
             memory.memory_kind = memory_kind.value
@@ -598,48 +528,24 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         await session.flush()
         return settings
 
-    async def _find_duplicate(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: int,
-        guild_id: int | None,
-        visibility: MemoryVisibility,
-        memory_kind: MemoryKind,
-        summary: str,
-    ) -> Memory | None:
-        stmt = select(Memory).where(
+    @staticmethod
+    def _active_scope(
+        user_id: int, guild_id: int | None, visibility: MemoryVisibility, memory_kind: MemoryKind,
+    ) -> list[Any]:
+        """Clauses for one owner's active rows of a kind; shared scopes are guild-bound."""
+        clauses: list[Any] = [
             Memory.user_id == user_id,
             Memory.visibility == visibility.value,
             Memory.status == ACTIVE_MEMORY_STATUS,
             Memory.memory_kind == memory_kind.value,
-            func.lower(Memory.summary) == summary.lower(),
-        )
+        ]
         if visibility is not MemoryVisibility.PRIVATE:
-            stmt = stmt.where(Memory.guild_id == guild_id)
-        return await session.scalar(stmt)
+            clauses.append(Memory.guild_id == guild_id)
+        return clauses
 
-    async def _find_active_typed_memory(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: int,
-        guild_id: int | None,
-        visibility: MemoryVisibility,
-        memory_kind: MemoryKind,
-        subject_key: str,
-        predicate: str,
-    ) -> Memory | None:
-        stmt = select(Memory).where(
-            Memory.user_id == user_id,
-            Memory.visibility == visibility.value,
-            Memory.status == ACTIVE_MEMORY_STATUS,
-            Memory.memory_kind == memory_kind.value,
-            Memory.subject_key == subject_key,
-            Memory.predicate == predicate,
-        )
-        if visibility is not MemoryVisibility.PRIVATE:
-            stmt = stmt.where(Memory.guild_id == guild_id)
+    @staticmethod
+    async def _find_active(session: AsyncSession, *clauses: Any) -> Memory | None:
+        stmt = select(Memory).where(*clauses)
         return await session.scalar(stmt.order_by(desc(Memory.updated_at), desc(Memory.created_at)))
 
     @staticmethod
@@ -672,14 +578,29 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
     ) -> int:
         never_retrieved_days = max(never_retrieved_older_than_days, 1)
         stale_retrieved_days = max(stale_retrieved_older_than_days, 1)
-        created_cutoff = now - timedelta(days=never_retrieved_days)
-        retrieved_cutoff = now - timedelta(days=stale_retrieved_days)
-        durable_created_cutoff = now - timedelta(
-            days=never_retrieved_days * DURABLE_MEMORY_RETENTION_MULTIPLIER
+        memory_activity_at = func.coalesce(
+            Memory.last_confirmed_at,
+            Memory.updated_at,
+            Memory.created_at,
         )
-        durable_retrieved_cutoff = now - timedelta(
-            days=stale_retrieved_days * DURABLE_MEMORY_RETENTION_MULTIPLIER
-        )
+
+        def aged_out(multiplier: int) -> Any:
+            """Unused rows past the creation window, or retrieved rows past the stale window."""
+            created_cutoff = now - timedelta(days=never_retrieved_days * multiplier)
+            retrieved_cutoff = now - timedelta(days=stale_retrieved_days * multiplier)
+            return or_(
+                and_(
+                    Memory.times_retrieved <= 0,
+                    Memory.last_retrieved_at.is_(None),
+                    memory_activity_at < created_cutoff,
+                ),
+                and_(
+                    Memory.last_retrieved_at.is_not(None),
+                    Memory.last_retrieved_at < retrieved_cutoff,
+                    memory_activity_at < retrieved_cutoff,
+                ),
+            )
+
         durable_memory = or_(
             and_(
                 Memory.memory_kind.in_(
@@ -692,12 +613,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
                 Memory.category.not_in(["plan", "routine"]),
             ),
             func.coalesce(Memory.reinforcement_count, 1) >= 2,
-        )
-        ordinary_memory = ~durable_memory
-        memory_activity_at = func.coalesce(
-            Memory.last_confirmed_at,
-            Memory.updated_at,
-            Memory.created_at,
         )
         await session.execute(
             update(Memory)
@@ -715,31 +630,14 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
                 or_(
                     and_(
                         Memory.status != ACTIVE_MEMORY_STATUS,
-                        func.coalesce(Memory.updated_at, Memory.created_at) < retrieved_cutoff,
+                        func.coalesce(Memory.updated_at, Memory.created_at)
+                        < now - timedelta(days=stale_retrieved_days),
                     ),
                     and_(
                         Memory.status == ACTIVE_MEMORY_STATUS,
-                        Memory.times_retrieved <= 0,
-                        Memory.last_retrieved_at.is_(None),
                         or_(
-                            and_(durable_memory, memory_activity_at < durable_created_cutoff),
-                            and_(ordinary_memory, memory_activity_at < created_cutoff),
-                        ),
-                    ),
-                    and_(
-                        Memory.status == ACTIVE_MEMORY_STATUS,
-                        Memory.last_retrieved_at.is_not(None),
-                        or_(
-                            and_(
-                                durable_memory,
-                                Memory.last_retrieved_at < durable_retrieved_cutoff,
-                                memory_activity_at < durable_retrieved_cutoff,
-                            ),
-                            and_(
-                                ordinary_memory,
-                                Memory.last_retrieved_at < retrieved_cutoff,
-                                memory_activity_at < retrieved_cutoff,
-                            ),
+                            and_(durable_memory, aged_out(DURABLE_MEMORY_RETENTION_MULTIPLIER)),
+                            and_(~durable_memory, aged_out(1)),
                         ),
                     ),
                 )

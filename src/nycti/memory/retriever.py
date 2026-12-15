@@ -2,20 +2,21 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
-import re
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.config import Settings
 from nycti.db.models import Memory
-from nycti.memory.filtering import lexical_similarity
+from nycti.memory.filtering import lexical_similarity, mentions_ticker
 from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
     MemoryKind,
+    as_utc,
     effective_memory_confidence,
     memory_entity_overlap,
     memory_is_active,
+    memory_kind_value,
 )
 from nycti.memory.scoring import cosine_similarity
 from nycti.memory.visibility import (
@@ -29,6 +30,7 @@ MIN_LEXICAL_SIGNAL = 0.05
 MIN_SEMANTIC_SIGNAL = 0.25
 LEXICAL_WEIGHT = 0.28
 SEMANTIC_WEIGHT = 0.72
+ENTITY_WEIGHT = 0.18
 MAX_CANDIDATES_PER_ACCESS_POOL = 300
 
 
@@ -49,7 +51,7 @@ class MemoryRetriever:
         limit: int | None = None,
         include_history: bool = False,
     ) -> list[Memory]:
-        requested_scopes = self._normalize_visibility_scopes(visibility_scopes)
+        requested_scopes = normalize_visibility_scopes(visibility_scopes)
         if not requested_scopes:
             return []
         normalized_owner_ids = (
@@ -129,30 +131,28 @@ class MemoryRetriever:
                 requester_guild_id=guild_id,
             ):
                 continue
-            lexical_relevance = lexical_similarity(query, memory.summary, memory.tags or [])
-            semantic_similarity = cosine_similarity(query_embedding, memory.embedding)
-            entity_relevance = memory_entity_overlap(
-                query,
-                getattr(memory, "related_entities", None) or [],
+            semantic = cosine_similarity(query_embedding, memory.embedding)
+            lexical = lexical_similarity(query, memory.summary, memory.tags or [])
+            entity = max(
+                memory_entity_overlap(query, getattr(memory, "related_entities", None) or []),
+                _ticker_interest_relevance(query, memory),
             )
-            ticker_relevance = _ticker_interest_relevance(query, memory)
-            has_lexical_signal = lexical_relevance >= MIN_LEXICAL_SIGNAL
-            has_semantic_signal = semantic_similarity >= MIN_SEMANTIC_SIGNAL
-            has_entity_signal = entity_relevance > 0 or ticker_relevance > 0
-            if not has_lexical_signal and not has_semantic_signal and not has_entity_signal:
+            # Only qualifying signals contribute, normalized by their combined weight.
+            signals = [
+                (value, weight)
+                for value, weight, qualifies in (
+                    (semantic, SEMANTIC_WEIGHT, semantic >= MIN_SEMANTIC_SIGNAL),
+                    (lexical, LEXICAL_WEIGHT, lexical >= MIN_LEXICAL_SIGNAL),
+                    (entity, ENTITY_WEIGHT, entity > 0),
+                )
+                if qualifies
+            ]
+            if not signals:
                 continue
-            weighted_relevance = (
-                (semantic_similarity * SEMANTIC_WEIGHT if has_semantic_signal else 0.0)
-                + (lexical_relevance * LEXICAL_WEIGHT if has_lexical_signal else 0.0)
-                + (max(entity_relevance, ticker_relevance) * 0.18 if has_entity_signal else 0.0)
+            relevance_score = sum(value * weight for value, weight in signals) / sum(
+                weight for _, weight in signals
             )
-            qualifying_weight = (
-                (SEMANTIC_WEIGHT if has_semantic_signal else 0.0)
-                + (LEXICAL_WEIGHT if has_lexical_signal else 0.0)
-                + (0.18 if has_entity_signal else 0.0)
-            )
-            relevance_score = weighted_relevance / qualifying_weight
-            age_days = max((now - _as_utc(memory.created_at)).days, 0)
+            age_days = max((now - as_utc(memory.created_at)).days, 0)
             recency_bonus = max(0.0, 0.12 - (age_days * 0.002))
             category_bonus = 0.08 if memory.category == "preference" else 0.0
             effective_confidence = effective_memory_confidence(
@@ -199,7 +199,7 @@ class MemoryRetriever:
         kind_counts: dict[str, int] = {}
         seen_keys: set[tuple[object, ...]] = set()
         for _, _, memory in ranked:
-            kind = str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
+            kind = memory_kind_value(memory)
             key = (
                 memory.user_id,
                 getattr(memory, "subject_key", None),
@@ -218,34 +218,18 @@ class MemoryRetriever:
                 return selected
         return selected
 
-    @staticmethod
-    def _normalize_visibility_scopes(
-        visibility_scopes: Iterable[MemoryVisibility | str] | None,
-    ) -> frozenset[MemoryVisibility]:
-        if visibility_scopes is None:
-            return frozenset(MemoryVisibility)
-        return frozenset(normalize_memory_visibility(scope) for scope in visibility_scopes)
 
-
-def _as_utc(value: datetime) -> datetime:
-    """Normalize timestamps loaded by SQLite, which discards timezone metadata."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+def normalize_visibility_scopes(
+    visibility_scopes: Iterable[MemoryVisibility | str] | None,
+) -> frozenset[MemoryVisibility]:
+    if visibility_scopes is None:
+        return frozenset(MemoryVisibility)
+    return frozenset(normalize_memory_visibility(scope) for scope in visibility_scopes)
 
 
 def _ticker_interest_relevance(query: str, memory: Memory) -> float:
     predicate = str(getattr(memory, "predicate", "") or "")
-    if not predicate.startswith("stock_ticker_interest_"):
-        return 0.0
     symbol = str(getattr(memory, "object_text", "") or "").strip()
-    if not symbol:
-        return 0.0
     return float(
-        re.search(
-            rf"(?<![A-Za-z0-9])\$?{re.escape(symbol)}(?![A-Za-z0-9])",
-            query,
-            re.IGNORECASE,
-        )
-        is not None
+        predicate.startswith("stock_ticker_interest_") and bool(symbol) and mentions_ticker(query, symbol)
     )

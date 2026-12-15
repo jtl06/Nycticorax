@@ -61,56 +61,37 @@ class MemorySnapshotMixin:
         guild_id: int | None,
         memory_enabled: bool | None = None,
     ) -> MemorySnapshotBlocks:
-        enabled = (
-            await self.is_enabled(session, user_id)
-            if memory_enabled is None
-            else memory_enabled
-        )
-        if not enabled:
+        if not await self._memory_enabled(session, user_id, memory_enabled):
             return MemorySnapshotBlocks()
-        scoped_user_key = memory_snapshot_scope_key(
-            USER_SNAPSHOT_SCOPE,
-            user_id=user_id,
-            guild_id=guild_id,
-        )
-        global_user_key = memory_snapshot_scope_key(
-            USER_SNAPSHOT_SCOPE,
-            user_id=user_id,
-            guild_id=None,
+        # Prefer the guild-scoped user snapshot, falling back to the global (DM) one.
+        scoped_user_key, global_user_key = (
+            memory_snapshot_scope_key(USER_SNAPSHOT_SCOPE, user_id=user_id, guild_id=scope)
+            for scope in (guild_id, None)
         )
         guild_key = (
             memory_snapshot_scope_key(GUILD_SNAPSHOT_SCOPE, guild_id=guild_id)
             if guild_id is not None
             else None
         )
-        snapshot_keys = tuple(
-            dict.fromkeys(
-                key
-                for key in (scoped_user_key, global_user_key, guild_key)
-                if key is not None
-            )
-        )
         snapshots = {
             snapshot.scope_key: snapshot
             for snapshot in (
                 await session.scalars(
                     select(MemorySnapshot).where(
-                        MemorySnapshot.scope_key.in_(snapshot_keys)
+                        MemorySnapshot.scope_key.in_(
+                            tuple(dict.fromkeys(k for k in (scoped_user_key, global_user_key, guild_key) if k))
+                        )
                     )
                 )
             ).all()
         }
-        user_snapshot = snapshots.get(scoped_user_key)
-        if user_snapshot is None and guild_id is not None:
-            user_snapshot = snapshots.get(global_user_key)
+        user_snapshot = snapshots.get(scoped_user_key) or snapshots.get(global_user_key)
         guild_snapshot = snapshots.get(guild_key) if guild_key is not None else None
+        chosen = [snapshot for snapshot in (user_snapshot, guild_snapshot) if snapshot is not None]
         return MemorySnapshotBlocks(
             user=user_snapshot.content_md if user_snapshot is not None else "",
             guild=guild_snapshot.content_md if guild_snapshot is not None else "",
-            source_count=(
-                (user_snapshot.item_count if user_snapshot is not None else 0)
-                + (guild_snapshot.item_count if guild_snapshot is not None else 0)
-            ),
+            source_count=sum(snapshot.item_count for snapshot in chosen),
         )
 
     async def get_active_market_watchlist(
@@ -122,12 +103,7 @@ class MemorySnapshotMixin:
         now: datetime | None = None,
         memory_enabled: bool | None = None,
     ) -> ActiveMarketWatchlist:
-        enabled = (
-            await self.is_enabled(session, user_id)
-            if memory_enabled is None
-            else memory_enabled
-        )
-        if not enabled:
+        if not await self._memory_enabled(session, user_id, memory_enabled):
             return ActiveMarketWatchlist()
         explicit = await session.scalar(
             select(UserSettings.market_watchlist).where(UserSettings.user_id == user_id)
@@ -268,19 +244,13 @@ class MemorySnapshotMixin:
         )
         key = memory_snapshot_scope_key(scope_type, user_id=user_id, guild_id=guild_id)
         existing = await session.get(MemorySnapshot, key)
-        if not built.content_md:
-            if existing is not None:
-                await session.delete(existing)
-            return
-        if existing is not None and existing.source_fingerprint == built.fingerprint:
+        if existing is not None and not built.content_md:
+            await session.delete(existing)
+        if not built.content_md or (existing and existing.source_fingerprint == built.fingerprint):
             return
         if existing is None:
             existing = MemorySnapshot(
-                scope_key=key,
-                scope_type=scope_type,
-                user_id=user_id,
-                guild_id=guild_id,
-                created_at=now,
+                scope_key=key, scope_type=scope_type, user_id=user_id, guild_id=guild_id, created_at=now,
             )
             session.add(existing)
         existing.content_md = built.content_md

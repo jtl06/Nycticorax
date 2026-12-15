@@ -200,12 +200,8 @@ def _mention_label(user: object) -> str:
 
 
 def _format_message_timestamp(message: discord.Message) -> str:
-    created_at = getattr(message, "created_at", None)
-    if not isinstance(created_at, datetime):
-        return ""
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    return created_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    created_at = message_created_at(message)
+    return created_at.strftime("%Y-%m-%d %H:%M UTC") if created_at is not None else ""
 
 
 def _format_embed_preview(message: discord.Message, *, max_embeds: int = 2, max_chars: int = 180) -> str:

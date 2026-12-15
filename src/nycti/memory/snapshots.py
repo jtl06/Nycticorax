@@ -8,7 +8,14 @@ import re
 from typing import Iterable
 
 from nycti.memory.filtering import contains_sensitive_pattern
-from nycti.memory.lifecycle import ACTIVE_MEMORY_STATUS, MemoryKind
+from nycti.memory.lifecycle import (
+    ACTIVE_MEMORY_STATUS,
+    MemoryKind,
+    as_utc,
+    memory_kind_value,
+    memory_tag_set,
+    memory_window_closed,
+)
 from nycti.memory.visibility import MemoryVisibility
 
 
@@ -69,7 +76,7 @@ def build_memory_snapshot(
     now: datetime | None = None,
 ) -> MemorySnapshotBuild:
     """Build a bounded materialized view without deleting durable source memories."""
-    current_time = _as_utc(now or datetime.now(timezone.utc))
+    current_time = as_utc(now or datetime.now(timezone.utc))
     candidates = [
         memory
         for memory in memories
@@ -138,19 +145,16 @@ def build_memory_snapshot(
 def memory_snapshot_score(memory: object, *, now: datetime) -> float:
     """Rank prompt residency; this score never controls durable deletion."""
     score = max(0.0, min(float(getattr(memory, "confidence", 0.0) or 0.0), 1.0)) * 50
-    kind = str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
     score += {
         MemoryKind.WORKING.value: 42,
         MemoryKind.LORE.value: 34,
         MemoryKind.SUMMARY.value: 30,
         MemoryKind.FACT.value: 24,
         MemoryKind.EPISODE.value: 8,
-    }.get(kind, 4)
-    category = str(getattr(memory, "category", "") or "").casefold()
-    if category in _HIGH_VALUE_CATEGORIES:
+    }.get(memory_kind_value(memory), 4)
+    if str(getattr(memory, "category", "") or "").casefold() in _HIGH_VALUE_CATEGORIES:
         score += 12
-    tags = {str(tag).casefold() for tag in (getattr(memory, "tags", None) or [])}
-    if tags.intersection({"explicit", "corrected", "pinned"}):
+    if memory_tag_set(memory).intersection({"explicit", "corrected", "pinned"}):
         score += 18
     reinforcement_count = max(int(getattr(memory, "reinforcement_count", 1) or 1), 1)
     times_retrieved = max(int(getattr(memory, "times_retrieved", 0) or 0), 0)
@@ -172,13 +176,7 @@ def memory_snapshot_score(memory: object, *, now: datetime) -> float:
 
 
 def _eligible(memory: object, *, scope_type: str, now: datetime) -> bool:
-    if str(getattr(memory, "status", "")) != ACTIVE_MEMORY_STATUS:
-        return False
-    expires_at = getattr(memory, "expires_at", None)
-    valid_until = getattr(memory, "valid_until", None)
-    if expires_at is not None and _as_utc(expires_at) <= now:
-        return False
-    if valid_until is not None and _as_utc(valid_until) <= now:
+    if str(getattr(memory, "status", "")) != ACTIVE_MEMORY_STATUS or memory_window_closed(memory, now):
         return False
     visibility = str(getattr(memory, "visibility", MemoryVisibility.PRIVATE.value))
     if scope_type == USER_SNAPSHOT_SCOPE:
@@ -198,23 +196,16 @@ def _eligible(memory: object, *, scope_type: str, now: datetime) -> bool:
 
 
 def _is_core_snapshot_memory(memory: object) -> bool:
-    predicate = str(getattr(memory, "predicate", "") or "")
-    if predicate.startswith(_TYPED_MARKET_PREFIXES):
+    if str(getattr(memory, "predicate", "") or "").startswith(_TYPED_MARKET_PREFIXES):
         return False
-    kind = str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
-    if kind == MemoryKind.SUMMARY.value:
-        return True
-    tags = {str(tag).casefold() for tag in (getattr(memory, "tags", None) or [])}
-    if tags.intersection(_ALWAYS_CORE_TAGS):
-        return True
-    if kind == MemoryKind.WORKING.value:
-        return True
+    kind = memory_kind_value(memory)
     category = str(getattr(memory, "category", "") or "").casefold()
-    if kind == MemoryKind.FACT.value and category in _CORE_FACT_CATEGORIES:
-        return True
     reinforcement_count = max(int(getattr(memory, "reinforcement_count", 1) or 1), 1)
-    return reinforcement_count >= 2 and (
-        kind == MemoryKind.LORE.value or category == "project"
+    return (
+        kind in {MemoryKind.SUMMARY.value, MemoryKind.WORKING.value}
+        or bool(memory_tag_set(memory).intersection(_ALWAYS_CORE_TAGS))
+        or (kind == MemoryKind.FACT.value and category in _CORE_FACT_CATEGORIES)
+        or (reinforcement_count >= 2 and (kind == MemoryKind.LORE.value or category == "project"))
     )
 
 
@@ -230,9 +221,8 @@ def _valid_summary(memory: object, *, active_ids: set[int]) -> bool:
 
 
 def _render_snapshot_line(memory: object, *, scope_type: str, summary: str) -> str:
-    kind = str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
     category = str(getattr(memory, "category", "general") or "general")
-    metadata = f"{kind}; {category}"
+    metadata = f"{memory_kind_value(memory)}; {category}"
     if scope_type == GUILD_SNAPSHOT_SCOPE:
         metadata += f"; owner_user_id={int(getattr(memory, 'user_id'))}"
     return f"- [{metadata}] {summary}"
@@ -247,15 +237,9 @@ def _recency_bonus(
 ) -> float:
     if value is None:
         return 0.0
-    age_days = max((now - _as_utc(value)).total_seconds() / 86400, 0.0)
+    age_days = max((now - as_utc(value)).total_seconds() / 86400, 0.0)
     return maximum * max(1.0 - age_days / horizon_days, 0.0)
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
 def _timestamp(value: datetime | None) -> float:
-    return _as_utc(value).timestamp() if value is not None else 0.0
+    return as_utc(value).timestamp() if value is not None else 0.0

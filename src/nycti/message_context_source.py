@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from itertools import chain
 from typing import cast
 
 from nycti.discord.channel_access import member_can_view_channel
@@ -211,10 +212,19 @@ class DiscordMessageContextSource:
                 guild=expected_guild,
             ):
                 return cast(discord.Message, candidate)
-        cached = self._get_cached_message(message_id, channel=message.channel, guild=expected_guild)
+        return await self._cached_or_fetched_message(message_id, channel=message.channel, guild=expected_guild)
+
+    async def _cached_or_fetched_message(
+        self,
+        message_id: int,
+        *,
+        channel: discord.abc.Messageable,
+        guild: discord.Guild | None,
+    ) -> discord.Message | None:
+        cached = self._get_cached_message(message_id, channel=channel, guild=guild)
         if cached is not None:
             return cached
-        fetch_message = getattr(message.channel, "fetch_message", None)
+        fetch_message = getattr(channel, "fetch_message", None)
         if fetch_message is None:
             return None
         try:
@@ -254,16 +264,7 @@ class DiscordMessageContextSource:
                 return None
         if not await member_can_view_channel(channel, requester):
             return None
-        cached = self._get_cached_message(message_id, channel=channel, guild=guild)
-        if cached is not None:
-            return cached
-        fetch_message = getattr(channel, "fetch_message", None)
-        if fetch_message is None:
-            return None
-        try:
-            return await fetch_message(message_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            return None
+        return await self._cached_or_fetched_message(message_id, channel=channel, guild=guild)
 
     def _get_cached_message(
         self,
@@ -275,15 +276,7 @@ class DiscordMessageContextSource:
     ) -> discord.Message | None:
         get_message = getattr(self.bot, "get_message", None)
         direct = get_message(message_id) if get_message is not None else None
-        if _message_matches_target(
-            direct,
-            message_id=message_id,
-            channel=channel,
-            channel_id=channel_id,
-            guild=guild,
-        ):
-            return cast(discord.Message, direct)
-        for candidate in getattr(self.bot, "cached_messages", ()) or ():
+        for candidate in chain((direct,), getattr(self.bot, "cached_messages", ()) or ()):
             if _message_matches_target(
                 candidate,
                 message_id=message_id,
@@ -295,6 +288,17 @@ class DiscordMessageContextSource:
         return None
 
 
+def _message_guild_id(message: object) -> object:
+    guild_id = getattr(getattr(message, "guild", None), "id", None)
+    if guild_id is None:
+        guild_id = getattr(getattr(getattr(message, "channel", None), "guild", None), "id", None)
+    return guild_id
+
+
+def _guild_ids_compatible(left: object, right: object) -> bool:
+    return left is None or right is None or left == right
+
+
 def _message_matches_channel(message: object, channel: object) -> bool:
     message_channel = getattr(message, "channel", None)
     message_channel_id = getattr(message_channel, "id", None)
@@ -304,14 +308,8 @@ def _message_matches_channel(message: object, channel: object) -> bool:
             return False
     elif message_channel is not channel:
         return False
-    message_guild_id = getattr(getattr(message, "guild", None), "id", None)
-    if message_guild_id is None:
-        message_guild_id = getattr(getattr(message_channel, "guild", None), "id", None)
-    channel_guild_id = getattr(getattr(channel, "guild", None), "id", None)
-    return not (
-        message_guild_id is not None
-        and channel_guild_id is not None
-        and message_guild_id != channel_guild_id
+    return _guild_ids_compatible(
+        _message_guild_id(message), getattr(getattr(channel, "guild", None), "id", None)
     )
 
 
@@ -333,15 +331,7 @@ def _message_matches_target(
             return False
     elif channel is not None and message_channel is not channel:
         return False
-    expected_guild_id = getattr(guild, "id", None)
-    actual_guild_id = getattr(getattr(message, "guild", None), "id", None)
-    if actual_guild_id is None:
-        actual_guild_id = getattr(getattr(message_channel, "guild", None), "id", None)
-    return not (
-        expected_guild_id is not None
-        and actual_guild_id is not None
-        and expected_guild_id != actual_guild_id
-    )
+    return _guild_ids_compatible(getattr(guild, "id", None), _message_guild_id(message))
 
 
 def _message_precedes(message: object, before: discord.Message | None) -> bool:
