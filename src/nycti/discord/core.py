@@ -2,12 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-try:
-    import discord
-    from discord import app_commands
-except ModuleNotFoundError:  # pragma: no cover - test environments may not install discord.py
-    discord = None  # type: ignore[assignment]
-    app_commands = None  # type: ignore[assignment]
+import discord
+from discord import app_commands
 
 from nycti.chat.run_state import AnswerProfile
 from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
@@ -73,27 +69,18 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
             return
 
         messages: list[str] = []
-        if debug is not None:
-            if debug:
-                bot._latency_debug_enabled_users.add(interaction.user.id)
-                messages.append("Latency debug enabled.")
+        for enabled, members, label in (
+            (debug, bot._latency_debug_enabled_users, "Latency debug"),
+            (memory, bot._memory_debug_enabled_users, "Memory debug"),
+            (thinking, bot._thinking_enabled_users, "Reasoning summary"),
+        ):
+            if enabled is None:
+                continue
+            if enabled:
+                members.add(interaction.user.id)
             else:
-                bot._latency_debug_enabled_users.discard(interaction.user.id)
-                messages.append("Latency debug disabled.")
-        if memory is not None:
-            if memory:
-                bot._memory_debug_enabled_users.add(interaction.user.id)
-                messages.append("Memory debug enabled.")
-            else:
-                bot._memory_debug_enabled_users.discard(interaction.user.id)
-                messages.append("Memory debug disabled.")
-        if thinking is not None:
-            if thinking:
-                bot._thinking_enabled_users.add(interaction.user.id)
-                messages.append("Reasoning summary enabled.")
-            else:
-                bot._thinking_enabled_users.discard(interaction.user.id)
-                messages.append("Reasoning summary disabled.")
+                members.discard(interaction.user.id)
+            messages.append(f"{label} {'enabled' if enabled else 'disabled'}.")
         messages.append("These toggles reset on bot restart.")
         await interaction.response.send_message(" ".join(messages), ephemeral=True)
 
@@ -135,11 +122,8 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
 
     @bot.tree.command(name="cancel", description="Cancel your active prompt in this channel.", guild=guild)
     async def cancel(interaction: discord.Interaction) -> None:
-        if interaction.channel is None or interaction.user is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
         channel_id = getattr(interaction.channel, "id", None)
-        if channel_id is None:
+        if channel_id is None or interaction.user is None:
             await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
             return
         cancelled = bot._active_requests.cancel((channel_id, interaction.user.id))

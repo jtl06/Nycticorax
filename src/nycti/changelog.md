@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-14 - Shared market batches and tool results
+- Share ordered, bounded market lookups across watchlists, performance, valuations and history.
+- Determine tool outcomes from returned data, not display text. Use transcript excerpts when the summary model is offline.
+- Share command validation and reminder rendering while keeping owner and server permission checks.
+
 ## 2026-12-14 - Simplify runtime services
 - Use one snapshot refresh path and keep retrieval embedding calls outside database transactions.
 - Queue only telemetry records, excluding chat history and tool payloads. Measure latency before queueing.

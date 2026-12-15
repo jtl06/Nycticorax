@@ -6,8 +6,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import math
 import re
-import time
-from typing import TypeGuard
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TypeGuard, TypeVar
 
 from nycti.twelvedata.models import TwelveDataDataError, TwelveDataQuote
 from nycti.yahoo.models import YahooMarketSnapshot
@@ -186,25 +186,49 @@ def _regular_row(
     return QuoteRow(symbol, unavailable="providers returned no matching price")
 
 
+REPORT_TIMEOUT_SECONDS = 20.0
+_Row = TypeVar("_Row")
+
+
+async def market_batch(
+    symbols: Iterable[str], fetch: Callable[[str, float], Awaitable[_Row]], *,
+    concurrency: int, timeout: float, unavailable: Callable[[str, str], _Row],
+) -> tuple[_Row, ...]:
+    """Pass each lookup its remaining budget so multi-feed reads can time out independently."""
+    slots = asyncio.Semaphore(concurrency)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+
+    async def one(symbol: str) -> _Row:
+        try:
+            async with slots:
+                remaining = deadline - loop.time()
+                if remaining > 0:
+                    return await fetch(symbol, remaining)
+        except TimeoutError:
+            pass
+        except Exception:
+            return unavailable(symbol, "provider recovery failed")
+        return unavailable(symbol, "batch deadline reached")
+
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(one(symbol)) for symbol in dict.fromkeys(symbols)]
+    return tuple(task.result() for task in tasks)
+
+
 async def build_market_report(
     symbols: tuple[str, ...], *, requested_session: str, primary, yahoo,
     now: datetime | None = None,
 ) -> MarketReport:
     now = now or datetime.now(timezone.utc)
-    semaphore = asyncio.Semaphore(10)
-    deadline = time.monotonic() + 20.0
 
-    async def fetch(symbol: str) -> QuoteRow:
-        async with semaphore:
-            inputs = await fetch_quote_inputs(
-                symbol, primary=primary, yahoo=yahoo, timeout=min(8.0, deadline - time.monotonic()))
-            return select_quote_row(
-                symbol, inputs.primary, inputs.yahoo,
-                requested_session=requested_session, now=now,
-            )
+    async def fetch(symbol: str, remaining: float) -> QuoteRow:
+        inputs = await fetch_quote_inputs(symbol, primary=primary, yahoo=yahoo, timeout=min(8, remaining))
+        return select_quote_row(symbol, inputs.primary, inputs.yahoo, requested_session=requested_session, now=now)
 
-    rows = await asyncio.gather(*(fetch(symbol) for symbol in dict.fromkeys(symbols)))
-    return MarketReport(tuple(rows), requested_session)
+    rows = await market_batch(symbols, fetch, concurrency=10, timeout=REPORT_TIMEOUT_SECONDS,
+                              unavailable=lambda symbol, reason: QuoteRow(symbol, unavailable=reason))
+    return MarketReport(rows, requested_session)
 
 
 @dataclass(frozen=True, slots=True)

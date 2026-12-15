@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
 
+from nycti.chat.action_confirmation import ActionProposal, render_action_proposal_card
 from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.history import HistoryResult
 from nycti.chat.tools.parsing import (
@@ -20,6 +21,7 @@ from nycti.chat.tools.parsing import (
     WebSearchToolArguments,
     YouTubeTranscriptToolArguments,
 )
+from nycti.market_reports import market_batch
 from nycti.timing import elapsed_ms
 
 HISTORY_BATCH_TIMEOUT_SECONDS = 30.0
@@ -75,22 +77,8 @@ class RegisteredToolHandlerMixin:
             time_range=payload.time_range,
             country=payload.country,
         )
-        metrics = {
-            "web_search_ms": elapsed_ms(started_at),
-            "web_search_query_count": len(payload.queries),
-        }
-        if payload.topic:
-            metrics["web_search_topic"] = payload.topic
-        if payload.time_range:
-            metrics["web_search_time_range"] = payload.time_range
-        if payload.country:
-            metrics["web_search_country"] = payload.country
-        return _result_from_prefixes(
-            result,
-            metrics,
-            success_prefixes=("Tavily web results for:",),
-            empty_prefixes=("No web results found for:",),
-        )
+        result.metrics.update(web_search_ms=elapsed_ms(started_at), web_search_query_count=len(payload.queries))
+        return result
 
     async def _handle_stock_quote(
         self,
@@ -125,27 +113,18 @@ class RegisteredToolHandlerMixin:
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
         symbols = payload.symbols or (payload.symbol,)
-        slots = asyncio.Semaphore(3)
 
-        async def one(symbol):
-            async with slots:
-                try:
-                    return await self._execute_price_history_tool(symbol=symbol, mode=payload.mode,
-                        interval=payload.interval, outputsize=payload.outputsize,
-                        start_date=payload.start_date, end_date=payload.end_date)
-                except (OSError, ValueError, TimeoutError):
-                    return HistoryResult(f"Price history for `{symbol}` unavailable after provider recovery.")
+        async def one(symbol: str, remaining: float) -> HistoryResult:
+            async with asyncio.timeout(remaining):
+                return await self._execute_price_history_tool(
+                    symbol=symbol, mode=payload.mode, interval=payload.interval, outputsize=payload.outputsize,
+                    start_date=payload.start_date, end_date=payload.end_date,
+                )
 
-        tasks = [asyncio.create_task(one(symbol)) for symbol in symbols]
-        try:
-            done, _ = await asyncio.wait(tasks, timeout=HISTORY_BATCH_TIMEOUT_SECONDS)
-            results = [task.result() if task in done else HistoryResult(f"Price history for `{symbol}` unavailable: batch deadline reached.")
-                       for symbol, task in zip(symbols, tasks)]
-        finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        results = await market_batch(
+            symbols, one, concurrency=3, timeout=HISTORY_BATCH_TIMEOUT_SECONDS,
+            unavailable=lambda symbol, reason: HistoryResult(f"Price history for `{symbol}` unavailable: {reason}."),
+        )
         result = "\n\n".join(item.content for item in results)
         successes = sum(item.success for item in results)
         providers = sorted({item.provider for item in results if item.success})
@@ -194,7 +173,7 @@ class RegisteredToolHandlerMixin:
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
-        result, summary_tokens = await self._execute_get_channel_context_tool(
+        result = await self._execute_get_channel_context_tool(
             mode=payload.mode,
             multiplier=payload.multiplier,
             expand=payload.expand,
@@ -203,24 +182,13 @@ class RegisteredToolHandlerMixin:
             user_id=context.user_id,
             source_message_id=context.source_message_id,
         )
-        metrics: dict[str, int | str] = {
-            "channel_context_fetch_ms": elapsed_ms(started_at),
-            "channel_context_fetch_count": 1,
-            "channel_context_mode": payload.mode,
-            "channel_context_multiplier": payload.multiplier,
-            "channel_context_expand": "yes" if payload.expand else "no",
-            "channel_context_status": (
-                "ok" if result.startswith("Older Discord channel context") else "unavailable"
-            ),
-        }
-        if summary_tokens:
-            metrics["channel_context_summary_tokens"] = summary_tokens
-        return _result_from_prefixes(
-            result,
-            metrics,
-            success_prefixes=("Older Discord channel context",),
-            empty_prefixes=("No older messages",),
+        result.metrics.update(
+            channel_context_fetch_ms=elapsed_ms(started_at), channel_context_fetch_count=1,
+            channel_context_mode=payload.mode, channel_context_multiplier=payload.multiplier,
+            channel_context_expand="yes" if payload.expand else "no",
+            channel_context_status="ok" if result.status == ToolStatus.OK else "unavailable",
         )
+        return result
 
     async def _handle_image_search(
         self,
@@ -229,10 +197,8 @@ class RegisteredToolHandlerMixin:
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
         result = await self._execute_image_search_tool(query=query)
-        return _result_from_prefixes(result, {
-            "image_search_ms": elapsed_ms(started_at),
-            "image_search_query_count": 1,
-        }, success_prefixes=("Tavily image results for:",), empty_prefixes=("No image results found for:",))
+        result.metrics.update(image_search_ms=elapsed_ms(started_at), image_search_query_count=1)
+        return result
 
     async def _handle_url_extract(
         self,
@@ -241,12 +207,8 @@ class RegisteredToolHandlerMixin:
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
         result = await self._execute_extract_url_tool(url=payload.url, query=payload.query)
-        return _result_from_prefixes(result, {
-            "url_extract_ms": elapsed_ms(started_at),
-            "url_extract_count": 1,
-            "url_extract_provider": ("direct_market" if result.startswith("Direct market page for:")
-                                     else "browser" if result.startswith("Browser extract for:") else "tavily"),
-        }, success_prefixes=("Direct market page for:", "Tavily extract for:", "Browser extract for:"), empty_prefixes=("No extractable content found for:",))
+        result.metrics.update(url_extract_ms=elapsed_ms(started_at), url_extract_count=1)
+        return result
 
     async def _handle_browser_extract(
         self,
@@ -259,11 +221,9 @@ class RegisteredToolHandlerMixin:
             query=payload.query,
             headed=payload.headed,
         )
-        return _result_from_prefixes(result, {
-            "browser_extract_ms": elapsed_ms(started_at),
-            "browser_extract_count": 1,
-            "browser_extract_headed": "yes" if payload.headed else "no",
-        }, success_prefixes=("Browser extract for:",))
+        result.metrics.update(browser_extract_ms=elapsed_ms(started_at), browser_extract_count=1,
+                              browser_extract_headed="yes" if payload.headed else "no")
+        return result
 
     async def _handle_youtube_transcript(
         self,
@@ -271,27 +231,16 @@ class RegisteredToolHandlerMixin:
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
-        result, summary_tokens = await self._execute_youtube_transcript_tool(
+        result = await self._execute_youtube_transcript_tool(
             url=payload.url,
             query=payload.query,
             guild_id=context.guild_id,
             channel_id=context.channel_id,
             user_id=context.user_id,
         )
-        metrics: dict[str, int | str] = {
-            "youtube_transcript_ms": elapsed_ms(started_at),
-            "youtube_transcript_count": 1,
-            "youtube_transcript_status": (
-                "ok" if result.startswith("YouTube transcript summary for:") else "error"
-            ),
-        }
-        if summary_tokens:
-            metrics["youtube_transcript_summary_tokens"] = summary_tokens
-        return _result_from_prefixes(
-            result,
-            metrics,
-            success_prefixes=("YouTube transcript summary for:",),
-        )
+        result.metrics.update(youtube_transcript_ms=elapsed_ms(started_at), youtube_transcript_count=1,
+                              youtube_transcript_status=result.status.value)
+        return result
 
     async def _handle_python(
         self,
@@ -300,11 +249,9 @@ class RegisteredToolHandlerMixin:
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
         result = await self._execute_python_tool(code=code)
-        return _result_from_prefixes(result, {
-            "python_exec_ms": elapsed_ms(started_at),
-            "python_exec_count": 1,
-            "python_exec_status": "ok" if result.startswith("Python result") else "error",
-        }, success_prefixes=("Python result",))
+        result.metrics.update(python_exec_ms=elapsed_ms(started_at), python_exec_count=1,
+                              python_exec_status=result.status.value)
+        return result
 
     async def _handle_report_issue(
         self,
@@ -375,12 +322,7 @@ class RegisteredToolHandlerMixin:
             reminder_text=payload.message,
             remind_at_text=payload.remind_at,
         )
-        return _result_from_prefixes(result, {
-            "action_proposal_ms": elapsed_ms(started_at),
-            "action_proposal_attempt_count": 1,
-            "action_proposal_count": int(result.startswith("Confirmation required\n")),
-            "action_proposal_kind": "create_reminder",
-        }, success_prefixes=("Confirmation required",))
+        return _proposal_result(result, "create_reminder", started_at)
 
     async def _handle_send_message(
         self,
@@ -396,12 +338,7 @@ class RegisteredToolHandlerMixin:
             channel_target=payload.channel,
             message_text=payload.message,
         )
-        return _result_from_prefixes(result, {
-            "action_proposal_ms": elapsed_ms(started_at),
-            "action_proposal_attempt_count": 1,
-            "action_proposal_count": int(result.startswith("Confirmation required\n")),
-            "action_proposal_kind": "send_channel_message",
-        }, success_prefixes=("Confirmation required",))
+        return _proposal_result(result, "send_channel_message", started_at)
 
 
 def _error(
@@ -418,18 +355,13 @@ def _error(
     )
 
 
-def _result_from_prefixes(
-    content: str,
-    metrics: dict[str, int | str],
-    *,
-    success_prefixes: tuple[str, ...],
-    empty_prefixes: tuple[str, ...] = (),
-) -> ToolExecutionResult:
-    blocks = [block.strip() for block in content.split("\n\n") if block.strip()]
-    if any(block.startswith(success_prefixes) for block in blocks):
-        status = ToolStatus.OK
-    elif any(block.startswith(empty_prefixes) for block in blocks):
-        status = ToolStatus.EMPTY
-    else:
-        status = ToolStatus.ERROR
-    return ToolExecutionResult(content=content, status=status, metrics=metrics)
+def _proposal_result(result: ActionProposal | str, kind: str, started_at: float) -> ToolExecutionResult:
+    proposed = isinstance(result, ActionProposal)
+    return ToolExecutionResult(
+        render_action_proposal_card(result) if proposed else result,
+        ToolStatus.OK if proposed else ToolStatus.ERROR,
+        metrics={
+            "action_proposal_ms": elapsed_ms(started_at), "action_proposal_attempt_count": 1,
+            "action_proposal_count": int(proposed), "action_proposal_kind": kind,
+        },
+    )

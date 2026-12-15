@@ -11,12 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nycti.discord.common import require_guild_manager
 from nycti.usage import ADDITIVE_TIMING_PARTS
 
-try:
-    import discord
-    from discord import app_commands
-except ModuleNotFoundError:  # pragma: no cover - test environments may not install discord.py
-    discord = None  # type: ignore[assignment]
-    app_commands = None  # type: ignore[assignment]
+import discord
+from discord import app_commands
 
 MAX_MODEL_ROWS = 5
 MAX_CATEGORY_ROWS = 6

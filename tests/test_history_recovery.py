@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from nycti.chat.run_state import AgentPermissions, AgentRun, ToolOutcome, ToolStatus
 from nycti.chat.loop_messages import fallback_text
-from nycti.chat.tools.executor import ChatToolExecutor
+from tool_fakes import offline_executor
 from nycti.chat.tools.parsing import parse_price_history_arguments
 from nycti.chat.tools.history import HistoryResult
 from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
@@ -34,13 +34,7 @@ def chart(symbol):
 
 
 def executor(primary, alternate):
-    result = ChatToolExecutor(database=SimpleNamespace(), settings=SimpleNamespace(),
-        llm_client=SimpleNamespace(), market_data_client=primary, yahoo_finance_client=alternate,
-        tavily_client=SimpleNamespace(), memory_service=SimpleNamespace(),
-        channel_alias_service=SimpleNamespace(), reminder_service=SimpleNamespace(), bot=SimpleNamespace())
-    # All tests are network isolated, including the last-resort public-page path.
-    result.market_page_client = SimpleNamespace(get=AsyncMock(side_effect=ValueError("offline fixture")))
-    return result
+    return offline_executor(market_data_client=primary, yahoo_finance_client=alternate)
 
 
 async def execute(tool, arguments):

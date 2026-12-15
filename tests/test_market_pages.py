@@ -26,14 +26,14 @@ class MarketPageTests(unittest.TestCase):
             tool = ContentToolMixin()
             tool.tavily_client = SimpleNamespace(extract=extract)
             tool.market_page_client = SimpleNamespace(get=direct)
-            self.assertTrue((await tool._execute_extract_url_tool(url=url, query=None)).startswith("Direct market page"))
+            self.assertTrue((await tool._execute_extract_url_tool(url=url, query=None)).content.startswith("Direct market page"))
             self.assertEqual([], calls)
 
             async def broken(_):
                 raise ValueError("layout changed")
 
             tool.market_page_client = SimpleNamespace(get=broken)
-            self.assertIn("Fallback evidence", await tool._execute_extract_url_tool(url=url, query=None))
+            self.assertIn("Fallback evidence", (await tool._execute_extract_url_tool(url=url, query=None)).content)
             self.assertEqual(1, len(calls))
         asyncio.run(run())
 
@@ -98,9 +98,9 @@ class MarketPageTests(unittest.TestCase):
                 self.assertEqual(5, calls[0]["chunks_per_source"])
                 self.assertIn(expected_focus, calls[0]["query"])
                 self.assertIn("requested detail", calls[0]["query"])
-                self.assertIn(evidence, result)
-                self.assertIn(expected_note, result)
-                self.assertTrue(result.startswith("Tavily extract for:"))
+                self.assertIn(evidence, result.content)
+                self.assertIn(expected_note, result.content)
+                self.assertTrue(result.content.startswith("Tavily extract for:"))
         asyncio.run(run())
 
     def test_empty_page_is_not_reported_as_usable_market_evidence(self):
@@ -111,8 +111,9 @@ class MarketPageTests(unittest.TestCase):
         tool.tavily_client = SimpleNamespace(extract=extract)
         result = asyncio.run(tool._execute_extract_url_tool(
             url="https://stockanalysis.com/stocks/mu/", query=None))
-        self.assertTrue(result.startswith("No extractable content"))
-        self.assertNotIn("Market-page interpretation", result)
+        self.assertEqual("empty", result.status)
+        self.assertTrue(result.content.startswith("No extractable content"))
+        self.assertNotIn("Market-page interpretation", result.content)
 
 
 if __name__ == "__main__":

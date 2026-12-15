@@ -10,6 +10,7 @@ from nycti.browser import (
     BrowserToolUnavailableError,
     format_browser_extract_message,
 )
+from nycti.chat.run_state import ToolExecutionResult, ToolStatus
 from nycti.chat.search_policy import web_search_options_for_query
 from nycti.chat.tools.market_pages import market_page_info
 from nycti.chat.tools.market_page_client import render_market_observation
@@ -49,10 +50,23 @@ FINANCIAL_EXTRACT_FOCUS = (
     "exact next-quarter revenue guidance amount and range; latest reported quarter and report date; "
     "actual revenue; adjusted or non-GAAP diluted EPS"
 )
+_BROWSER_ERRORS = (BrowserToolDisabledError, BrowserToolUnavailableError, BrowserToolDataError, BrowserToolRuntimeError)
+_TAVILY_ERRORS = (TavilyAPIKeyMissingError, TavilyHTTPError, TavilyDataError)
+
+
+def _tavily_failure(action: str, target: str, exc: Exception) -> ToolExecutionResult:
+    if isinstance(exc, TavilyAPIKeyMissingError):
+        message = f"{action} failed because TAVILY_API_KEY is not configured."
+    else:
+        detail = "request failed" if isinstance(exc, TavilyHTTPError) else "response was malformed"
+        message = f"{action} for `{target}` failed because the Tavily {detail}."
+    return ToolExecutionResult(message, ToolStatus.ERROR)
+
+
 class ContentToolMixin:
-    async def _execute_python_tool(self, *, code: str) -> str:
+    async def _execute_python_tool(self, *, code: str) -> ToolExecutionResult:
         if not getattr(self.settings, "python_tool_enabled", False):
-            return "Python execution failed because PYTHON_TOOL_ENABLED is false."
+            return ToolExecutionResult("Python execution failed because PYTHON_TOOL_ENABLED is false.", ToolStatus.ERROR)
         try:
             result = await asyncio.to_thread(
                 run_python_sandbox,
@@ -61,9 +75,9 @@ class ContentToolMixin:
                 max_output_chars=getattr(self.settings, "python_tool_max_output_chars", 4000),
             )
         except (PythonSandboxError, SyntaxError, ValueError) as exc:
-            return f"Python execution failed: {exc}"
+            return ToolExecutionResult(f"Python execution failed: {exc}", ToolStatus.ERROR)
         truncation = "\n(output truncated)" if result.truncated else ""
-        return f"Python result ({result.elapsed_ms} ms):\n```text\n{result.output}{truncation}\n```"
+        return ToolExecutionResult(f"Python result ({result.elapsed_ms} ms):\n```text\n{result.output}{truncation}\n```", ToolStatus.OK)
 
     async def _execute_web_search_tool(
         self,
@@ -72,43 +86,28 @@ class ContentToolMixin:
         topic: str | None = None,
         time_range: str | None = None,
         country: str | None = None,
-    ) -> str:
-        async def search_one(query: str) -> str:
-            search_options = self._web_search_options_for_query(query)
-            if topic is not None:
-                search_options["topic"] = topic
-            if time_range is not None:
-                search_options["time_range"] = time_range
-            if country is not None:
-                search_options["country"] = country
-            if (
-                topic is not None
-                or time_range is not None
-                or country is not None
-            ) and search_options.get("search_depth") is None:
-                search_options["search_depth"] = "basic"
+    ) -> ToolExecutionResult:
+        overrides = {key: value for key, value in {
+            "topic": topic, "time_range": time_range, "country": country,
+        }.items() if value is not None}
+
+        async def search_one(query: str) -> ToolExecutionResult:
+            options = web_search_options_for_query(query, configured_depth=getattr(self.tavily_client, "search_depth", ""))
+            options.update(overrides)
+            if overrides and options.get("search_depth") is None:
+                options["search_depth"] = "basic"
             try:
-                search_response = await self.tavily_client.search(
-                    query=query,
-                    max_results=5,
-                    **search_options,
-                )
-            except TavilyAPIKeyMissingError:
-                return "Web search failed because TAVILY_API_KEY is not configured."
-            except TavilyHTTPError:
-                return f"Web search for `{query}` failed because the Tavily request failed."
-            except TavilyDataError:
-                return f"Web search for `{query}` failed because the Tavily response was malformed."
-            return format_tavily_search_message(search_response, max_items=3)
+                response = await self.tavily_client.search(query=query, max_results=5, **options)
+            except _TAVILY_ERRORS as exc:
+                return _tavily_failure("Web search", query, exc)
+            return ToolExecutionResult(format_tavily_search_message(response, max_items=3),
+                                       ToolStatus.OK if response.results else ToolStatus.EMPTY)
 
         results = await asyncio.gather(*(search_one(query) for query in queries))
-        return "\n\n".join(results)
-
-    def _web_search_options_for_query(self, query: str) -> dict[str, str | None]:
-        return web_search_options_for_query(
-            query,
-            configured_depth=getattr(self.tavily_client, "search_depth", ""),
-        )
+        statuses = {r.status for r in results}
+        status = next(status for status in (ToolStatus.OK, ToolStatus.EMPTY, ToolStatus.ERROR) if status in statuses)
+        return ToolExecutionResult("\n\n".join(r.content for r in results), status,
+                                   {f"web_search_{key}": value for key, value in overrides.items()})
 
     async def _execute_get_channel_context_tool(
         self,
@@ -120,22 +119,22 @@ class ContentToolMixin:
         channel_id: int | None,
         user_id: int,
         source_message_id: int | None,
-    ) -> tuple[str, int]:
+    ) -> ToolExecutionResult:
         if channel_id is None or source_message_id is None:
-            return "Channel context fetch failed because this request's source channel/message could not be resolved.", 0
+            return ToolExecutionResult("Channel context fetch failed because this request's source channel/message could not be resolved.", ToolStatus.ERROR)
         channel = self.bot.get_channel(channel_id)
         if channel is None:
             try:
                 channel = await self.bot.fetch_channel(channel_id)
             except Exception:
-                return "Channel context fetch failed because the channel could not be fetched.", 0
+                return ToolExecutionResult("Channel context fetch failed because the channel could not be fetched.", ToolStatus.ERROR)
         fetch_message = getattr(channel, "fetch_message", None)
         if fetch_message is None or not hasattr(channel, "history"):
-            return "Channel context fetch failed because this channel does not expose message history.", 0
+            return ToolExecutionResult("Channel context fetch failed because this channel does not expose message history.", ToolStatus.ERROR)
         try:
             source_message = await fetch_message(source_message_id)
         except Exception:
-            return "Channel context fetch failed because the source message could not be fetched.", 0
+            return ToolExecutionResult("Channel context fetch failed because the source message could not be fetched.", ToolStatus.ERROR)
         base_multiplier = 5 if mode == "raw" else 25
         message_limit = self.settings.channel_context_limit * base_multiplier * multiplier
         line_cap = EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT if expand else DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT
@@ -147,21 +146,23 @@ class ContentToolMixin:
             content_char_limit=line_cap,
         )
         if not lines:
-            return "Channel context fetch found no older messages beyond the default recent window.", 0
+            return ToolExecutionResult("Channel context fetch found no older messages beyond the default recent window.", ToolStatus.EMPTY)
         if mode == "raw":
-            return (
+            return ToolExecutionResult(
                 "Older Discord channel context (raw, oldest to newest). "
                 f"Per-line text cap: {line_cap} chars. Do not paste this block verbatim; "
                 "synthesize only what is relevant unless the user explicitly requested raw logs:\n"
-                + "\n".join(lines)
-            ), 0
+                + "\n".join(lines),
+                ToolStatus.OK,
+            )
         availability_check = getattr(self.llm_client, "is_model_available", None)
         if callable(availability_check) and not availability_check(self.settings.openai_memory_model):
-            return (
+            return ToolExecutionResult(
                 "Older Discord channel context (raw, oldest to newest). "
                 "The summary model is temporarily unavailable; synthesize only the relevant details:\n"
-                + "\n".join(lines)
-            ), 0
+                + "\n".join(lines),
+                ToolStatus.OK,
+            )
         result = await self.llm_client.complete_chat(
             model=self.settings.openai_memory_model,
             feature="extended_context_summary",
@@ -190,39 +191,37 @@ class ContentToolMixin:
             self.database, usage_event,
             usage=result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
         )
-        return (
+        return ToolExecutionResult(
             "Older Discord channel context (summary):\n"
-            + (result.text.strip() or "(summary was empty)")
-        ), result.usage.total_tokens
+            + (result.text.strip() or "(summary was empty)"),
+            ToolStatus.OK, {"channel_context_summary_tokens": result.usage.total_tokens})
 
     async def _execute_image_search_tool(
         self,
         *,
         query: str,
-    ) -> str:
+    ) -> ToolExecutionResult:
         try:
             search_response = await self.tavily_client.image_search(query=query, max_results=5)
-        except TavilyAPIKeyMissingError:
-            return "Image search failed because TAVILY_API_KEY is not configured."
-        except TavilyHTTPError:
-            return f"Image search for `{query}` failed because the Tavily request failed."
-        except TavilyDataError:
-            return f"Image search for `{query}` failed because the Tavily response was malformed."
-        return format_tavily_image_search_message(search_response, max_items=3)
+        except _TAVILY_ERRORS as exc:
+            return _tavily_failure("Image search", query, exc)
+        return ToolExecutionResult(format_tavily_image_search_message(search_response, max_items=3),
+                                   ToolStatus.OK if search_response.images else ToolStatus.EMPTY)
 
     async def _execute_extract_url_tool(
         self,
         *,
         url: str,
         query: str | None,
-    ) -> str:
+    ) -> ToolExecutionResult:
         effective_query = focused_extract_query(url, query)
         page = market_page_info(url)
         direct_client = getattr(self, "market_page_client", None)
         if page is not None and direct_client is not None and not query:
             try:
                 observation = await direct_client.get(url)
-                return render_market_observation(observation, page.notes)
+                return ToolExecutionResult(render_market_observation(observation, page.notes), ToolStatus.OK,
+                                           {"url_extract_provider": "direct_market"})
             except (OSError, ValueError, TimeoutError):
                 LOGGER.info("Direct market page unavailable; using normal URL extraction.")
         try:
@@ -231,29 +230,22 @@ class ContentToolMixin:
                 query=effective_query,
                 chunks_per_source=5 if default_extract_query(url) else 3,
             )
-        except TavilyAPIKeyMissingError:
-            browser_fallback = await self._try_browser_extract_fallback(url=url, query=effective_query)
-            if browser_fallback is not None:
-                return browser_fallback
-            return "URL extraction failed because TAVILY_API_KEY is not configured."
-        except TavilyHTTPError:
-            browser_fallback = await self._try_browser_extract_fallback(url=url, query=effective_query)
-            if browser_fallback is not None:
-                return browser_fallback
-            return f"URL extraction for `{url}` failed because the Tavily request failed."
-        except TavilyDataError:
-            browser_fallback = await self._try_browser_extract_fallback(url=url, query=effective_query)
-            if browser_fallback is not None:
-                return browser_fallback
-            return f"URL extraction for `{url}` failed because the Tavily response was malformed."
+        except _TAVILY_ERRORS as exc:
+            fallback = await self._execute_browser_extract_tool(url=url, query=effective_query, headed=False)
+            if fallback.status == ToolStatus.OK:
+                fallback.metrics["url_extract_provider"] = "browser"
+                return fallback
+            result = _tavily_failure("URL extraction", url, exc)
+            result.metrics["url_extract_provider"] = "tavily"
+            return result
         result = format_tavily_extract_message(
             extract_response,
             max_chars=3200 if default_extract_query(url) else 1800,
         )
-        page = market_page_info(url)
         if page is not None and extract_response.results:
             result += "\nMarket-page interpretation: " + page.notes
-        return result
+        return ToolExecutionResult(result, ToolStatus.OK if extract_response.results else ToolStatus.EMPTY,
+                                   {"url_extract_provider": "tavily"})
 
     async def _execute_browser_extract_tool(
         self,
@@ -261,20 +253,14 @@ class ContentToolMixin:
         url: str,
         query: str | None,
         headed: bool,
-    ) -> str:
+    ) -> ToolExecutionResult:
         if self.browser_client is None:
-            return "Browser extract failed because browser tooling is not configured."
+            return ToolExecutionResult("Browser extract failed because browser tooling is not configured.", ToolStatus.ERROR)
         try:
             result = await self.browser_client.extract(url=url, query=query, headed=headed)
-        except BrowserToolDisabledError as exc:
-            return f"Browser extract failed: {exc}"
-        except BrowserToolUnavailableError as exc:
-            return f"Browser extract failed: {exc}"
-        except BrowserToolDataError as exc:
-            return f"Browser extract failed: {exc}"
-        except BrowserToolRuntimeError as exc:
-            return f"Browser extract failed: {exc}"
-        return format_browser_extract_message(result)
+        except _BROWSER_ERRORS as exc:
+            return ToolExecutionResult(f"Browser extract failed: {exc}", ToolStatus.ERROR)
+        return ToolExecutionResult(format_browser_extract_message(result), ToolStatus.OK)
 
     async def _execute_youtube_transcript_tool(
         self,
@@ -284,19 +270,15 @@ class ContentToolMixin:
         guild_id: int | None,
         channel_id: int | None,
         user_id: int,
-    ) -> tuple[str, int]:
+    ) -> ToolExecutionResult:
         if self.youtube_client is None:
-            return "YouTube transcript extraction failed because YouTube transcript tooling is not configured.", 0
+            return ToolExecutionResult("YouTube transcript extraction failed because YouTube transcript tooling is not configured.", ToolStatus.ERROR)
         try:
             result = await self.youtube_client.get_transcript(url=url)
         except YouTubeTranscriptDisabledError:
-            return "YouTube transcript extraction failed because YOUTUBE_TRANSCRIPT_ENABLED is false.", 0
-        except YouTubeTranscriptUnavailableError as exc:
-            return f"YouTube transcript extraction failed: {exc}", 0
-        except YouTubeTranscriptHTTPError as exc:
-            return f"YouTube transcript extraction failed: {exc}", 0
-        except YouTubeTranscriptDataError as exc:
-            return f"YouTube transcript extraction failed: {exc}", 0
+            return ToolExecutionResult("YouTube transcript extraction failed because YOUTUBE_TRANSCRIPT_ENABLED is false.", ToolStatus.ERROR)
+        except (YouTubeTranscriptUnavailableError, YouTubeTranscriptHTTPError, YouTubeTranscriptDataError) as exc:
+            return ToolExecutionResult(f"YouTube transcript extraction failed: {exc}", ToolStatus.ERROR)
 
         transcript = format_youtube_transcript_for_summary(
             result,
@@ -305,11 +287,12 @@ class ContentToolMixin:
         )
         availability_check = getattr(self.llm_client, "is_model_available", None)
         if callable(availability_check) and not availability_check(self.settings.openai_memory_model):
-            return (
+            return ToolExecutionResult(
                 f"YouTube transcript evidence for: https://www.youtube.com/watch?v={result.video_id}\n"
                 "The summary model is temporarily unavailable; use only the relevant transcript lines below.\n"
-                + transcript
-            ), 0
+                + transcript,
+                ToolStatus.OK,
+            )
         try:
             summary_result = await self.llm_client.complete_chat(
                 model=self.settings.openai_memory_model,
@@ -341,34 +324,16 @@ class ContentToolMixin:
             )
         except Exception:  # pragma: no cover - defensive provider fallback
             LOGGER.exception("YouTube transcript summary failed.")
-            return "YouTube transcript extraction succeeded, but transcript summarization failed.", 0
+            return ToolExecutionResult("YouTube transcript extraction succeeded, but transcript summarization failed.", ToolStatus.ERROR)
 
         await record_standalone_event(
             self.database, usage_event,
             usage=summary_result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
         )
-        return (
-            format_youtube_transcript_summary_message(
-                result,
-                summary=summary_result.text,
-                query=query,
-            ),
-            summary_result.usage.total_tokens,
+        return ToolExecutionResult(
+            format_youtube_transcript_summary_message(result, summary=summary_result.text, query=query),
+            ToolStatus.OK, {"youtube_transcript_summary_tokens": summary_result.usage.total_tokens},
         )
-
-    async def _try_browser_extract_fallback(
-        self,
-        *,
-        url: str,
-        query: str | None,
-    ) -> str | None:
-        if self.browser_client is None:
-            return None
-        try:
-            result = await self.browser_client.extract(url=url, query=query, headed=False)
-        except (BrowserToolDisabledError, BrowserToolUnavailableError, BrowserToolDataError, BrowserToolRuntimeError):
-            return None
-        return format_browser_extract_message(result)
 
 
 def default_extract_query(url: str) -> str | None:

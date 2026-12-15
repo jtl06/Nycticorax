@@ -2,14 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-try:
-    import discord
-    from discord import app_commands
-except ModuleNotFoundError:  # pragma: no cover - test environments may not install discord.py
-    discord = None  # type: ignore[assignment]
-    app_commands = None  # type: ignore[assignment]
+import discord
+from discord import app_commands
 
-from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
+from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
 from nycti.member_aliases import format_member_alias_list
 
 
@@ -49,11 +45,7 @@ def register_nickname_commands(bot: Any, *, guild: Any = None) -> None:
             await interaction.response.send_message(format_member_alias_list(aliases), ephemeral=True)
             return
 
-        if not can_manage_guild(interaction.user):
-            await interaction.response.send_message(
-                "You need `Manage Server` permission to manage member aliases.",
-                ephemeral=True,
-            )
+        if not await require_guild_manager(interaction, "manage member aliases"):
             return
         if action == "add":
             if user is None or not alias or not alias.strip():

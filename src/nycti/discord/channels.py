@@ -2,12 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-try:
-    import discord
-    from discord import app_commands
-except ModuleNotFoundError:  # pragma: no cover - test environments may not install discord.py
-    discord = None  # type: ignore[assignment]
-    app_commands = None  # type: ignore[assignment]
+import discord
+from discord import app_commands
 
 from nycti.channel_aliases import normalize_channel_alias
 from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager

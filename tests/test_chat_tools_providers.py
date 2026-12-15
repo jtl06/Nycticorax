@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 from nycti.chat.run_state import ToolStatus
+from tool_fakes import offline_executor
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.schemas import (
     BROWSER_EXTRACT_TOOL_NAME,
@@ -156,18 +157,9 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         market_data_client: _FakeMarketDataClient,
         yahoo_finance_client: _FakeYahooFinanceClient | None = None,
     ) -> ChatToolExecutor:
-        return ChatToolExecutor(
-            database=SimpleNamespace(),
-            settings=SimpleNamespace(channel_context_limit=12, openai_memory_model="cheap-model"),
-            llm_client=SimpleNamespace(),
+        return offline_executor(
             market_data_client=market_data_client,
-            tavily_client=SimpleNamespace(),
             yahoo_finance_client=yahoo_finance_client,
-            browser_client=None,
-            memory_service=SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
-            reminder_service=SimpleNamespace(),
-            bot=SimpleNamespace(),
         )
 
     async def test_single_stock_quote_surfaces_provider_error_without_symbol_lookup_retry(self) -> None:
@@ -592,15 +584,9 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         ]
         source_message = SimpleNamespace(id=99)
         channel = _FakeHistoryChannel(messages, source_message)
-        executor = ChatToolExecutor(
-            database=SimpleNamespace(),
+        executor = offline_executor(
             settings=SimpleNamespace(channel_context_limit=2, openai_memory_model="cheap-model"),
-            llm_client=SimpleNamespace(),
             market_data_client=_FakeMarketDataClient(),
-            tavily_client=SimpleNamespace(),
-            memory_service=SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
-            reminder_service=SimpleNamespace(),
             bot=SimpleNamespace(get_channel=lambda channel_id: channel),
         )
 
@@ -625,16 +611,10 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_execute_browser_extract_tool_uses_browser_client(self) -> None:
         browser_client = _FakeBrowserClient()
-        executor = ChatToolExecutor(
-            database=SimpleNamespace(),
+        executor = offline_executor(
             settings=SimpleNamespace(channel_context_limit=2, openai_memory_model="cheap-model"),
-            llm_client=SimpleNamespace(),
             market_data_client=_FakeMarketDataClient(),
-            tavily_client=SimpleNamespace(),
             browser_client=browser_client,
-            memory_service=SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
-            reminder_service=SimpleNamespace(),
             bot=SimpleNamespace(get_channel=lambda _: None),
         )
 
@@ -653,25 +633,28 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution.metrics["browser_extract_count"], 1)
         self.assertEqual(execution.metrics["browser_extract_headed"], "yes")
 
+    async def test_transcript_is_usable_when_summary_model_is_offline(self):
+        executor = self._build_executor(_FakeMarketDataClient())
+        executor.youtube_client = _FakeYouTubeTranscriptClient()
+        executor.llm_client = SimpleNamespace(is_model_available=lambda model: False)
+        result = await executor.execute(
+            tool_name=YOUTUBE_TRANSCRIPT_TOOL_NAME, arguments='{"url":"https://youtu.be/dQw4w9WgXcQ","query":"chorus"}',
+            guild_id=1, channel_id=2, user_id=3, source_message_id=4,
+        )
+        self.assertEqual("ok", result.status)
+        self.assertEqual("ok", result.metrics["youtube_transcript_status"])
+        self.assertIn("Focused chorus line", result.content)
+
     async def test_execute_youtube_transcript_tool_uses_youtube_client(self) -> None:
         youtube_client = _FakeYouTubeTranscriptClient()
         llm_client = _FakeTranscriptSummaryLLM()
-        executor = ChatToolExecutor(
-            database=SimpleNamespace(),
+        executor = offline_executor(
             settings=SimpleNamespace(
                 channel_context_limit=2,
                 openai_memory_model="cheap-model",
                 youtube_transcript_max_chars=2000,
             ),
-            llm_client=llm_client,
-            market_data_client=_FakeMarketDataClient(),
-            tavily_client=SimpleNamespace(),
-            browser_client=None,
-            youtube_client=youtube_client,
-            memory_service=SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
-            reminder_service=SimpleNamespace(),
-            bot=SimpleNamespace(get_channel=lambda _: None),
+            llm_client=llm_client, youtube_client=youtube_client,
         )
 
         execution = await executor.execute(

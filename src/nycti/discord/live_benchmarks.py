@@ -7,12 +7,8 @@ from io import BytesIO
 import logging
 from typing import Any
 
-try:
-    import discord
-    from discord import app_commands
-except ModuleNotFoundError:  # pragma: no cover - test environments may omit discord.py
-    discord = None  # type: ignore[assignment]
-    app_commands = None  # type: ignore[assignment]
+import discord
+from discord import app_commands
 
 from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
 from nycti.discord.rate_limits import (

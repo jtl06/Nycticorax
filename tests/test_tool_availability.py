@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import unittest
 
+from tool_fakes import offline_executor
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.schemas import (
     BROWSER_EXTRACT_TOOL_NAME,
@@ -84,19 +85,10 @@ def _executor(
     market_key: str | None,
     python_enabled: bool,
 ) -> ChatToolExecutor:
-    return ChatToolExecutor(
-        database=SimpleNamespace(),
+    return offline_executor(
         settings=SimpleNamespace(python_tool_enabled=python_enabled),
-        llm_client=SimpleNamespace(),
         market_data_client=SimpleNamespace(api_key=market_key),
         tavily_client=SimpleNamespace(api_key=tavily_key),
-        yahoo_finance_client=None,
-        browser_client=None,
-        youtube_client=None,
-        memory_service=SimpleNamespace(),
-        channel_alias_service=SimpleNamespace(),
-        reminder_service=SimpleNamespace(),
-        deep_research_service=None,
         bot=SimpleNamespace(),
     )
 

@@ -16,7 +16,6 @@ from nycti.chat.action_confirmation import (
     ActionProposal,
     ChannelMessageAction,
     ReminderAction,
-    render_action_proposal_card,
 )
 from nycti.discord.channel_access import member_can_send_to_channel
 from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
@@ -45,7 +44,7 @@ class ActionToolMixin:
         source_message_id: int | None,
         reminder_text: str,
         remind_at_text: str,
-    ) -> str:
+    ) -> ActionProposal | str:
         if guild_id is None or channel_id is None:
             return "Reminder proposal failed because this request was not tied to a server channel."
         request_channel = await self._get_action_channel(channel_id)
@@ -94,7 +93,7 @@ class ActionToolMixin:
             user_id=user_id,
             source_message_id=source_message_id,
         )
-        return render_action_proposal_card(proposal)
+        return proposal
 
     async def _propose_send_channel_message_tool(
         self,
@@ -105,7 +104,7 @@ class ActionToolMixin:
         source_message_id: int | None,
         channel_target: str,
         message_text: str,
-    ) -> str:
+    ) -> ActionProposal | str:
         if guild_id is None or request_channel_id is None:
             return "Channel-send proposal failed because this request was not tied to a server channel."
         cleaned_message = message_text.strip()
@@ -142,7 +141,7 @@ class ActionToolMixin:
             user_id=user_id,
             source_message_id=source_message_id,
         )
-        return render_action_proposal_card(proposal)
+        return proposal
 
     async def confirm_action(
         self,

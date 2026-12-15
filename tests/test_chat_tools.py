@@ -13,6 +13,7 @@ from nycti.chat.tools.content import (
     default_extract_query,
     focused_extract_query,
 )
+from tool_fakes import offline_executor
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.parsing import (
@@ -427,27 +428,18 @@ class ChatToolSchemaTests(unittest.TestCase):
 
 class ChatToolExecutorPythonTests(unittest.IsolatedAsyncioTestCase):
     def _build_executor(self, *, python_tool_enabled: bool = True) -> ChatToolExecutor:
-        return ChatToolExecutor(
-            database=SimpleNamespace(),
+        return offline_executor(
             settings=SimpleNamespace(
                 python_tool_enabled=python_tool_enabled,
                 python_tool_timeout_seconds=1.0,
                 python_tool_max_output_chars=1000,
             ),
-            llm_client=SimpleNamespace(),
-            market_data_client=SimpleNamespace(),
-            tavily_client=SimpleNamespace(),
-            browser_client=None,
-            memory_service=SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
-            reminder_service=SimpleNamespace(),
-            bot=SimpleNamespace(),
         )
 
     async def test_python_tool_runs_for_non_admin_when_enabled(self) -> None:
         executor = self._build_executor()
 
-        result = await executor._execute_python_tool(code="result = 2 + 2")
+        result = (await executor._execute_python_tool(code="result = 2 + 2")).content
 
         self.assertIn("Python result", result)
         self.assertIn("result = 4", result)
@@ -455,7 +447,7 @@ class ChatToolExecutorPythonTests(unittest.IsolatedAsyncioTestCase):
     async def test_python_tool_can_be_disabled(self) -> None:
         executor = self._build_executor(python_tool_enabled=False)
 
-        result = await executor._execute_python_tool(code="result = 2 + 2")
+        result = (await executor._execute_python_tool(code="result = 2 + 2")).content
 
         self.assertEqual(result, "Python execution failed because PYTHON_TOOL_ENABLED is false.")
 
@@ -469,15 +461,9 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
         memory_service: object | None = None,
         reminder_service: object | None = None,
     ) -> ChatToolExecutor:
-        return ChatToolExecutor(
+        return offline_executor(
             database=database or SimpleNamespace(),
-            settings=SimpleNamespace(channel_context_limit=12, openai_memory_model="cheap-model"),
-            llm_client=SimpleNamespace(),
-            market_data_client=SimpleNamespace(),
-            tavily_client=SimpleNamespace(),
-            browser_client=None,
             memory_service=memory_service or SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
             reminder_service=reminder_service or SimpleNamespace(),
             bot=SimpleNamespace(
                 get_channel=lambda channel_id: channel,
@@ -981,18 +967,14 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def _build_executor(self, tavily_client: _FakeTavilyClient) -> ChatToolExecutor:
-        return ChatToolExecutor(
-            database=SimpleNamespace(),
-            settings=SimpleNamespace(channel_context_limit=12, openai_memory_model="cheap-model"),
-            llm_client=SimpleNamespace(),
-            market_data_client=SimpleNamespace(),
-            tavily_client=tavily_client,
-            browser_client=None,
-            memory_service=SimpleNamespace(),
-            channel_alias_service=SimpleNamespace(),
-            reminder_service=SimpleNamespace(),
-            bot=SimpleNamespace(),
-        )
+        return offline_executor(tavily_client=tavily_client)
+
+    async def test_search_status_comes_from_provider_data_not_formatted_blocks(self):
+        executor = self._build_executor(_FakeTavilyClient())
+        with patch("nycti.chat.tools.content.format_tavily_search_message", return_value="Alternate layout"):
+            result = await self._search(executor, '{"query":"test"}')
+        self.assertEqual("ok", result.status)
+        self.assertEqual("Alternate layout", result.content)
 
     async def test_execute_web_search_batches_queries_and_records_query_count(self) -> None:
         tavily_client = _FakeTavilyClient()

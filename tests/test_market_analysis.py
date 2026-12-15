@@ -9,7 +9,7 @@ from nycti.chat.tools import parsing
 from nycti.chat.tools.market import MarketResult
 from nycti.chat.tools.stock_workflows import parse_market_report
 from nycti.market_analysis import analyze_series, build_market_analysis, period_start
-from nycti.market_reports import build_market_report
+from nycti.market_reports import build_market_report, market_batch
 from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
 from nycti.yahoo.models import YahooMarketSnapshot
 
@@ -28,6 +28,37 @@ def series(**kwargs):
 
 
 class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_isolates_errors_and_keeps_first_seen_order(self):
+        calls = []
+        async def read(symbol, remaining):
+            calls.append(symbol)
+            if symbol == "BAD":
+                raise ValueError("bad provider row")
+            return symbol
+
+        rows = await market_batch(("B", "BAD", "A", "B"), read, concurrency=2, timeout=1,
+                                  unavailable=lambda symbol, reason: f"{symbol}: {reason}")
+        self.assertEqual(("B", "BAD: provider recovery failed", "A"), rows)
+        self.assertCountEqual(["B", "BAD", "A"], calls)
+
+    async def test_cancel_drains_running_requests_and_skips_waiters(self):
+        started = asyncio.Event()
+        stopped = []
+        async def read(symbol, remaining):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.append(symbol)
+
+        task = asyncio.create_task(market_batch(("A", "B"), read, concurrency=1, timeout=10,
+                                                unavailable=lambda symbol, reason: None))
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(["A"], stopped)
+
     def test_returns_and_drawdown_do_not_mix_live_and_adjusted_prices(self):
         for view, expected in (("performance", -10), ("drawdown", -25)):
             row = analyze_series("AAA", series(), view=view, start=START, end=NOW.date())
@@ -69,6 +100,25 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
             report = await build_market_analysis(("AAA",), view="valuation", period="1mo",
                 executor=SimpleNamespace(yahoo_finance_client=SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot))), now=NOW)
             self.assertEqual(0, report.success_count)
+
+    async def test_deadline_retains_completed_feed_and_drains_the_slow_one(self):
+        stopped = asyncio.Event()
+
+        async def slow(symbol):
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=YahooMarketSnapshot(
+            "AAA", currency="USD", regular_price=100, regular_timestamp=int(NOW.timestamp()))))
+        with patch("nycti.market_reports.REPORT_TIMEOUT_SECONDS", 0.05):
+            report = await asyncio.wait_for(build_market_report(
+                ("AAA",), requested_session="regular", primary=SimpleNamespace(get_market_quote=slow),
+                yahoo=yahoo, now=NOW,
+            ), timeout=1)
+        self.assertTrue(stopped.is_set())
+        self.assertEqual(100, report.rows[0].price)
 
     async def test_quote_fetch_partial_failure_does_not_discard_valid_alternate(self):
         yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=YahooMarketSnapshot(

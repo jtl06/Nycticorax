@@ -6,11 +6,10 @@ import calendar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import math
-import time
 from zoneinfo import ZoneInfo
 
 from nycti.chat.tools.history import execute_history
-from nycti.market_reports import _finite, fetch_quote_inputs
+from nycti.market_reports import _finite, fetch_quote_inputs, market_batch
 
 PERIODS = ("1w", "1mo", "3mo", "6mo", "ytd", "1y")
 ANALYSIS_MAX_SYMBOLS = 20
@@ -126,37 +125,31 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
         raise ValueError("Unsupported market analysis")
     if not 1 <= len(symbols) <= ANALYSIS_MAX_SYMBOLS:
         raise ValueError("Analysis supports 1-20 symbols")
-    today = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/New_York")).date()
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(ZoneInfo("America/New_York")).date()
     start = period_start(today, period)
-    deadline = time.monotonic() + ANALYSIS_TIMEOUT_SECONDS
-    slots = asyncio.Semaphore(3)
 
-    async def one(symbol):
-        async with slots:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return AnalysisRow(symbol, unavailable="batch deadline reached")
-            try:
-                async with asyncio.timeout(remaining):
-                    if view == "valuation":
-                        inputs = await fetch_quote_inputs(symbol, primary=None,
-                            yahoo=executor.yahoo_finance_client, timeout=min(8, remaining))
-                        snapshot = inputs.yahoo
-                        if (snapshot is not None and _finite(snapshot.market_cap) and snapshot.market_cap > 0
-                                and snapshot.currency and snapshot.regular_timestamp
-                                and -300 <= (now or datetime.now(timezone.utc)).timestamp() - snapshot.regular_timestamp <= 7 * 86400):
-                            return AnalysisRow(symbol, snapshot.currency, market_cap=snapshot.market_cap,
-                                timestamp=datetime.fromtimestamp(snapshot.regular_timestamp, timezone.utc).isoformat(),
-                                source="Yahoo")
-                        return AnalysisRow(symbol, unavailable="no recent market cap")
-                    result = await execute_history(executor, symbol=symbol, mode="recent", interval="1day",
-                        outputsize=400, start_date=(start - timedelta(days=10)).isoformat(), end_date=today.isoformat())
-                    if result.series is not None:
-                        return analyze_series(symbol, result.series, view=view, start=start, end=today)
-                    return AnalysisRow(symbol, unavailable="history unavailable")
-            except Exception:
-                # One provider/symbol must not discard completed basket rows; cancellation is not swallowed.
-                return AnalysisRow(symbol, unavailable="provider recovery failed")
+    async def one(symbol: str, remaining: float) -> AnalysisRow:
+        if view == "valuation":
+            inputs = await fetch_quote_inputs(symbol, primary=None,
+                yahoo=executor.yahoo_finance_client, timeout=min(8, remaining))
+            snapshot = inputs.yahoo
+            if (snapshot is not None and _finite(snapshot.market_cap) and snapshot.market_cap > 0
+                    and snapshot.currency and snapshot.regular_timestamp
+                    and -300 <= now.timestamp() - snapshot.regular_timestamp <= 7 * 86400):
+                return AnalysisRow(symbol, snapshot.currency, market_cap=snapshot.market_cap,
+                    timestamp=datetime.fromtimestamp(snapshot.regular_timestamp, timezone.utc).isoformat(),
+                    source="Yahoo")
+            return AnalysisRow(symbol, unavailable="no recent market cap")
+        async with asyncio.timeout(remaining):
+            result = await execute_history(
+                executor, symbol=symbol, mode="recent", interval="1day", outputsize=400,
+                start_date=(start - timedelta(days=10)).isoformat(), end_date=today.isoformat(),
+            )
+        if result.series is not None:
+            return analyze_series(symbol, result.series, view=view, start=start, end=today)
+        return AnalysisRow(symbol, unavailable="history unavailable")
 
-    rows = await asyncio.gather(*(one(symbol) for symbol in dict.fromkeys(symbols)))
-    return MarketAnalysis(tuple(rows), view, period)
+    rows = await market_batch(symbols, one, concurrency=3, timeout=ANALYSIS_TIMEOUT_SECONDS,
+                              unavailable=lambda symbol, reason: AnalysisRow(symbol, unavailable=reason))
+    return MarketAnalysis(rows, view, period)

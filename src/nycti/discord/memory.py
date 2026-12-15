@@ -2,33 +2,31 @@ from __future__ import annotations
 
 from typing import Any
 
-try:
-    import discord
-    from discord import app_commands
-except ModuleNotFoundError:  # pragma: no cover - test environments may not install discord.py
-    discord = None  # type: ignore[assignment]
-    app_commands = None  # type: ignore[assignment]
+import discord
+from discord import app_commands
 
 from nycti.permissions import can_manage_user_memories, can_view_user_memories
+
+
+async def _target_user(interaction: discord.Interaction, userid: str | None) -> int | None:
+    if interaction.user is None:
+        return None
+    if userid is None:
+        return interaction.user.id
+    try:
+        return int(userid.strip())
+    except ValueError:
+        await interaction.response.send_message("`userid` must be a Discord user ID.", ephemeral=True)
+        return None
 
 
 def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
     @bot.tree.command(name="memories", description="Show stored memories.", guild=guild)
     @app_commands.describe(userid="Optional user ID to inspect. Admin only for other users.")
     async def memories(interaction: discord.Interaction, userid: str | None = None) -> None:
-        if interaction.user is None:
+        target_user_id = await _target_user(interaction, userid)
+        if target_user_id is None:
             return
-        target_user_id = interaction.user.id
-        if userid is not None:
-            normalized = userid.strip()
-            if not normalized:
-                await interaction.response.send_message("`userid` must be a Discord user ID.", ephemeral=True)
-                return
-            try:
-                target_user_id = int(normalized)
-            except ValueError:
-                await interaction.response.send_message("`userid` must be a Discord user ID.", ephemeral=True)
-                return
         if not can_view_user_memories(
             requester_id=interaction.user.id,
             target_user_id=target_user_id,
@@ -41,10 +39,8 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
             return
         async with bot.database.session() as session:
             memories_list = await bot.memory_service.list_memories(session, target_user_id, limit=10)
-            await interaction.response.send_message(
-                bot.memory_service.format_memory_list(memories_list),
-                ephemeral=True,
-            )
+            message = bot.memory_service.format_memory_list(memories_list)
+        await interaction.response.send_message(message, ephemeral=True)
 
     @bot.tree.command(name="memory", description="Manage memory, profiles, and visibility.", guild=guild)
     @app_commands.describe(
@@ -68,28 +64,13 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
         memory_id: int | None = None,
         visibility: str | None = None,
     ) -> None:
-        if interaction.user is None:
+        target_user_id = await _target_user(interaction, userid)
+        if target_user_id is None:
             return
-        target_user_id = interaction.user.id
-        if userid is not None:
-            normalized = userid.strip()
-            if not normalized:
-                await interaction.response.send_message("`userid` must be a Discord user ID.", ephemeral=True)
-                return
-            try:
-                target_user_id = int(normalized)
-            except ValueError:
-                await interaction.response.send_message("`userid` must be a Discord user ID.", ephemeral=True)
-                return
         visibility_action = memory_id is not None or visibility is not None
-        if (
-            enable is None
-            and forget is None
-            and profile is None
-            and clear_profile is None
-            and profile_text is None
-            and not visibility_action
-        ):
+        actions = (enable, forget, profile, clear_profile, profile_text)
+        selected_actions = sum(action is not None for action in actions) + int(visibility_action)
+        if not selected_actions:
             await interaction.response.send_message(
                 "Use `/memory enable:<true|false>`, `/memory forget:<id>`, "
                 "`/memory profile:<true>`, `/memory profile_text:<note>`, `/memory clear_profile:<true>`, or "
@@ -97,10 +78,6 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
                 ephemeral=True,
             )
             return
-        selected_actions = sum(
-            action is not None
-            for action in (enable, forget, profile, clear_profile, profile_text, True if visibility_action else None)
-        )
         if selected_actions > 1:
             await interaction.response.send_message(
                 "Use only one memory action at a time.",
@@ -150,7 +127,8 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
                 ephemeral=True,
             )
             return
-        if target_user_id != interaction.user.id and not can_manage_user_memories(
+        authorized = can_view_user_memories if profile else can_manage_user_memories
+        if not authorized(
             requester_id=interaction.user.id,
             target_user_id=target_user_id,
             admin_user_id=bot.settings.discord_admin_user_id,
@@ -160,63 +138,32 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
                 ephemeral=True,
             )
             return
-        if profile_text is not None:
-            if not profile_text.strip() or len(profile_text) > 1600:
-                await interaction.response.send_message("Profile text must contain 1-1600 characters.", ephemeral=True)
-                return
-            async with bot.database.session() as session:
-                updated = await bot.memory_service.apply_personal_profile_update(
+        if profile_text is not None and (not profile_text.strip() or len(profile_text) > 1600):
+            await interaction.response.send_message("Profile text must contain 1-1600 characters.", ephemeral=True)
+            return
+        if enable is not None and target_user_id != interaction.user.id:
+            await interaction.response.send_message("`enable` can only be changed for yourself.", ephemeral=True)
+            return
+        service = bot.memory_service
+        async with bot.database.session() as session:
+            if profile_text is not None:
+                updated = await service.apply_personal_profile_update(
                     session, user_id=target_user_id, profile_md=profile_text,
                 )
+                message = "Profile updated." if updated else "Enable memory first and use a non-sensitive profile note."
+            elif forget is not None:
+                deleted = await service.delete_memory(session, target_user_id, forget)
+                message = "Memory deleted." if deleted else "No memory found for that ID."
+            elif profile:
+                note = await service.get_personal_profile_md(session, target_user_id)
+                message = note or "No compact profile note stored yet."
+            elif clear_profile:
+                cleared = await service.clear_personal_profile(session, target_user_id)
+                message = "Compact profile cleared." if cleared else "No compact profile note was stored."
+            else:
+                await service.set_enabled(session, target_user_id, bool(enable))
+                message = ("Memory enabled for your future chats." if enable else
+                           "Memory disabled. Existing memories are kept until you delete them.")
+            if not profile:
                 await session.commit()
-            await interaction.response.send_message(
-                "Profile updated." if updated else "Enable memory first and use a non-sensitive profile note.",
-                ephemeral=True,
-            )
-            return
-        if forget is not None:
-            async with bot.database.session() as session:
-                deleted = await bot.memory_service.delete_memory(session, target_user_id, forget)
-                await session.commit()
-            message = "Memory deleted." if deleted else "No memory found for that ID."
-            await interaction.response.send_message(message, ephemeral=True)
-            return
-        if profile:
-            if not can_view_user_memories(
-                requester_id=interaction.user.id,
-                target_user_id=target_user_id,
-                admin_user_id=bot.settings.discord_admin_user_id,
-            ):
-                await interaction.response.send_message(
-                    "You can only view your own profile unless your user ID is configured as `DISCORD_ADMIN_USER_ID`.",
-                    ephemeral=True,
-                )
-                return
-            async with bot.database.session() as session:
-                profile_md = await bot.memory_service.get_personal_profile_md(session, target_user_id)
-            rendered = profile_md or "No compact profile note stored yet."
-            await interaction.response.send_message(rendered, ephemeral=True)
-            return
-        if clear_profile:
-            async with bot.database.session() as session:
-                cleared = await bot.memory_service.clear_personal_profile(session, target_user_id)
-                await session.commit()
-            message = "Compact profile cleared." if cleared else "No compact profile note was stored."
-            await interaction.response.send_message(message, ephemeral=True)
-            return
-        if target_user_id != interaction.user.id:
-            await interaction.response.send_message(
-                "`enable` can only be changed for yourself.",
-                ephemeral=True,
-            )
-            return
-        async with bot.database.session() as session:
-            await bot.memory_service.set_enabled(session, interaction.user.id, bool(enable))
-            await session.commit()
-        if enable:
-            await interaction.response.send_message("Memory enabled for your future chats.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "Memory disabled. Existing memories are kept until you delete them.",
-            ephemeral=True,
-        )
+        await interaction.response.send_message(message, ephemeral=True)
