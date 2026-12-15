@@ -1,5 +1,5 @@
 from contextlib import nullcontext
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from nycti.chat.context_session import prepare_chat_context
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -279,6 +279,8 @@ class ChatContextTests(unittest.TestCase):
 
 
 class _FakeMemoryService:
+    embedding_model = None
+
     async def get_prompt_settings(self, session, user_id):
         return SimpleNamespace(timezone_name="UTC", memory_enabled=False, personal_profile_md="")
 
@@ -319,6 +321,8 @@ class _MatchingMemberAliasService(_FakeMemberAliasService):
 
 
 class _TrackingMemoryService:
+    embedding_model = "fixture"
+
     def __init__(self) -> None:
         self.retriever = type(
             "Retriever",
@@ -547,7 +551,7 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
             ("memories_excluded", _TrackingMemoryService, "what should user_id=789 get?",
              {"include_memories": False, "mentioned_user_ids": [789]}, None),
             ("related_users_disabled", _DisabledRelatedMemoryService, "explain photosynthesis",
-             {"mentioned_user_ids": [999]}, [(999,), (999,)]),
+             {"mentioned_user_ids": [999]}, [(999,)]),
         ]
         for name, service_cls, prompt, options, lookups in cases:
             with self.subTest(name):
@@ -558,6 +562,32 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(lookups, memory_service.enabled_user_lookups)
                 self.assertEqual(0, memory_service.embedding_calls)
                 self.assertEqual([], memory_service.related_embeddings)
+
+    async def test_personal_recall_resolves_member_aliases_once(self):
+        refs = _FakeMemberAliasService()
+        refs.list_matching_references = AsyncMock(return_value=([], []))
+        memory = _TrackingMemoryService()
+        await self._prepare(memory, "what keyboard should I get for my setup?", member_alias_service=refs)
+        refs.list_matching_references.assert_awaited_once()
+        self.assertEqual(memory.embedding_calls, 1)
+
+    async def test_lexical_only_context_skips_embedding_preflight(self):
+        memory = _TrackingMemoryService()
+        memory.embedding_model = None
+        memory.is_enabled = AsyncMock()
+        await self._prepare(memory, "what keyboard should I get for my setup?")
+        memory.is_enabled.assert_not_awaited()
+        self.assertEqual(memory.embedding_calls, 0)
+        self.assertEqual(memory.own_embeddings, [None])
+
+    async def test_related_opt_out_during_embedding_drops_access_but_accounts_for_usage(self):
+        memory = _TrackingMemoryService()
+        memory.get_enabled_user_ids = AsyncMock(side_effect=[(789,), ()])
+        await self._prepare(memory, "explain photosynthesis", mentioned_user_ids=iter([789]))
+        self.assertEqual(memory.embedding_calls, 1)
+        self.assertEqual(memory.embedding_usage_records, 1)
+        self.assertEqual(memory.get_enabled_user_ids.await_count, 2)
+        self.assertEqual(memory.related_embeddings, [])
 
     async def test_prepare_reuses_one_hybrid_embedding_for_caller_and_related_users(self) -> None:
         memory_service = _TrackingMemoryService()
@@ -574,7 +604,14 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
     async def test_prepare_accounts_once_for_prefetched_embedding(self) -> None:
         memory_service = _TrackingMemoryService()
         timings = {}
-        prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?", timing_metrics=timings)
+        with (
+            patch("nycti.chat.context_session.elapsed_ms", return_value=37),
+            patch("nycti.chat.context.elapsed_ms", return_value=5),
+        ):
+            prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?", timing_metrics=timings)
+        self.assertEqual(37, timings["ctx_embed_ms"])
+        self.assertEqual(42, prepared.memory_retrieval_ms)
+        self.assertEqual(prepared.memory_retrieval_ms, timings["memory_retrieval_ms"])
         self.assertEqual(1, memory_service.embedding_calls)
         self.assertEqual(1, memory_service.embedding_usage_records)
         self.assertEqual([memory_service.embedding], memory_service.own_embeddings)

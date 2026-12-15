@@ -140,6 +140,13 @@ class PreparedChatContext:
     procedure_memory_ids: tuple[int, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class MemberContext:
+    aliases: list[Any]
+    identities: list[Any]
+    related_user_ids: list[int]
+
+
 class ChatContextBuilder:
     """Load prompt context sequentially on one short-lived session, timing each stage."""
 
@@ -156,6 +163,28 @@ class ChatContextBuilder:
         self.member_alias_service = member_alias_service
         self.procedure_memory_service = procedure_memory_service
 
+    async def resolve_members(
+        self, session, *, guild_id: int | None, user_id: int, query_text: str,
+        mentioned_user_ids: Iterable[int], include_memories: bool, metrics: dict[str, int] | None,
+    ) -> MemberContext:
+        aliases: list[Any] = []
+        identities: list[Any] = []
+        if guild_id is not None:
+            aliases, identities = await _timed(
+                metrics, "ctx_member_refs_ms",
+                self.member_alias_service.list_matching_references(session, guild_id=guild_id, text=query_text),
+            )
+            _record_values(metrics, ctx_member_alias_ms=0, ctx_member_ids_ms=0)
+        related = select_related_memory_user_ids(
+            current_user_id=user_id, mentioned_user_ids=mentioned_user_ids,
+            member_aliases=aliases, member_identities=identities,
+        ) if include_memories else []
+        if related:
+            related = list(await _timed(
+                metrics, "ctx_related_auth_ms", self.memory_service.get_enabled_user_ids(session, user_ids=related),
+            ))
+        return MemberContext(aliases, identities, related)
+
     async def prepare(
         self,
         session,
@@ -165,12 +194,11 @@ class ChatContextBuilder:
         prompt: str,
         context_text: str,
         include_memories: bool,
-        mentioned_user_ids: Iterable[int] = (),
+        members: MemberContext,
         now: datetime | None = None,
         timing_metrics: dict[str, int] | None = None,
         prefetched_embedding: tuple[EmbeddingResult | None, int],
     ) -> PreparedChatContext:
-        prepare_started_at = time.perf_counter()
         metrics = timing_metrics
         memory = self.memory_service
         current_now = now or datetime.now(timezone.utc)
@@ -199,31 +227,15 @@ class ChatContextBuilder:
             channel_aliases = await _timed(metrics, "ctx_chan_alias_ms", self.channel_alias_service.list_aliases(
                 session, guild_id=guild_id,
             ))
-        member_aliases: list[Any] = []
-        member_identities: list[Any] = []
+        member_aliases, member_identities = members.aliases, members.identities
         procedures: list[Any] = []
-        if guild_id is not None:
-            member_aliases, member_identities = await _timed(
-                metrics, "ctx_member_refs_ms",
-                self.member_alias_service.list_matching_references(session, guild_id=guild_id, text=query_text),
-            )
-            _record_values(metrics, ctx_member_alias_ms=0, ctx_member_ids_ms=0)
-            if self.procedure_memory_service is not None:
-                procedures = await _timed(metrics, "ctx_procedure_ms", self.procedure_memory_service.retrieve(
-                    session, guild_id=guild_id, query=prompt, limit=1,
-                ))
+        if guild_id is not None and self.procedure_memory_service is not None:
+            procedures = await _timed(metrics, "ctx_procedure_ms", self.procedure_memory_service.retrieve(
+                session, guild_id=guild_id, query=prompt, limit=1,
+            ))
 
         retrieval_started_at = time.perf_counter()
-        related_user_ids = select_related_memory_user_ids(
-            current_user_id=user_id,
-            mentioned_user_ids=mentioned_user_ids,
-            member_aliases=member_aliases,
-            member_identities=member_identities,
-        )
-        if include_memories and related_user_ids:
-            related_user_ids = list(await _timed(
-                metrics, "ctx_related_auth_ms", memory.get_enabled_user_ids(session, user_ids=related_user_ids),
-            ))
+        related_user_ids = members.related_user_ids
         embedding_result, embedding_ms = prefetched_embedding
         _record_values(metrics, ctx_embed_ms=embedding_ms, ctx_embed_wait_ms=0)
         shared_embedding = None
@@ -284,14 +296,13 @@ class ChatContextBuilder:
             market_watchlist_symbols=tuple(getattr(watchlist, "symbols", ()) or ()),
             memory_enabled=memory_enabled,
             retrieved_memories=memories,
-            memory_retrieval_ms=retrieval_ms,
+            memory_retrieval_ms=retrieval_ms + embedding_ms,
             procedure_memory_block=format_procedure_matches(procedures),
             procedure_memory_ids=tuple(match.procedure_id for match in procedures),
         )
         _record_values(
             metrics,
             ctx_prepare_format_ms=elapsed_ms(format_started_at),
-            ctx_prepare_ms=elapsed_ms(prepare_started_at),
         )
         return prepared
 

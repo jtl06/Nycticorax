@@ -52,7 +52,8 @@ def _test_agent():
     return Agent(
         settings=SimpleNamespace(openai_chat_model="test-chat", openai_memory_model="test-memory",
                                  openai_vision_model=None, channel_context_limit=10, discord_admin_user_id=None),
-        database=SimpleNamespace(session=Mock()), context_builder=SimpleNamespace(prepare=AsyncMock()),
+        database=SimpleNamespace(session=Mock()),
+        context_builder=SimpleNamespace(memory_service=None, resolve_members=AsyncMock(), prepare=AsyncMock()),
         vision=SimpleNamespace(), orchestrator=SimpleNamespace(run_chat_with_tools=AsyncMock(side_effect=answer)),
         emoji_prompt=Mock(return_value=""),
     )
@@ -212,6 +213,7 @@ class BotUtilitiesTests(unittest.TestCase):
             prompt="fixture request", include_memories=False,
         )))
         agent.database.session.assert_called_once_with()
+        agent.context_builder.resolve_members.assert_awaited_once()
         agent.context_builder.prepare.assert_awaited_once()
         session.commit.assert_awaited_once_with()
         agent.emoji_prompt.assert_called_once()

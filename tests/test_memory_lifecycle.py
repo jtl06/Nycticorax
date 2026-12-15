@@ -332,6 +332,67 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertIn("Uses metric units everywhere", blocks.user)
 
+    async def test_opt_out_clears_cached_snapshots_and_full_refresh_does_not_restore_them(
+        self,
+    ) -> None:
+        service = self._service()
+        now = datetime.now(timezone.utc)
+
+        def memory(user_id: int, visibility: str, summary: str) -> Memory:
+            lore = visibility == "lore"
+            return Memory(
+                guild_id=10,
+                user_id=user_id,
+                visibility=visibility,
+                category="lore" if lore else "preference",
+                memory_kind="lore" if lore else "fact",
+                status="active",
+                summary=summary,
+                tags=["pinned"] if lore else [],
+                confidence=0.9,
+                updated_at=now,
+            )
+
+        async def snapshot_rows(session: AsyncSession) -> dict[str, MemorySnapshot]:
+            rows = (await session.scalars(select(MemorySnapshot))).all()
+            return {row.scope_key: row for row in rows}
+
+        async with self.factory() as session:
+            session.add_all(
+                [
+                    UserSettings(user_id=1, memory_enabled=True),
+                    UserSettings(user_id=2, memory_enabled=True),
+                    memory(1, "private", "User one prefers dark mode"),
+                    memory(1, "lore", "User one named the server cat Biscuit"),
+                    memory(2, "lore", "Failed deploys are moon launches"),
+                ]
+            )
+            await session.flush()
+
+            self.assertEqual(2, await service.refresh_all_memory_snapshots(session, now=now))
+            before = await snapshot_rows(session)
+            self.assertIn("dark mode", before["user:1:guild:10"].content_md)
+            self.assertIn("Biscuit", before["guild:10"].content_md)
+            self.assertIn("moon launches", before["guild:10"].content_md)
+
+            self.assertFalse(await service.set_enabled(session, 1, False))
+            after_opt_out = await snapshot_rows(session)
+            self.assertFalse(any(row.user_id == 1 for row in after_opt_out.values()))
+            self.assertNotIn("Biscuit", after_opt_out["guild:10"].content_md)
+            self.assertIn("moon launches", after_opt_out["guild:10"].content_md)
+            self.assertEqual(
+                "",
+                (await service.get_memory_snapshot_blocks(session, user_id=1, guild_id=10)).rendered,
+            )
+
+            await service.refresh_all_memory_snapshots(session, now=now)
+            after_refresh = await snapshot_rows(session)
+            rendered = "\n".join(row.content_md for row in after_refresh.values())
+            self.assertEqual({"guild:10"}, set(after_refresh))
+            self.assertNotIn("dark mode", rendered)
+            self.assertNotIn("Biscuit", rendered)
+            self.assertEqual(3, len((await session.scalars(select(Memory))).all()))
+
     async def test_shared_watchlist_is_visible_cross_user_without_private_leak(self) -> None:
         service = self._service()
         async with self.factory() as session:

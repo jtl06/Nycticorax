@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-15 - Memory context and provider evidence
+- Skip redundant permission and member lookups when no embedding is needed. Recheck permissions after external calls.
+- Include embedding wait time once in both memory and latency diagnostics.
+- Separate snapshot storage from memory policy and research quote retrieval from evidence formatting.
+
 ## 2026-12-15 - Watchlist ownership and report rendering
 - Personal edits no longer copy shared suggestions into your saved list. Reset restores inferred and shared suggestions.
 - Reject stale memory summaries if any cited fact changed or expired during generation.

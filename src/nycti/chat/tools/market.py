@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, time, timezone
 from time import perf_counter
 from zoneinfo import ZoneInfo
@@ -12,32 +12,12 @@ from nycti.timing import elapsed_ms
 from nycti.chat.tools.history import HistoryResult, execute_history
 from nycti.market_data import extended_row, fetch_quote_inputs, market_batch, select_quote_row
 from nycti.market_models import finite_number
-from nycti.twelvedata.formatting import format_market_quote_message, format_symbol_suggestions_message
-from nycti.twelvedata.models import TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataHTTPError, TwelveDataQuote
+from nycti.market_research import MarketResult, QuoteResearch, format_quote_evidence
+from nycti.twelvedata.models import TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataHTTPError
 from nycti.yahoo import (
-    YahooFinanceDataError, YahooFinanceHTTPError, YahooFinanceNoExtendedHoursError,
-    YahooMarketSnapshot, format_annual_performance, format_yahoo_current_session_quote_message,
-    format_yahoo_extended_hours_message, format_yahoo_market_snapshot_message,
-    yahoo_extended_hours_from_snapshot,
+    YahooExtendedHoursQuote, YahooFinanceDataError, YahooFinanceHTTPError, YahooFinanceNoExtendedHoursError,
+    YahooMarketSnapshot, format_annual_performance, yahoo_extended_hours_from_snapshot,
 )
-
-YAHOO_PRIMARY_FALLBACK_MARKER = "Primary quote provider was unavailable"
-
-
-@dataclass(frozen=True)
-class MarketResult:
-    content: str
-    status: str = "ok"
-    providers: tuple[str, ...] = ()
-    timestamp_count: int = 0
-    market_state_count: int = 0
-    valuation_count: int = 0
-    warning: str = ""
-
-    @property
-    def success(self) -> bool:
-        return self.status == "ok"
-
 
 HISTORY_BATCH_TIMEOUT_SECONDS = 30.0
 
@@ -142,96 +122,56 @@ async def quote_results(runtime, *, symbols: list[str]) -> list[MarketResult]:
 
 
 async def single_quote(runtime, *, symbol: str) -> MarketResult:
+    return format_quote_evidence(await _research_quote(runtime, symbol=symbol))
+
+
+async def _research_quote(runtime, *, symbol: str) -> QuoteResearch:
+    """Gather live provider observations; all formatting happens in `format_quote_evidence`."""
     # The executor bounds this whole operation, including any symbol lookup.
     inputs = await fetch_quote_inputs(
         symbol, primary=runtime.market_data_client, yahoo=runtime.yahoo_finance_client, timeout=None,
     )
     if inputs.yahoo_error and not isinstance(inputs.yahoo_error, (YahooFinanceHTTPError, YahooFinanceDataError)):
         raise inputs.yahoo_error
+    now = datetime.now().astimezone()
     snapshot = inputs.yahoo
-    if snapshot and extended_row(symbol, snapshot, datetime.now().astimezone()) is None:
+    if snapshot and extended_row(symbol, snapshot, now) is None:
         snapshot = replace(snapshot, extended_price=None, extended_timestamp=None, extended_session=None)
-    primary = inputs.primary or inputs.primary_error or TwelveDataDataError("Malformed primary quote")
-    if isinstance(primary, TwelveDataHTTPError) and _should_search_symbol_matches(str(primary)):
+    primary_error = None if inputs.primary else inputs.primary_error or TwelveDataDataError("Malformed primary quote")
+    if isinstance(primary_error, TwelveDataHTTPError) and _should_search_symbol_matches(str(primary_error)):
         try:
             matches = await runtime.market_data_client.search_symbols(symbol)
         except (TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError):
             matches = []
         if matches:
-            return MarketResult(format_symbol_suggestions_message(symbol.upper(), matches), "symbol_suggestions")
-    if isinstance(primary, Exception) and not isinstance(
-        primary, (TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError)
+            return QuoteResearch(symbol, primary_error=primary_error, snapshot=snapshot, suggestions=tuple(matches))
+    if primary_error is not None and not isinstance(
+        primary_error, (TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError)
     ):
-        raise primary
-    if not isinstance(primary, TwelveDataQuote):
-        fallback = await _yahoo_quote_after_primary_failure(runtime, symbol, snapshot)
-        if fallback is not None and fallback.success:
-            return fallback
-        if isinstance(primary, TwelveDataAPIKeyMissingError):
-            return MarketResult("Market quote failed because TWELVE_DATA_API_KEY is not configured.", "missing_key")
-        if isinstance(primary, TwelveDataDataError):
-            return MarketResult(f"Market quote for `{symbol.upper()}` failed because the Twelve Data response was malformed.", "data_error")
-        detail = str(primary).strip()
-        message = f"Market quote for `{symbol.upper()}` failed: {detail}" if detail else f"Market quote for `{symbol.upper()}` failed because the Twelve Data request failed."
-        return MarketResult(message, "http_error")
-    message = format_market_quote_message(primary)
-    providers = ["twelvedata"]
-    timestamp_count = int(bool(primary.datetime))
-    market_state_count = int(bool(snapshot and snapshot.market_state))
-    warning = ""
-    if _should_try_extended_hours(primary.is_market_open):
-        extended = yahoo_extended_hours_from_snapshot(snapshot) if snapshot is not None else None
-        if extended is not None:
-            extra = MarketResult(format_yahoo_extended_hours_message(extended, regular_close=primary.close),
-                                providers=("yahoo",), timestamp_count=1, market_state_count=int(bool(extended.market_state)))
-            regular_close = extended.regular_price
-        else:
-            extra, regular_close = await _extended_quote(runtime, symbol=symbol, regular_close=primary.close)
-        if extra is not None:
-            if extra.success:
-                if regular_close is not None and abs(regular_close - primary.close) >= 0.01:
-                    message = format_market_quote_message(primary, include_price_details=False)
-                    message += "\nProvider reconciliation: Yahoo's same-page regular and extended-hours prices override the conflicting Twelve Data price fields."
-                message = extra.content + "\n\n" + message
-                providers.append("yahoo")
-                timestamp_count += extra.timestamp_count
-                market_state_count = max(market_state_count, extra.market_state_count)
-            else:
-                message += "\n\n" + extra.content
-                warning = extra.content
-    valuation = format_yahoo_market_snapshot_message(snapshot) if snapshot is not None else ""
-    if valuation:
-        message += "\n\n" + valuation
-        providers.append("yahoo")
-    return MarketResult(message, providers=tuple(dict.fromkeys(providers)), timestamp_count=timestamp_count,
-                       market_state_count=market_state_count,
-                       valuation_count=int(bool(valuation)), warning=warning)
+        raise primary_error
+    research = QuoteResearch(symbol, primary=inputs.primary, primary_error=primary_error, snapshot=snapshot)
+    if inputs.primary is None:
+        if snapshot is not None and select_quote_row(
+            symbol, None, snapshot, requested_session="latest", now=now
+        ).price is not None:
+            return replace(research, extended=yahoo_extended_hours_from_snapshot(snapshot), fallback="snapshot")
+        extended, warning = await _extended_quote(runtime, symbol=symbol, now=now)
+        if extended is None:
+            return replace(research, warnings=(warning,) if warning else ())
+        return replace(research, extended=extended, fallback="extended")
+    if not _should_try_extended_hours(inputs.primary.is_market_open):
+        return research
+    extended = yahoo_extended_hours_from_snapshot(snapshot) if snapshot is not None else None
+    if extended is not None:
+        return replace(research, extended=extended)
+    extended, warning = await _extended_quote(runtime, symbol=symbol, now=now)
+    return replace(research, extended=extended, warnings=(warning,) if warning else ())
 
 
-async def _yahoo_quote_after_primary_failure(runtime, symbol: str, snapshot) -> MarketResult | None:
-    if snapshot is not None and select_quote_row(
-        symbol, None, snapshot, requested_session="latest", now=datetime.now().astimezone()
-    ).price is not None:
-        extended = yahoo_extended_hours_from_snapshot(snapshot)
-        message = (format_yahoo_extended_hours_message(extended, regular_close=snapshot.regular_price)
-                   if extended is not None else format_yahoo_current_session_quote_message(snapshot))
-        if message:
-            message += f"\n{YAHOO_PRIMARY_FALLBACK_MARKER}; using Yahoo's current session data."
-            valuation = format_yahoo_market_snapshot_message(snapshot)
-            return MarketResult(message + ("\n\n" + valuation if valuation else ""),
-                providers=("yahoo",), timestamp_count=int(bool(snapshot.regular_timestamp)) + int(bool(extended)),
-                market_state_count=int(bool(snapshot.market_state)), valuation_count=int(bool(valuation)))
-    result, _ = await _extended_quote(runtime, symbol=symbol, regular_close=None)
-    if result is not None and result.success:
-        return MarketResult(result.content + f"\n{YAHOO_PRIMARY_FALLBACK_MARKER}; using Yahoo's current session data.",
-                           providers=("yahoo",), timestamp_count=result.timestamp_count,
-                           market_state_count=result.market_state_count)
-    return result
-
-
-async def _extended_quote(runtime, *, symbol: str, regular_close: float | None):
+async def _extended_quote(runtime, *, symbol: str, now: datetime) -> tuple[YahooExtendedHoursQuote | None, str]:
+    """Return a fresh matching extended-hours quote, or a warning when the lookup failed."""
     if runtime.yahoo_finance_client is None:
-        return None, None
+        return None, ""
     try:
         quote = await runtime.yahoo_finance_client.get_extended_hours_quote(symbol)
         if quote.symbol.upper() != symbol.upper() or not finite_number(quote.price) or quote.price <= 0:
@@ -241,16 +181,13 @@ async def _extended_quote(runtime, *, symbol: str, regular_close: float | None):
             regular_timestamp=quote.regular_timestamp, extended_price=quote.price,
             extended_timestamp=quote.timestamp, extended_session=quote.session,
         )
-        if extended_row(symbol, snapshot, datetime.now().astimezone()) is None:
+        if extended_row(symbol, snapshot, now) is None:
             raise YahooFinanceNoExtendedHoursError("No fresh extended quote")
-        return MarketResult(format_yahoo_extended_hours_message(quote, regular_close=regular_close),
-                           providers=("yahoo",), timestamp_count=1,
-                           market_state_count=int(bool(quote.market_state))), quote.regular_price
+        return quote, ""
     except YahooFinanceNoExtendedHoursError:
-        return None, None
+        return None, ""
     except (YahooFinanceHTTPError, YahooFinanceDataError) as exc:
-        return MarketResult(f"Yahoo Finance extended-hours fallback for `{symbol.upper()}` failed: {exc}",
-                           "http_error"), None
+        return None, f"Yahoo Finance extended-hours fallback for `{symbol.upper()}` failed: {exc}"
 
 def _should_search_symbol_matches(error_text: str) -> bool:
     normalized = error_text.strip().casefold()

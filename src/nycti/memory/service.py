@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import and_, delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nycti.db.models import Memory, MemorySnapshot, UserSettings
+from nycti.db.models import Memory, UserSettings
 from nycti.memory.consolidation import MemoryConsolidator
 from nycti.llm.client import LLMResult, OpenAIClient
 from nycti.llm.types import EmbeddingResult
@@ -43,17 +43,8 @@ from nycti.memory.profile import (
 from nycti.memory.queries import active_rows, insert_memory, newest, owner_scope, window_open
 from nycti.memory.watchlists import ActiveMarketWatchlist, resolve_watchlist
 from nycti.memory.retriever import MemoryRetriever, normalize_visibility_scopes
-from nycti.memory.snapshots import (
-    GUILD_SNAPSHOT_SCOPE,
-    MAX_GUILD_SNAPSHOT_ITEMS,
-    MAX_SNAPSHOT_CANDIDATES,
-    MAX_USER_SNAPSHOT_ITEMS,
-    USER_SNAPSHOT_SCOPE,
-    build_memory_snapshot,
-    memory_snapshot_scope_key,
-)
+from nycti.memory.snapshot_store import MemorySnapshotBlocks, MemorySnapshotStore
 from nycti.memory.visibility import (
-    GUILD_VISIBLE_MEMORY_SCOPES,
     MemoryVisibility,
     validate_memory_visibility_context,
 )
@@ -70,22 +61,6 @@ class MemoryPromptSettings:
     timezone_name: str
     memory_enabled: bool
     personal_profile_md: str
-
-
-@dataclass(frozen=True, slots=True)
-class MemorySnapshotBlocks:
-    user: str = ""
-    guild: str = ""
-    source_count: int = 0
-
-    @property
-    def rendered(self) -> str:
-        sections = [
-            f"{label}:\n{text.strip()}"
-            for label, text in (("User memory", self.user), ("Server memory", self.guild))
-            if text.strip()
-        ]
-        return "\n\n".join(sections)
 
 
 def _now() -> datetime:
@@ -120,6 +95,10 @@ class MemoryService:
         self.retriever = retriever
         self.llm_client = llm_client
         self.embedding_model = embedding_model
+        self.snapshots = MemorySnapshotStore(
+            user_max_chars=self._setting("memory_user_snapshot_max_chars", 2400),
+            guild_max_chars=self._setting("memory_guild_snapshot_max_chars", 2200),
+        )
 
     def _setting(self, name: str, default: Any) -> Any:
         value = getattr(getattr(self.extractor, "settings", None), name, None)
@@ -156,12 +135,8 @@ class MemoryService:
         settings = await self._user_settings(session, user_id)
         settings.memory_enabled = enabled
         await session.flush()
-        guild_ids = set(await session.scalars(
-            select(Memory.guild_id).where(Memory.user_id == user_id, Memory.guild_id.is_not(None)).distinct()
-        ))
-        await session.execute(delete(MemorySnapshot).where(MemorySnapshot.user_id == user_id))
-        users = {(user_id, guild) for guild in (*guild_ids, None)} if enabled else set()
-        await self._refresh_scopes(session, users, guild_ids, {user_id} if enabled else set(), _now())
+        # The opt-in flag must be flushed first: guild rebuilds re-check it through a join.
+        await self.snapshots.reset_user(session, user_id=user_id, enabled=enabled, now=_now())
         return settings.memory_enabled
 
     async def get_prompt_settings(self, session: AsyncSession, user_id: int) -> MemoryPromptSettings:
@@ -466,24 +441,7 @@ class MemoryService:
     ) -> MemorySnapshotBlocks:
         if not await self._memory_enabled(session, user_id, memory_enabled):
             return MemorySnapshotBlocks()
-        # Prefer the guild-scoped user snapshot, falling back to the global (DM) one.
-        scoped_key, global_key = (
-            memory_snapshot_scope_key(USER_SNAPSHOT_SCOPE, user_id=user_id, guild_id=scope)
-            for scope in (guild_id, None)
-        )
-        guild_key = (
-            memory_snapshot_scope_key(GUILD_SNAPSHOT_SCOPE, guild_id=guild_id) if guild_id is not None else None
-        )
-        keys = tuple(dict.fromkeys(key for key in (scoped_key, global_key, guild_key) if key))
-        rows = await session.scalars(select(MemorySnapshot).where(MemorySnapshot.scope_key.in_(keys)))
-        snapshots = {snapshot.scope_key: snapshot for snapshot in rows.all()}
-        user = snapshots.get(scoped_key) or snapshots.get(global_key)
-        guild = snapshots.get(guild_key) if guild_key is not None else None
-        return MemorySnapshotBlocks(
-            user=user.content_md if user is not None else "",
-            guild=guild.content_md if guild is not None else "",
-            source_count=sum(snapshot.item_count for snapshot in (user, guild) if snapshot is not None),
-        )
+        return await self.snapshots.read(session, user_id=user_id, guild_id=guild_id)
 
     async def get_active_market_watchlist(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
@@ -499,94 +457,12 @@ class MemoryService:
     ) -> MemorySnapshotBlocks:
         enabled = {user_id} if await self.is_enabled(session, user_id) else set()
         guilds = {guild_id} if guild_id is not None else set()
-        await self._refresh_scopes(session, {(user_id, guild_id)}, guilds, enabled, now or _now())
+        await self.snapshots.refresh(session, {(user_id, guild_id)}, guilds, enabled, now or _now())
         return await self.get_memory_snapshot_blocks(session, user_id=user_id, guild_id=guild_id)
 
     async def refresh_all_memory_snapshots(self, session: AsyncSession, *, now: datetime | None = None) -> int:
         enabled = set(await self.get_enabled_user_ids(session, user_ids=None))
-        users: set[tuple[int, int | None]] = set()
-        guilds: set[int] = set()
-        active = await session.execute(
-            select(Memory.user_id, Memory.guild_id, Memory.visibility)
-            .where(Memory.status == ACTIVE_MEMORY_STATUS, Memory.user_id.in_(enabled)).distinct()
-        )
-        for owner, guild, visibility in active:
-            if visibility == _PRIVATE:
-                users.add((owner, guild))
-            elif guild is not None and visibility in GUILD_VISIBLE_MEMORY_SCOPES:
-                guilds.add(guild)
-        # Include stale scopes so the last deletion or opt-out clears the cached text.
-        cached = await session.execute(
-            select(MemorySnapshot.scope_type, MemorySnapshot.user_id, MemorySnapshot.guild_id)
-        )
-        for scope, owner, guild in cached:
-            if scope == USER_SNAPSHOT_SCOPE and owner is not None:
-                users.add((owner, guild))
-            elif scope == GUILD_SNAPSHOT_SCOPE and guild is not None:
-                guilds.add(guild)
-        await self._refresh_scopes(session, users, guilds, enabled, now or _now())
-        return len(users) + len(guilds)
-
-    async def _refresh_scopes(
-        self, session: AsyncSession, users: set[tuple[int, int | None]], guilds: set[int],
-        enabled: set[int], now: datetime,
-    ) -> None:
-        disabled = {owner for owner, _ in users} - enabled
-        if disabled:
-            await session.execute(delete(MemorySnapshot).where(MemorySnapshot.user_id.in_(disabled)))
-        for owner, guild in sorted(users, key=lambda pair: (pair[0], pair[1] or 0)):
-            if owner in enabled:
-                await self._rebuild_snapshot(session, owner, guild, now)
-        for guild in sorted(guilds):
-            await self._rebuild_snapshot(session, None, guild, now)
-        await session.flush()
-
-    async def _rebuild_snapshot(
-        self, session: AsyncSession, user_id: int | None, guild_id: int | None, now: datetime,
-    ) -> None:
-        private = user_id is not None
-        if private:
-            scope_type = USER_SNAPSHOT_SCOPE
-            candidates = active_rows(
-                Memory.user_id == user_id, Memory.visibility == _PRIVATE.value,
-                or_(Memory.guild_id.is_(None), Memory.guild_id == guild_id),
-            )
-        else:
-            assert guild_id is not None
-            scope_type = GUILD_SNAPSHOT_SCOPE
-            candidates = active_rows(
-                UserSettings.memory_enabled.is_(True), Memory.guild_id == guild_id,
-                Memory.visibility.in_(GUILD_VISIBLE_MEMORY_SCOPES),
-            ).join(UserSettings, UserSettings.user_id == Memory.user_id)
-        memories = await session.scalars(newest(candidates).limit(MAX_SNAPSHOT_CANDIDATES))
-        built = build_memory_snapshot(
-            list(memories.all()),
-            scope_type=scope_type,
-            max_chars=(
-                self._setting("memory_user_snapshot_max_chars", 2400)
-                if private else self._setting("memory_guild_snapshot_max_chars", 2200)
-            ),
-            max_items=MAX_USER_SNAPSHOT_ITEMS if private else MAX_GUILD_SNAPSHOT_ITEMS,
-            now=now,
-        )
-        key = memory_snapshot_scope_key(scope_type, user_id=user_id, guild_id=guild_id)
-        existing = await session.get(MemorySnapshot, key)
-        if not built.content_md:
-            if existing is not None:
-                await session.delete(existing)
-            return
-        if existing is not None and existing.source_fingerprint == built.fingerprint:
-            return
-        if existing is None:
-            existing = MemorySnapshot(
-                scope_key=key, scope_type=scope_type, user_id=user_id, guild_id=guild_id, created_at=now,
-            )
-            session.add(existing)
-        existing.content_md = built.content_md
-        existing.source_memory_ids = list(built.source_memory_ids)
-        existing.item_count = len(built.source_memory_ids)
-        existing.source_fingerprint = built.fingerprint
-        existing.updated_at = now
+        return await self.snapshots.refresh_all(session, enabled=enabled, now=now or _now())
 
     # -- retention ---------------------------------------------------------------------------
 

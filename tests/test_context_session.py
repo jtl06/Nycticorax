@@ -29,7 +29,7 @@ class ContextSessionTests(unittest.IsolatedAsyncioTestCase):
             database = Database(settings)
             started, release = asyncio.Event(), asyncio.Event()
             service = MemoryService(extractor=SimpleNamespace(), retriever=MemoryRetriever(settings),
-                llm_client=SimpleNamespace(), embedding_model=None)
+                llm_client=SimpleNamespace(), embedding_model="fixture")
 
             async def embedding(**_kwargs):
                 self.assertEqual(0, database.engine.pool.checkedout())
