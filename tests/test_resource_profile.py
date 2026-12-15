@@ -30,7 +30,7 @@ def _bot():
         _background_procedure_learner=None,
         _emoji_learner=SimpleNamespace(jobs=job, evidence={}),
         agent=SimpleNamespace(orchestrator=SimpleNamespace(telemetry_writer=SimpleNamespace(_jobs=job))),
-        _active_requests=SimpleNamespace(_tasks={}),
+        _active_requests={},
         database=SimpleNamespace(engine=SimpleNamespace(pool=SimpleNamespace(size=lambda: 5, checkedin=lambda: 4))),
     )
 

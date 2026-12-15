@@ -18,10 +18,10 @@ _REJECTED = (400, 401, 402, 403, 404, 413, 429)
 
 
 class ClaudeChat:
-    def __init__(self, fallback, *, transport=None):
+    def __init__(self, fallback, *, budget, http: httpx.AsyncClient):
         self.fallback = fallback
-        self.budget = fallback.claude_budget
-        self.transport = transport
+        self.budget = budget
+        self.http = http
         self.model, self.effort, self.speed, self.input_rate, self.output_rate = PROFILES[
             fallback.settings.anthropic_chat_profile
         ]
@@ -80,10 +80,12 @@ class ClaudeChat:
             LOGGER.info("Claude rolling budget unavailable; using configured route.")
             return None
         # Ambiguous failures and cancellation leave the full hold in place.
-        async with httpx.AsyncClient(transport=self.transport, timeout=kwargs["request_timeout_seconds"] or 30) as client:
-            response = await client.post("https://api.anthropic.com/v1/messages", content=body, headers={
-                "x-api-key": self.fallback.settings.anthropic_api_key,
-                "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        response = await self.http.post(
+            "https://api.anthropic.com/v1/messages", content=body,
+            timeout=kwargs["request_timeout_seconds"] or 30,
+            headers={"x-api-key": self.fallback.settings.anthropic_api_key,
+                     "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        )
         if response.status_code in _REJECTED:
             await self.budget.settle(ticket, 0)
             LOGGER.warning("Claude rejected request (HTTP %s).", response.status_code)

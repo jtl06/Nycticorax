@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-15 - Request handling
+- Prevent overlapping requests while Discord history loads. `/cancel` now works during context collection, before model generation begins.
+
+## 2026-12-15 - Provider connection reuse
+- Reuse a single Claude connection pool across replies while keeping tool history and fallback state separate for every conversation.
+
 ## 2026-12-15 - Shorter chat replies
 - Lead with the answer and keep follow-ups focused on what changed. Preserve full watchlists and requested detail.
 - Share services between commands and chat, isolate tool permissions and receipts per request, and reuse database and provider connections across Discord startup retries.

@@ -101,7 +101,7 @@ def collect_resource_profile(bot: Any) -> dict[str, object]:
         "runtime": runtime_counters(), "native_allocator": allocator_counters(),
         "loaded_modules": {name: name in sys.modules for name in ("numpy", "networkx", "playwright.async_api")},
         "gc_counts": gc.get_count(),
-        "active_requests": sum(not task.done() for task in bot._active_requests._tasks.values()),
+        "active_requests": len(bot._active_requests),
         "discord_cache": {
             "messages": len(messages), "capacity": bot._connection.max_messages,
             "text_shallow_bytes": _text_storage(message.content for message in messages),

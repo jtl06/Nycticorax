@@ -154,3 +154,30 @@ async def send_interaction_reply_chunks(
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
                 return
             raise
+
+
+async def edit_progress_or_reply(
+    source_message: discord.Message,
+    progress_message: discord.Message | None,
+    content: str,
+    *,
+    progress: DiscordResponseProgress | None = None,
+) -> discord.Message | None:
+    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
+        return None
+    if progress_message is not None:
+        try:
+            edited = await progress_message.edit(content=content)
+        except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
+            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
+                return None
+        else:
+            if progress is not None:
+                progress.mark_resolved()
+            return edited
+    try:
+        return await source_message.reply(content, mention_author=False)
+    except discord.HTTPException as exc:
+        if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
+            return None
+        raise

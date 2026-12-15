@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import discord
 
+from nycti.request_control import RequestCancelled
 from nycti.agent import AgentRequest
 from nycti.chat.run_state import AgentPermissions
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
@@ -139,21 +140,16 @@ async def _dispatch(bot, interaction, action: str) -> str | _SharedRefresh:
         return "Give it a few seconds before trying again."
     bot._reply_cooldowns = {k: expiry for k, expiry in bot._reply_cooldowns.items() if expiry > now}
     bot._reply_cooldowns[cooldown] = now + 10
-    task = bot._active_requests.start(key, _follow_up(bot, interaction, snapshot, action))
     try:
-        result = await task
+        result = await bot._active_requests.run(key, _follow_up(bot, interaction, snapshot, action))
         if result is None:
             bot._reply_cooldowns.pop(cooldown, None)
             if action == "refresh":
                 return "No prices were available for that basket and session."
             return f"{LABELS[action]} needs more price history than I could retrieve for this basket."
         return result
-    except asyncio.CancelledError:
-        if not task.cancelled() or asyncio.current_task().cancelling():
-            raise
+    except RequestCancelled:
         return "Cancelled."
-    finally:
-        bot._active_requests.clear(key, task)
 
 
 async def _follow_up(bot, interaction, snapshot, action: str) -> str | _SharedRefresh | None:

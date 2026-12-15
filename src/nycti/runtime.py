@@ -4,7 +4,8 @@ import logging
 import os
 import tempfile
 from collections import ChainMap
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from functools import partial
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -14,6 +15,7 @@ from nycti.browser import BrowserClient
 from nycti.channel_aliases import ChannelAliasService
 from nycti.chat.context import ChatContextBuilder
 from nycti.chat.deep_research_integration import build_web_research_service
+from nycti.chat.model_runner import ChatModel
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.chat.tool_runner import ToolRunner
@@ -43,28 +45,26 @@ LOGGER = logging.getLogger(__name__)
 
 
 def build_llm_client(settings: Settings, database: Database) -> OpenAIClient:
-    """Build the production LLM client with its optional daily quota and Claude budget."""
+    """Build the default provider with its optional daily quota."""
     token_quota = DailyTokenQuota(
         database,
         budgets=dict(settings.openai_daily_token_budgets),
         fallback_model=settings.openai_daily_token_fallback_model or "",
         fallback_reasoning_effort=settings.openai_daily_token_fallback_reasoning_effort or "high",
     ) if settings.openai_daily_token_budgets else None
-    llm_client = OpenAIClient(settings, token_quota=token_quota)
-    if settings.anthropic_chat_profile:
-        from nycti.llm.claude_budget import WINDOW, ClaudeBudget
+    return OpenAIClient(settings, token_quota=token_quota)
 
-        llm_client.claude_budget = ClaudeBudget(database, settings.anthropic_credit_usd)
-        LOGGER.info(
-            "Claude foreground profile=%s credit_usd=%d rolling_limit_usd=%.2f window_days=%d overflow=%s",
-            settings.anthropic_chat_profile, settings.anthropic_credit_usd,
-            llm_client.claude_budget.limit / 1_000_000, WINDOW // 86400, settings.openai_chat_model,
-        )
-    return llm_client
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Runtime:
+    settings: Settings
+    database: Database
+    llm_client: OpenAIClient
+    foreground_factory: Callable[[], ChatModel] | None = None
 
 
 @asynccontextmanager
-async def open_runtime(settings: Settings) -> AsyncIterator[tuple[Database, OpenAIClient]]:
+async def open_runtime(settings: Settings) -> AsyncIterator[Runtime]:
     """Process resources outlive individual Discord sessions and agent instances."""
     async with AsyncExitStack() as stack:
         database = Database(settings)
@@ -72,13 +72,22 @@ async def open_runtime(settings: Settings) -> AsyncIterator[tuple[Database, Open
         await database.init_models()
         client = build_llm_client(settings, database)
         stack.push_async_callback(client.close)
-        yield database, client
+        foreground = None
+        if settings.anthropic_chat_profile:
+            import httpx
 
+            from nycti.llm.claude_budget import WINDOW, ClaudeBudget
+            from nycti.llm.claude_chat import ClaudeChat
 
-def build_nycti_bot(*, settings: Settings, database: Database, llm_client: OpenAIClient) -> NyctiBot:
-    from nycti.bot import NyctiBot
-
-    return NyctiBot(settings=settings, database=database, llm_client=llm_client)
+            budget = ClaudeBudget(database, settings.anthropic_credit_usd)
+            http = await stack.enter_async_context(httpx.AsyncClient())
+            foreground = partial(ClaudeChat, client, budget=budget, http=http)
+            LOGGER.info(
+                "Claude foreground profile=%s credit_usd=%d rolling_limit_usd=%.2f window_days=%d overflow=%s",
+                settings.anthropic_chat_profile, settings.anthropic_credit_usd,
+                budget.limit / 1_000_000, WINDOW // 86400, settings.openai_chat_model,
+            )
+        yield Runtime(settings, database, client, foreground)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -95,9 +104,10 @@ class Services:
 
 
 def build_application(
-    *, settings: Settings, database: Database, llm_client: OpenAIClient, discord_client: NyctiBot | None = None,
+    runtime: Runtime, *, discord_client: NyctiBot | None = None,
 ) -> tuple[Agent, Services]:
     """Build the shared production agent graph used by every execution mode."""
+    settings, database, llm_client = runtime.settings, runtime.database, runtime.llm_client
     memory_service = MemoryService(
         extractor=MemoryExtractor(settings, llm_client), retriever=MemoryRetriever(settings),
         llm_client=llm_client, embedding_model=settings.openai_embedding_model,
@@ -135,7 +145,7 @@ def build_application(
         vision=VisionContextService(settings, llm_client),
         orchestrator=ChatOrchestrator(
             settings=settings, llm_client=llm_client, tool_runner=ToolRunner(executor),
-            telemetry_writer=AgentRunTelemetryWriter(database),
+            telemetry_writer=AgentRunTelemetryWriter(database), foreground_factory=runtime.foreground_factory,
         ),
         emoji_prompt=discord_client.emoji_prompt if discord_client is not None else None,
     )
@@ -159,8 +169,8 @@ async def isolated_agent(
             openai_reasoning_effort=reasoning_effort or base.openai_reasoning_effort,
             openai_service_tier=service_tier if service_tier is not None else base.openai_service_tier,
         )
-        async with open_runtime(settings) as (database, client):
-            agent, _ = build_application(settings=settings, database=database, llm_client=client)
+        async with open_runtime(settings) as runtime:
+            agent, _ = build_application(runtime)
             try:
                 yield agent
             finally:

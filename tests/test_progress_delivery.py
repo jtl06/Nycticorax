@@ -26,9 +26,9 @@ def _final_reply(source_message, progress_message, progress):  # type: ignore[no
 
 
 def _cancel_reply(source_message, progress_message, progress):  # type: ignore[no-untyped-def]
-    from nycti.bot import _edit_progress_or_reply
+    from nycti.discord.reply_delivery import edit_progress_or_reply
 
-    sent = asyncio.run(_edit_progress_or_reply(
+    sent = asyncio.run(edit_progress_or_reply(
         source_message, progress_message, "Cancelled your active request.", progress=progress,
     ))
     return sent, None
@@ -61,7 +61,7 @@ class ProgressDeliveryTests(unittest.TestCase):
 
         cases = (
             ("final reply", _final_reply, "nycti.discord.reply_delivery.DISCORD_OUTBOUND_CIRCUIT_BREAKER", True),
-            ("cancel notice", _cancel_reply, "nycti.bot.DISCORD_OUTBOUND_CIRCUIT_BREAKER", False),
+            ("cancel notice", _cancel_reply, "nycti.discord.reply_delivery.DISCORD_OUTBOUND_CIRCUIT_BREAKER", False),
         )
         for name, invoke, breaker_target, with_progress in cases:
             with self.subTest(name):

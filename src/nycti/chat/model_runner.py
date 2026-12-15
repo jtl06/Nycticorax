@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from nycti.chat.orchestrator_support import append_raw_tool_trace
 from nycti.llm.provider_policy import ProviderErrorKind, classify_provider_error
@@ -10,11 +10,22 @@ from nycti.timing import elapsed_ms
 
 if TYPE_CHECKING:
     from nycti.chat.run_state import AgentRun
-    from nycti.llm.client import LLMChatTurn, OpenAIClient
+    from nycti.llm.types import LLMChatTurn
+
+
+class ChatModel(Protocol):
+    """One conversation's model, independent of transport and provider selection."""
+
+    async def complete_chat_turn(
+        self, *, model: str, feature: str, messages: list[dict[str, object]], max_tokens: int,
+        temperature: float, tools: list[dict[str, object]] | None, use_native_tools: bool,
+        reasoning_effort_override: str | None, request_timeout_seconds: float, request_max_retries: int,
+    ) -> LLMChatTurn: ...
+
 
 async def call_agent_model(
     *,
-    llm_client: OpenAIClient,
+    llm_client: ChatModel,
     run: AgentRun,
     chat_model: str,
     feature: str,

@@ -11,7 +11,7 @@ class MaintenanceModeTests(unittest.IsolatedAsyncioTestCase):
         from nycti.main import run
 
         with patch("nycti.main.Settings.from_env", return_value=SimpleNamespace(maintenance_mode=True)), \
-                patch("nycti.runtime.Database") as database, patch("nycti.main.build_nycti_bot") as bot:
+                patch("nycti.runtime.Database") as database, patch("nycti.main.NyctiBot") as bot:
             task = asyncio.create_task(run())
             await asyncio.sleep(0)
             database.assert_not_called()
@@ -38,7 +38,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_discord_retry_reuses_process_resources(self):
         from nycti.main import run
 
-        settings = SimpleNamespace(maintenance_mode=False, io_max_workers=1, discord_token="test")
+        settings = SimpleNamespace(maintenance_mode=False, io_max_workers=1, discord_token="test", anthropic_chat_profile="")
         first, second = MagicMock(), MagicMock()
         first.start = AsyncMock(side_effect=RuntimeError("retry"))
         second.start = AsyncMock()
@@ -48,7 +48,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             patch("nycti.main.resource_profile_hook"),
             patch("nycti.main.is_retryable_discord_start_error", return_value=True),
             patch("nycti.main.asyncio.sleep", new_callable=AsyncMock),
-            patch("nycti.main.build_nycti_bot", side_effect=[first, second]),
+            patch("nycti.main.NyctiBot", side_effect=[first, second]),
             patch("nycti.runtime.Database") as db,
             patch("nycti.runtime.build_llm_client") as provider,
         ):

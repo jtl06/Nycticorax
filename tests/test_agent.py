@@ -1,9 +1,10 @@
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from nycti.agent import AgentRequest
+from nycti.agent import AgentRequest, ReplayContext
 from nycti.bot_support import build_isolated_benchmark_context
 from nycti.chat.tools.market import MarketResult
 from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
@@ -11,7 +12,8 @@ from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage
-from nycti.runtime import build_application, build_nycti_bot
+from nycti.bot import NyctiBot
+from nycti.runtime import Runtime, build_application
 
 
 def _turn(text, *calls):
@@ -28,13 +30,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.database = Database(self.settings)
         self.addAsyncCleanup(self.database.engine.dispose)
         self.llm = SimpleNamespace(complete_chat_turn=AsyncMock(), fallback_client=None)
+        self.runtime = Runtime(self.settings, self.database, self.llm)
         self.request = AgentRequest(
             prompt="That was wrong", user_id=1, user_name="Tester", user_global_name="Tester",
             guild_id=2, channel_id=3, source_message_id=4,
         )
 
     async def test_discord_feedback_receipt_belongs_to_one_run(self):
-        bot = build_nycti_bot(settings=self.settings, database=self.database, llm_client=self.llm)
+        bot = NyctiBot(self.runtime)
         self.addAsyncCleanup(bot.close)
         self.assertIs(bot.agent.tools.executor.bot, bot)
         self.assertIs(bot.agent.tools.executor.memory_service, bot.services.memory)
@@ -59,8 +62,24 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([len(first.usage), len(second.usage)], [2, 1])
         self.assertEqual(self.llm.complete_chat_turn.await_count, 3)
 
+    async def test_replay_bypasses_live_foreground_route(self):
+        await self.database.init_models()
+        live = SimpleNamespace(complete_chat_turn=AsyncMock(return_value=_turn("Live.")))
+        factory = Mock(return_value=live)
+        agent, _ = build_application(replace(self.runtime, foreground_factory=factory))
+        self.addAsyncCleanup(agent.close)
+        self.llm.complete_chat_turn.return_value = _turn("Replay.")
+        context = build_isolated_benchmark_context()
+        with patch("nycti.agent.prepare_chat_context", return_value=context):
+            reply = await agent.respond(self.request)
+        replay = await agent.respond(replace(self.request, replay=ReplayContext(prepared=context)))
+        self.assertEqual((reply.text, replay.text), ("Live.", "Replay."))
+        factory.assert_called_once_with()
+        live.complete_chat_turn.assert_awaited_once()
+        self.llm.complete_chat_turn.assert_awaited_once()
+
     async def test_context_failure_drains_parallel_vision(self):
-        agent, _ = build_application(settings=self.settings, database=self.database, llm_client=self.llm)
+        agent, _ = build_application(self.runtime)
         self.addAsyncCleanup(agent.close)
         started, stopped = asyncio.Event(), asyncio.Event()
 
@@ -87,7 +106,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.llm.complete_chat_turn.assert_not_awaited()
 
     async def test_quote_coverage_counts_instruments_not_sessions_or_other_batches(self):
-        agent, _ = build_application(settings=self.settings, database=self.database, llm_client=self.llm)
+        agent, _ = build_application(self.runtime)
         self.addAsyncCleanup(agent.close)
         runner = agent.tools
         quotes = AsyncMock(side_effect=[

@@ -4,11 +4,10 @@ import asyncio
 import logging
 
 from nycti.config import Settings
-from nycti.db.session import Database
+from nycti.bot import NyctiBot
 from nycti.io_workers import configure_io_workers
-from nycti.llm.client import OpenAIClient
 from nycti.resource_profile import resource_profile_hook
-from nycti.runtime import build_nycti_bot, open_runtime
+from nycti.runtime import Runtime, open_runtime
 from nycti.startup import (
     MAX_DISCORD_START_RETRIES,
     compute_discord_start_backoff_seconds,
@@ -29,17 +28,17 @@ async def run() -> None:
         await asyncio.Event().wait()
         return
     configure_io_workers(settings.io_max_workers)
-    async with open_runtime(settings) as (database, llm_client):
-        await _serve_discord(settings, database, llm_client)
+    async with open_runtime(settings) as runtime:
+        await _serve_discord(runtime)
 
 
-async def _serve_discord(settings: Settings, database: Database, llm_client: OpenAIClient) -> None:
+async def _serve_discord(runtime: Runtime) -> None:
     for attempt in range(1, MAX_DISCORD_START_RETRIES + 1):
-        bot = build_nycti_bot(settings=settings, database=database, llm_client=llm_client)
+        bot = NyctiBot(runtime)
         try:
             with resource_profile_hook(bot):
                 async with bot:
-                    await bot.start(settings.discord_token)
+                    await bot.start(runtime.settings.discord_token)
             return
         except Exception as exc:
             if not is_retryable_discord_start_error(exc) or attempt >= MAX_DISCORD_START_RETRIES:

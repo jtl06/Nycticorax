@@ -54,8 +54,7 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
         group = app_commands.Group(name="benchmark", description="Benchmarks")
         active_requests = SimpleNamespace(
             has_active=Mock(return_value=False),
-            start=Mock(),
-            clear=Mock(),
+            run=AsyncMock(),
         )
         bot = SimpleNamespace(
             _active_requests=active_requests,
@@ -88,7 +87,7 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(breaker.is_open)
         self.assertFalse(bot._live_benchmark_lock.locked())
-        active_requests.start.assert_not_called()
+        active_requests.run.assert_not_awaited()
         interaction.followup.send.assert_not_awaited()
 
     def test_attempt_input_keeps_summary_and_rich_failure_trace(self) -> None:

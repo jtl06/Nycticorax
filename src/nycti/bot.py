@@ -13,9 +13,7 @@ from discord.ext import commands
 from nycti.changelog_service import ChangelogService
 from nycti.db.backup_worker import SQLiteBackupWorker
 from nycti.chat.run_state import AnswerProfile
-from nycti.runtime import build_application
-from nycti.config import Settings
-from nycti.db.session import Database
+from nycti.runtime import Runtime, build_application
 from nycti.debug_summary import DAILY_LOG_SUMMARY_CHECK_SECONDS, post_daily_logs_summary_if_due
 from nycti.diagnostics import DiagnosticRequest, send_plsfix_diagnostics
 from nycti.discord.common import (
@@ -28,7 +26,6 @@ from nycti.discord.invocation import (
     DiscordInvocationPolicy,
 )
 from nycti.discord.message_pipeline import handle_discord_message
-from nycti.discord.progress import DiscordResponseProgress
 from nycti.discord.reply_controls import LABELS, reply_view, report_message
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
@@ -41,7 +38,6 @@ from nycti.feedback import (
     prune_expired_response_diagnostics,
 )
 from nycti.formatting import format_discord_message_link, render_custom_emoji_aliases
-from nycti.llm.client import OpenAIClient
 from nycti.live_benchmark_storage import prune_expired_live_benchmark_attempts
 from nycti.message_context import MessageContextCollector
 from nycti.memory.background import BackgroundMemoryWriter
@@ -59,7 +55,6 @@ from nycti.usage import (
 )
 
 LOGGER = logging.getLogger(__name__)
-TYPING_HEARTBEAT_SECONDS = 8.0
 USAGE_EVENTS_RETENTION_DAYS = 7
 DELIVERED_REMINDER_RETENTION_DAYS = 30
 MEMORY_RETENTION_NEVER_RETRIEVED_DAYS = 180
@@ -113,26 +108,19 @@ class NyctiCommandTree(discord.app_commands.CommandTree):
 
 
 class NyctiBot(commands.Bot):
-    def __init__(
-        self,
-        *,
-        settings: Settings,
-        database: Database,
-        llm_client: OpenAIClient,
-    ) -> None:
+    def __init__(self, runtime: Runtime) -> None:
+        settings, database = runtime.settings, runtime.database
         intents = discord.Intents.default()
         intents.message_content = intents.guilds = intents.messages = intents.reactions = True
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, tree_cls=NyctiCommandTree)
         self.settings = settings
         self.started_at_utc = datetime.now(timezone.utc)
         self.database = database
-        self.llm_client = llm_client
+        self.llm_client = runtime.llm_client
         self.emoji_catalog = EmojiCatalog(database)
         self._emoji_learner = EmojiLearner(self)
         self._emoji_backfill = EmojiHistoryBackfill(self)
-        self.agent, self.services = build_application(
-            settings=settings, database=database, llm_client=llm_client, discord_client=self,
-        )
+        self.agent, self.services = build_application(runtime, discord_client=self)
         # Per-request runtime state; preferences intentionally reset on restart.
         self._active_requests = ActiveRequestRegistry()
         self._reply_cooldowns: dict[tuple[int, int, int, str], float] = {}
@@ -151,7 +139,7 @@ class NyctiBot(commands.Bot):
             ambient_cooldown_seconds=settings.discord_ambient_cooldown_seconds,
             configured_guild_id=settings.discord_guild_id,
             ambient_classifier=AmbientAddressednessClassifier(
-                llm_client=llm_client, model=settings.openai_memory_model,
+                llm_client=self.llm_client, model=settings.openai_memory_model,
             ),
         )
         # Lifecycle-owned workers and tasks, closed in reverse dependency order by close().
@@ -220,6 +208,7 @@ class NyctiBot(commands.Bot):
             shutdown.push_async_callback(self._emoji_learner.close)
             shutdown.push_async_callback(self._emoji_backfill.close)
             shutdown.push_async_callback(self._sqlite_backup_worker.close)
+            await self._active_requests.close()
             for result in await asyncio.gather(*tasks, return_exceptions=True):
                 if isinstance(result, Exception):
                     LOGGER.error("Scheduled task failed before shutdown", exc_info=result)
@@ -340,14 +329,7 @@ class NyctiBot(commands.Bot):
         return True
 
     async def on_message(self, message: discord.Message) -> None:
-        # Module globals are resolved per call so delivery primitives stay patchable.
-        await handle_discord_message(
-            self,
-            message,
-            try_send_typing_once=_try_send_typing_once,
-            send_typing_while_pending=_send_typing_while_pending,
-            edit_progress_or_reply=_edit_progress_or_reply,
-        )
+        await handle_discord_message(self, message)
 
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         if payload.emoji.id is None and str(payload.emoji).rstrip(_EMOJI_MODIFIERS) == THUMBS_DOWN:
@@ -446,55 +428,3 @@ async def _poll_forever(bot: Any, step: Callable[[], Awaitable[object]], *, inte
         except Exception:  # pragma: no cover - defensive path
             LOGGER.exception(failure)
         await asyncio.sleep(interval)
-
-
-async def _try_send_typing_once(channel: object) -> None:
-    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-        return
-    try:
-        trigger_typing = getattr(channel, "trigger_typing", None)
-        if trigger_typing is not None:
-            await trigger_typing()
-        elif (typing := getattr(channel, "typing", None)) is not None:
-            async with typing():
-                pass
-    except Exception as exc:
-        DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc)
-        LOGGER.debug("Discord typing indicator failed; continuing without it.", exc_info=True)
-
-
-async def _send_typing_while_pending(channel: object, done: asyncio.Event, *, send_initial: bool = True) -> None:
-    if send_initial:
-        await _try_send_typing_once(channel)
-    while not done.is_set():
-        try:
-            await asyncio.wait_for(done.wait(), timeout=TYPING_HEARTBEAT_SECONDS)
-        except asyncio.TimeoutError:
-            await _try_send_typing_once(channel)
-
-
-async def _edit_progress_or_reply(
-    source_message: discord.Message,
-    progress_message: discord.Message | None,
-    content: str,
-    *,
-    progress: DiscordResponseProgress | None = None,
-) -> discord.Message | None:
-    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-        return None
-    if progress_message is not None:
-        try:
-            edited = await progress_message.edit(content=content)
-        except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return None
-        else:
-            if progress is not None:
-                progress.mark_resolved()
-            return edited
-    try:
-        return await source_message.reply(content, mention_author=False)
-    except discord.HTTPException as exc:
-        if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-            return None
-        raise

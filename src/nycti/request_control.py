@@ -2,44 +2,57 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Coroutine
-from typing import Any
+from typing import Any, TypeVar
 
 RequestKey = tuple[int, int]
+T = TypeVar("T")
+
+
+class RequestBusy(RuntimeError):
+    """Another request owns this channel/user pair."""
+
+
+class RequestCancelled(Exception):
+    """A user stopped work with /cancel, not a parent task shutting down."""
 
 
 class ActiveRequestRegistry:
     def __init__(self) -> None:
         self._tasks: dict[RequestKey, asyncio.Task[Any]] = {}
+        self._closed = False
 
     def has_active(self, key: RequestKey) -> bool:
-        task = self._tasks.get(key)
-        return task is not None and not task.done()
+        return key in self._tasks
 
-    def start(self, key: RequestKey, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
-        existing = self._tasks.get(key)
-        if existing is not None and not existing.done():
-            raise RuntimeError("An active request already exists for this key.")
-        task = asyncio.create_task(coro)
-        self._tasks[key] = task
-        return task
+    def __len__(self) -> int:
+        return len(self._tasks)
+
+    async def run(self, key: RequestKey, work: Coroutine[Any, Any, T]) -> T:
+        """Reserve before the first await and release on every exit path."""
+        if self._closed or key in self._tasks:
+            work.close()
+            if self._closed:
+                raise asyncio.CancelledError
+            raise RequestBusy
+        task = self._tasks[key] = asyncio.create_task(work)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            parent = asyncio.current_task()
+            if self._closed or (parent is not None and parent.cancelling()):
+                raise
+            raise RequestCancelled from None
+        finally:
+            del self._tasks[key]
 
     def cancel(self, key: RequestKey) -> bool:
         task = self._tasks.get(key)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        return True
+        return task is not None and not task.cancelling() and task.cancel()
 
     def cancel_all(self) -> int:
-        cancelled = 0
-        for task in self._tasks.values():
-            if task.done():
-                continue
-            task.cancel()
-            cancelled += 1
-        return cancelled
+        return sum(self.cancel(key) for key in self._tasks)
 
-    def clear(self, key: RequestKey, task: asyncio.Task[Any]) -> None:
-        current = self._tasks.get(key)
-        if current is task:
-            self._tasks.pop(key, None)
+    async def close(self) -> None:
+        self._closed = True
+        self.cancel_all()
+        await asyncio.gather(*self._tasks.values(), return_exceptions=True)

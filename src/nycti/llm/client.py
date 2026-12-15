@@ -64,7 +64,6 @@ _FALLBACK_ROLES = ("chat", "quick", "deep", "daily_token_fallback", "memory", "v
 
 
 class OpenAIClient:
-    claude_budget = None
     token_quota: DailyTokenQuota | None = None
 
     def __init__(

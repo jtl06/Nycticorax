@@ -1,84 +1,57 @@
 import asyncio
 import unittest
 
-from nycti.request_control import ActiveRequestRegistry
+from nycti.request_control import ActiveRequestRegistry, RequestBusy, RequestCancelled
 
 
 class ActiveRequestRegistryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_start_and_clear_request(self) -> None:
+    async def test_release_after_success_and_error(self):
         registry = ActiveRequestRegistry()
-        gate = asyncio.Event()
         key = (101, 202)
 
-        async def worker() -> str:
-            await gate.wait()
-            return "ok"
+        async def fail():
+            self.assertTrue(registry.has_active(key))
+            raise ValueError("failed")
 
-        task = registry.start(key, worker())
-        self.assertTrue(registry.has_active(key))
-        gate.set()
-        self.assertEqual(await task, "ok")
-        registry.clear(key, task)
+        with self.assertRaises(ValueError):
+            await registry.run(key, fail())
+        self.assertEqual(await registry.run(key, asyncio.sleep(0, result="ok")), "ok")
         self.assertFalse(registry.has_active(key))
 
-    async def test_start_rejects_second_active_request_for_same_key(self) -> None:
+    async def test_duplicate_rejection_and_user_cancellation(self):
         registry = ActiveRequestRegistry()
-        gate = asyncio.Event()
         key = (111, 222)
-
-        async def worker() -> str:
-            await gate.wait()
-            return "ok"
-
-        task = registry.start(key, worker())
-        duplicate = worker()
-        try:
-            with self.assertRaises(RuntimeError):
-                registry.start(key, duplicate)
-        finally:
-            duplicate.close()
-        registry.cancel(key)
-        with self.assertRaises(asyncio.CancelledError):
-            await task
-        registry.clear(key, task)
-
-    async def test_cancel_active_request(self) -> None:
-        registry = ActiveRequestRegistry()
-        gate = asyncio.Event()
-        key = (123, 456)
-
-        async def worker() -> str:
-            await gate.wait()
-            return "ok"
-
-        task = registry.start(key, worker())
+        task = asyncio.create_task(registry.run(key, asyncio.sleep(30)))
+        await asyncio.sleep(0)
+        with self.assertRaises(RequestBusy):
+            await registry.run(key, asyncio.sleep(0))
         self.assertTrue(registry.cancel(key))
+        self.assertFalse(registry.cancel(key))
+        with self.assertRaises(RequestCancelled):
+            await task
+        self.assertFalse(registry.has_active(key))
+
+    async def test_cancel_all_and_shutdown_have_different_semantics(self):
+        for shutdown in (False, True):
+            registry = ActiveRequestRegistry()
+            tasks = [asyncio.create_task(registry.run((1, user), asyncio.sleep(30))) for user in (1, 2)]
+            await asyncio.sleep(0)
+            if shutdown:
+                await registry.close()
+                with self.assertRaises(asyncio.CancelledError):
+                    await registry.run((1, 3), asyncio.sleep(0))
+            else:
+                self.assertEqual(registry.cancel_all(), 2)
+            for task in tasks:
+                with self.assertRaises(asyncio.CancelledError if shutdown else RequestCancelled):
+                    await task
+            self.assertEqual(len(registry), 0)
+
+    async def test_parent_cancellation_is_not_a_user_cancel(self):
+        registry = ActiveRequestRegistry()
+        task = asyncio.create_task(registry.run((1, 2), asyncio.sleep(30)))
+        await asyncio.sleep(0)
+        task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        registry.clear(key, task)
-        self.assertFalse(registry.cancel(key))
-
-    async def test_cancel_all_active_requests(self) -> None:
-        registry = ActiveRequestRegistry()
-        gate = asyncio.Event()
-        key_one = (1, 1)
-        key_two = (2, 2)
-
-        async def worker() -> str:
-            await gate.wait()
-            return "ok"
-
-        task_one = registry.start(key_one, worker())
-        task_two = registry.start(key_two, worker())
-        self.assertEqual(registry.cancel_all(), 2)
-        with self.assertRaises(asyncio.CancelledError):
-            await task_one
-        with self.assertRaises(asyncio.CancelledError):
-            await task_two
-        registry.clear(key_one, task_one)
-        registry.clear(key_two, task_two)
-        self.assertEqual(registry.cancel_all(), 0)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(len(registry), 0)

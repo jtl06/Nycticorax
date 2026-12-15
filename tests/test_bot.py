@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from nycti.discord.reply_delivery import send_message_reply_chunks
 
+from nycti.request_control import ActiveRequestRegistry
 from nycti.agent import Agent, AgentRequest, ReplayContext
 from nycti.bot_support import BENCHMARK_USER_ID, build_isolated_benchmark_context
 from nycti.chat.run_state import AgentReply, AnswerProfile, EvidenceMode, StopReason
@@ -414,12 +415,21 @@ class BotUtilitiesTests(unittest.TestCase):
 
         breaker = _breaker()
         bot = _pipeline_bot(
-            InvocationReason.MENTION, _active_requests=SimpleNamespace(has_active=Mock(return_value=True)),
+            InvocationReason.MENTION, _active_requests=ActiveRequestRegistry(),
         )
         message = _pipeline_message(reply=AsyncMock(side_effect=_RateLimit()))
 
+        async def busy():
+            key = (message.channel.id, message.author.id)
+            task = asyncio.create_task(bot._active_requests.run(key, asyncio.sleep(30)))
+            await asyncio.sleep(0)
+            await NyctiBot.on_message(bot, message)
+            await bot._active_requests.close()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
         with _pipeline_patches(breaker):
-            asyncio.run(NyctiBot.on_message(bot, message))
+            asyncio.run(busy())
 
         self.assertTrue(breaker.is_open)
         message.reply.assert_awaited_once()
@@ -431,7 +441,7 @@ class BotUtilitiesTests(unittest.TestCase):
         context_collector = SimpleNamespace(build_message_context_with_members=AsyncMock())
         bot = _pipeline_bot(
             InvocationReason.MENTION,
-            _active_requests=SimpleNamespace(has_active=Mock(return_value=False)),
+            _active_requests=ActiveRequestRegistry(),
             _message_context_collector=context_collector,
         )
 
@@ -439,7 +449,7 @@ class BotUtilitiesTests(unittest.TestCase):
             breaker.record_exception(_RateLimit())
 
         progress_patch = patch("nycti.discord.message_pipeline.DiscordResponseProgress")
-        with _pipeline_patches(breaker, patch("nycti.bot._try_send_typing_once", side_effect=trip_typing)):
+        with _pipeline_patches(breaker, patch("nycti.discord.message_pipeline._try_send_typing_once", side_effect=trip_typing)):
             with progress_patch as progress_factory:
                 asyncio.run(NyctiBot.on_message(bot, _pipeline_message()))
 
@@ -452,7 +462,7 @@ class BotUtilitiesTests(unittest.TestCase):
         breaker = _breaker()
         progress = SimpleNamespace(discard=AsyncMock())
         progress_factory = Mock(return_value=SimpleNamespace(start=Mock(return_value=progress)))
-        active_requests = SimpleNamespace(has_active=Mock(return_value=False), start=Mock())
+        active_requests = ActiveRequestRegistry()
 
         async def collect_context(_message, **_kwargs):
             breaker.record_exception(_RateLimit())
@@ -462,6 +472,7 @@ class BotUtilitiesTests(unittest.TestCase):
             InvocationReason.MENTION,
             _remember_member_objects=AsyncMock(),
             _active_requests=active_requests,
+            agent=SimpleNamespace(respond=AsyncMock()),
             _message_context_collector=SimpleNamespace(
                 build_message_context_with_members=AsyncMock(side_effect=collect_context)
             ),
@@ -469,20 +480,51 @@ class BotUtilitiesTests(unittest.TestCase):
 
         with _pipeline_patches(
             breaker,
-            patch("nycti.bot._try_send_typing_once", new=AsyncMock()),
-            patch("nycti.bot._send_typing_while_pending", new=AsyncMock()),
+            patch("nycti.discord.message_pipeline._try_send_typing_once", new=AsyncMock()),
+            patch("nycti.discord.message_pipeline._send_typing_while_pending", new=AsyncMock()),
             patch("nycti.discord.message_pipeline.DiscordResponseProgress", progress_factory),
         ):
             asyncio.run(NyctiBot.on_message(bot, _pipeline_message()))
 
         bot._remember_member_objects.assert_awaited_once_with(guild_id=123, members=[])
-        active_requests.start.assert_not_called()
+        bot.agent.respond.assert_not_awaited()
+        self.assertEqual(len(active_requests), 0)
         progress.discard.assert_awaited_once()
+
+    def test_context_fetch_owns_slot_and_can_be_cancelled(self):
+        from nycti.bot import NyctiBot
+
+        async def scenario():
+            started = asyncio.Event()
+
+            async def collect(*args, **kwargs):
+                started.set()
+                await asyncio.Future()
+
+            registry = ActiveRequestRegistry()
+            collector = AsyncMock(side_effect=collect)
+            bot = _pipeline_bot(
+                InvocationReason.MENTION, _active_requests=registry, agent=SimpleNamespace(respond=AsyncMock()),
+                _message_context_collector=SimpleNamespace(build_message_context_with_members=collector),
+            )
+            first, second = _pipeline_message(reply=AsyncMock()), _pipeline_message(id=45, reply=AsyncMock())
+            with _pipeline_patches(_breaker()):
+                pending = asyncio.create_task(NyctiBot.on_message(bot, first))
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(NyctiBot.on_message(bot, second), 1)
+                self.assertIn("already have", second.reply.await_args.args[0])
+                self.assertTrue(registry.cancel((55, 7)))
+                await asyncio.wait_for(pending, 1)
+                first.reply.assert_awaited_once_with("Cancelled your active request.", mention_author=False)
+            collector.assert_awaited_once()
+            bot.agent.respond.assert_not_awaited()
+            self.assertFalse(registry.has_active((55, 7)))
+
+        asyncio.run(scenario())
 
     def test_memory_is_queued_only_after_complete_reply_delivery(self) -> None:
         from nycti.bot import NyctiBot
         from nycti.discord.reply_delivery import DiscordReplyDelivery
-        from nycti.request_control import ActiveRequestRegistry
 
         events: list[str] = []
         progress = SimpleNamespace(advance=AsyncMock(), claim=AsyncMock(return_value=None), discard=AsyncMock())
@@ -517,8 +559,8 @@ class BotUtilitiesTests(unittest.TestCase):
         with (
             patch("nycti.discord.message_pipeline.send_message_reply_chunks", side_effect=deliver),
             patch("nycti.discord.message_pipeline.clean_trigger_content", return_value="I follow NVDA."),
-            patch("nycti.bot._try_send_typing_once", new=AsyncMock()),
-            patch("nycti.bot._send_typing_while_pending", new=AsyncMock()),
+            patch("nycti.discord.message_pipeline._try_send_typing_once", new=AsyncMock()),
+            patch("nycti.discord.message_pipeline._send_typing_while_pending", new=AsyncMock()),
             patch(
                 "nycti.discord.message_pipeline.DiscordResponseProgress",
                 return_value=SimpleNamespace(start=Mock(return_value=progress)),
@@ -593,8 +635,8 @@ class BotUtilitiesTests(unittest.TestCase):
 
     def test_typing_heartbeat_repeats_until_done_event(self) -> None:
         try:
-            from nycti import bot as bot_module
-            from nycti.bot import _send_typing_while_pending
+            from nycti.discord import progress as bot_module
+            from nycti.discord.progress import _send_typing_while_pending
         except ModuleNotFoundError as exc:
             self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
 
@@ -619,12 +661,12 @@ class BotUtilitiesTests(unittest.TestCase):
 
     def test_typing_is_suppressed_during_discord_cooldown(self) -> None:
         try:
-            from nycti.bot import _try_send_typing_once
+            from nycti.discord.progress import _try_send_typing_once
         except ModuleNotFoundError as exc:
             self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
 
         channel = SimpleNamespace(trigger_typing=AsyncMock())
-        with patch("nycti.bot.DISCORD_OUTBOUND_CIRCUIT_BREAKER", _breaker(tripped=True)):
+        with patch("nycti.discord.progress.DISCORD_OUTBOUND_CIRCUIT_BREAKER", _breaker(tripped=True)):
             asyncio.run(_try_send_typing_once(channel))
 
         channel.trigger_typing.assert_not_awaited()

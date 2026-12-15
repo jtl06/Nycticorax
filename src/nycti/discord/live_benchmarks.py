@@ -10,6 +10,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
+from nycti.request_control import RequestCancelled
 from nycti.discord.common import SERVER_ONLY_MESSAGE, can_manage_guild
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
@@ -92,7 +93,6 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
             return
 
         await suite_lock.acquire()
-        task: asyncio.Task[Any] | None = None
         try:
             deferred = await try_discord_request(
                 lambda: interaction.response.defer(thinking=True, ephemeral=True),
@@ -106,7 +106,7 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
                     "A request started while this suite was being prepared. Try again later.",
                 )
                 return
-            task = bot._active_requests.start(
+            result, stored_ids = await bot._active_requests.run(
                 request_key,
                 _run_suite(
                     bot,
@@ -115,8 +115,7 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
                     repeats=repeats,
                 ),
             )
-            result, stored_ids = await task
-        except asyncio.CancelledError:
+        except RequestCancelled:
             await _send_benchmark_notice(
                 interaction,
                 "Cancelled the suite. Completed attempts remain stored.",
@@ -136,8 +135,6 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
             )
             return
         finally:
-            if task is not None:
-                bot._active_requests.clear(request_key, task)
             suite_lock.release()
 
         summary = format_live_benchmark_suite_summary(result, stored_ids=stored_ids)

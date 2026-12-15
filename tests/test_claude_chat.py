@@ -12,6 +12,7 @@ from nycti.config import Settings, ConfigurationError
 from nycti.db.session import Database
 from nycti.llm.claude_budget import ClaudeBudget, WINDOW
 from nycti.llm.claude_chat import ClaudeChat
+from nycti.runtime import open_runtime
 
 
 class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
@@ -29,12 +30,31 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         self.now = 1_800_000_000
         self.budget = ClaudeBudget(self.db, self.settings.anthropic_credit_usd, clock=lambda: self.now)
         self.assertEqual(self.budget.limit, 180_000_000)
-        self.fallback = SimpleNamespace(settings=self.settings, claude_budget=self.budget,
+        self.fallback = SimpleNamespace(settings=self.settings,
             complete_chat_turn=AsyncMock(return_value="overflow"))
         self.kwargs = dict(model="gpt-6.1-sol", feature="chat_reply", request_timeout_seconds=3,
             messages=[{"role": "system", "content": "Answer briefly."}, {"role": "user", "content": "Quote AMD"}],
             tools=[{"type": "function", "function": {"name": "quote", "parameters": {"type": "object"}}}],
             max_tokens=1000, use_native_tools=True)
+
+    def chat(self, respond):
+        http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        self.addAsyncCleanup(http.aclose)
+        return ClaudeChat(self.fallback, budget=self.budget, http=http)
+
+    async def test_runtime_shares_pool_but_not_conversation_state(self):
+        async with open_runtime(self.settings) as runtime:
+            first = runtime.foreground_factory()
+            first.disabled = True
+            first.tool_turns["call"] = ["private"]
+            second = runtime.foreground_factory()
+            self.assertFalse(second.disabled)
+            self.assertEqual(second.tool_turns, {})
+            self.assertIs(first.http, second.http)
+            self.assertIs(first.budget, second.budget)
+            self.assertIs(second.fallback, runtime.llm_client)
+            self.assertFalse(first.http.is_closed)
+        self.assertTrue(first.http.is_closed)
 
     async def test_concurrent_and_restart_and_rolling_boundary(self):
         a, b = await asyncio.gather(self.budget.reserve(100_000_000), self.budget.reserve(100_000_000))
@@ -59,7 +79,7 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
                 "content": [{"type": "thinking", "thinking": "private", "signature": "sig"},
                             {"type": "tool_use", "id": "q", "name": "quote", "input": {"symbols": ["AMD"]}}]
                            if first else [{"type": "text", "text": "AMD $100."}]})
-        chat = ClaudeChat(self.fallback, transport=httpx.MockTransport(respond))
+        chat = self.chat(respond)
         first = await chat.complete_chat_turn(**self.kwargs)
         self.assertEqual(first.usage.estimated_cost_usd, 0.0032)
         self.assertEqual(requests[0]["speed"], "fast")
@@ -84,7 +104,7 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         def timeout(request):
             requests.append(json.loads(request.content))
             raise httpx.ReadTimeout("timeout")
-        chat = ClaudeChat(self.fallback, transport=httpx.MockTransport(timeout))
+        chat = self.chat(timeout)
         for _ in range(2):
             self.assertEqual(await chat.complete_chat_turn(**self.kwargs), "overflow")
         self.assertEqual(len(requests), 1)
@@ -93,7 +113,7 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.budget.reserve(180_000_000))
 
     async def test_rejection_releases_hold(self):
-        chat = ClaudeChat(self.fallback, transport=httpx.MockTransport(lambda req: httpx.Response(429)))
+        chat = self.chat(lambda req: httpx.Response(429))
         self.assertEqual(await chat.complete_chat_turn(**self.kwargs), "overflow")
         self.assertIsNotNone(await self.budget.reserve(180_000_000))
 

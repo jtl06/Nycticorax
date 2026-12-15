@@ -473,8 +473,9 @@ Discord, the smoke CLI, and benchmarks call `Agent.respond(AgentRequest)`. It re
 Only the Discord adapter handles invocation, delivery and post-delivery learning. Isolated replays
 use synthetic speakers and supplied context; CLI runs use a temporary SQLite database.
 
-- `src/nycti/runtime.py`: opens the database and provider pools once per process. Each Discord session gets a fresh agent and shared command services. Smoke runs use the same setup with a temporary database.
+- `src/nycti/runtime.py`: opens the database and provider pools once per process. Each Discord session gets a fresh agent and shared command services. Only live guild chats on the default model get a foreground provider session. Smoke runs use a temporary database.
 - `src/nycti/chat/tool_flow.py`: one tool session per request owns the allowed tools, execution budget checks and result receipts.
+- `src/nycti/discord/message_pipeline.py`: a Discord turn owns context, progress, delivery and diagnostics. Chat, buttons and benchmarks share a cancellable request slot per user and channel.
 - `src/nycti/agent.py`: shared foreground request, context and image preparation, reply assembly
 - `src/nycti/bot.py`: Discord trigger gate and reply lifecycle
 - `src/nycti/chat/orchestrator.py`: one request-scoped turn engine. Only work turns can call tools.

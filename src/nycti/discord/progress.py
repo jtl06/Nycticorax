@@ -23,6 +23,7 @@ DEFAULT_PROGRESS_DELAY_SECONDS = 2.0
 DEFAULT_PROGRESS_DEBOUNCE_SECONDS = 0.8
 DEFAULT_DISCORD_OPERATION_TIMEOUT_SECONDS = 5.0
 SLOW_PROGRESS_SECONDS = 15
+TYPING_HEARTBEAT_SECONDS = 8.0
 _MAX_TOOL_SUMMARY_CHARS = 48
 
 
@@ -294,3 +295,28 @@ class DiscordResponseProgress:
         except TimeoutError:
             return False
         return True
+
+
+async def _try_send_typing_once(channel: object) -> None:
+    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
+        return
+    try:
+        trigger_typing = getattr(channel, "trigger_typing", None)
+        if trigger_typing is not None:
+            await trigger_typing()
+        elif (typing := getattr(channel, "typing", None)) is not None:
+            async with typing():
+                pass
+    except Exception as exc:
+        DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc)
+        LOGGER.debug("Discord typing indicator failed; continuing without it.", exc_info=True)
+
+
+async def _send_typing_while_pending(channel: object, done: asyncio.Event, *, send_initial: bool = True) -> None:
+    if send_initial:
+        await _try_send_typing_once(channel)
+    while not done.is_set():
+        try:
+            await asyncio.wait_for(done.wait(), timeout=TYPING_HEARTBEAT_SECONDS)
+        except asyncio.TimeoutError:
+            await _try_send_typing_once(channel)

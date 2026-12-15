@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import time
@@ -13,7 +14,7 @@ from nycti.chat.loop_messages import build_assistant_turn_message, fallback_text
 from nycti.chat.loop_messages import (
     append_assistant_tool_call_message,
 )
-from nycti.chat.model_runner import call_agent_model
+from nycti.chat.model_runner import ChatModel, call_agent_model
 from nycti.chat.orchestrator_support import (
     agent_output_budget, record_output_budget_metrics,
     join_continuation_parts, should_continue_answer,
@@ -53,6 +54,7 @@ class ChatOrchestrator:
     tool_runner: ToolRunner
     telemetry_writer: AgentRunTelemetryWriter | None = None
     agent_budget: AgentBudget = field(default_factory=AgentBudget)
+    foreground_factory: Callable[[], ChatModel] | None = None
 
     async def run_chat_with_tools(
         self,
@@ -92,11 +94,10 @@ class ChatOrchestrator:
                 promoted_tool_names=tuple(n for n in answer_plan.promoted_tool_names if n in tool_allowlist),
             )
         chat_model = answer_model_for_profile(self.settings, answer_plan.profile, chat_model)
-        foreground = self.llm_client
-        if (getattr(foreground, "claude_budget", None) is not None and guild_id is not None
+        foreground: ChatModel = self.llm_client
+        if (self.foreground_factory is not None and guild_id is not None
                 and chat_model == self.settings.openai_chat_model and tool_runner is None):
-            from nycti.llm.claude_chat import ClaudeChat
-            foreground = ClaudeChat(foreground)
+            foreground = self.foreground_factory()
         run = AgentRun(
             messages=list(messages), metrics=metrics,
             request_text=request_text,
@@ -173,7 +174,7 @@ class TurnEngine:
 
     run: AgentRun
     model: str
-    client: OpenAIClient
+    client: ChatModel
     budget: AgentOutputBudget
     tools: ToolSession
     progress: ResponseProgressReporter | None
