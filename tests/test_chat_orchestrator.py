@@ -1296,8 +1296,9 @@ class _FakeTelemetryWriter:
     def __init__(self) -> None:
         self.runs: list[AgentRun] = []
 
-    async def flush(self, run: AgentRun, **_kwargs) -> None:  # type: ignore[no-untyped-def]
+    def submit(self, run: AgentRun, **_kwargs) -> bool:  # type: ignore[no-untyped-def]
         self.runs.append(run)
+        return True
 
 
 def _build_orchestrator(

@@ -152,10 +152,16 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        await writer.flush(run, guild_id=1, channel_id=2, user_id=3)
+        self.assertTrue(writer.submit(run, guild_id=1, channel_id=2, user_id=3))
+        # The queue must not keep the mutable run alive or measure database backlog.
+        run.started_at -= 60
+        run.step_records.clear()
+        run.usage_records.clear()
+        await writer.close()
 
         rows = database.session_value.rows
         run_event = next(row for row in rows if isinstance(row, AgentRunEvent))
+        self.assertLess(run_event.latency_ms, 60_000)
         self.assertEqual("fallback", run_event.final_status)
         self.assertEqual("provider_error", run_event.failure_reason)
         self.assertTrue(any(isinstance(row, AgentStepEvent) for row in rows))

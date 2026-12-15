@@ -3,17 +3,12 @@ from __future__ import annotations
 from dataclasses import replace
 import re
 
-from nycti.llm.provider_policy import ProviderErrorKind, classify_provider_error
+from nycti.llm.provider_policy import ProviderErrorKind, classify_provider_error, failover_cooldown_seconds
 from nycti.llm.types import LLMProviderAttempt
 
 
 def should_fail_over_chat_model(kind: ProviderErrorKind) -> bool:
-    return kind in {
-        ProviderErrorKind.DEPLOYMENT,
-        ProviderErrorKind.RATE_LIMIT,
-        ProviderErrorKind.ACCESS_DENIED,
-        ProviderErrorKind.TRANSIENT,
-    }
+    return failover_cooldown_seconds(kind) > 0
 
 
 def should_retry_busy_foreground_chat(feature: str, exc: Exception) -> bool:
@@ -25,11 +20,6 @@ def is_transient_provider_error(exc: Exception) -> bool:
         ProviderErrorKind.RATE_LIMIT,
         ProviderErrorKind.TRANSIENT,
     }
-
-
-def provider_label(base_url: str | None) -> str:
-    normalized = str(base_url or "").strip()
-    return normalized.rstrip("/") if normalized else "openai-default"
 
 
 def offset_provider_attempts(

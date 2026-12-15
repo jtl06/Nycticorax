@@ -1,4 +1,6 @@
-import asyncio
+from contextlib import nullcontext
+from unittest.mock import AsyncMock
+from nycti.chat.context_session import prepare_chat_context
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
@@ -315,11 +317,8 @@ class ChatContextTests(unittest.TestCase):
 
 
 class _FakeMemoryService:
-    async def get_timezone_name(self, session, user_id: int):  # type: ignore[no-untyped-def]
-        return "UTC"
-
-    async def is_enabled(self, session, user_id: int):  # type: ignore[no-untyped-def]
-        return False
+    async def get_prompt_settings(self, session, user_id):
+        return SimpleNamespace(timezone_name="UTC", memory_enabled=False, personal_profile_md="")
 
 
 class _FakeChannelAliasService:
@@ -332,8 +331,8 @@ class _FakeChannelAliasService:
 
 
 class _FakeMemberAliasService:
-    async def list_matching_aliases(self, session, *, guild_id: int, text: str):  # type: ignore[no-untyped-def]
-        return []
+    async def list_matching_references(self, session, **kwargs):
+        return [], await self.list_matching_identities(session, **kwargs)
 
     async def list_matching_identities(self, session, *, guild_id: int, text: str):  # type: ignore[no-untyped-def]
         return []
@@ -367,23 +366,27 @@ class _TrackingMemoryService:
         self.timezone_calls = 0
         self.profile_calls = 0
         self.embedding_calls = 0
+        self.embedding_usage_records = 0
         self.own_embeddings: list[object] = []
         self.own_limits: list[int | None] = []
         self.related_embeddings: list[object] = []
         self.embedding = [1.0, 0.5]
 
-    async def get_timezone_name(self, session, user_id: int):  # type: ignore[no-untyped-def]
+    async def get_prompt_settings(self, session, user_id):
         self.timezone_calls += 1
-        return "UTC"
+        self.profile_calls += 1
+        return SimpleNamespace(timezone_name="UTC", memory_enabled=True, personal_profile_md="- likes keyboards")
 
-    async def is_enabled(self, session, user_id: int):  # type: ignore[no-untyped-def]
+    async def is_enabled(self, session, user_id):
         return True
 
-    async def get_personal_profile_md(self, session, user_id: int):  # type: ignore[no-untyped-def]
-        self.profile_calls += 1
-        return "- likes keyboards"
+    async def get_enabled_user_ids(self, session, *, user_ids):
+        return tuple(user_ids)
 
-    async def get_memory_snapshot_blocks(self, session, *, user_id: int, guild_id: int):  # type: ignore[no-untyped-def]
+    async def record_retrieval_query_embedding_usage(self, session, **kwargs):
+        self.embedding_usage_records += 1
+
+    async def get_memory_snapshot_blocks(self, session, *, user_id: int, guild_id: int, memory_enabled: bool):  # type: ignore[no-untyped-def]
         return SimpleNamespace(
             rendered="User memory:\n- [fact; preference] Likes concise answers",
             source_count=1,
@@ -396,9 +399,9 @@ class _TrackingMemoryService:
             symbols=("NVDA", "AMD", "MU"),
         )
 
-    async def build_retrieval_query_embedding(self, session, **kwargs):  # type: ignore[no-untyped-def]
+    async def generate_retrieval_query_embedding(self, **kwargs):  # type: ignore[no-untyped-def]
         self.embedding_calls += 1
-        return self.embedding
+        return SimpleNamespace(embedding=self.embedding)
 
     async def retrieve_relevant(self, session, **kwargs):  # type: ignore[no-untyped-def]
         self.own_embeddings.append(kwargs["query_embedding"])
@@ -418,7 +421,7 @@ class _LexicalHitMemoryService(_TrackingMemoryService):
 
 
 class _UnavailableEmbeddingMemoryService(_LexicalHitMemoryService):
-    async def build_retrieval_query_embedding(self, session, **kwargs):
+    async def generate_retrieval_query_embedding(self, **kwargs):
         self.embedding_calls += 1
         return None
 
@@ -453,44 +456,6 @@ class _DisabledRelatedMemoryService(_TrackingMemoryService):
         return ()
 
 
-class _ConcurrentEmbeddingMemoryService(_TrackingMemoryService):
-    def __init__(self) -> None:
-        super().__init__()
-        self.embedding_started = asyncio.Event()
-        self.snapshot_started = asyncio.Event()
-        self.embedding_usage_records = 0
-
-    async def get_prompt_settings(self, session, user_id: int):  # type: ignore[no-untyped-def]
-        return SimpleNamespace(
-            timezone_name="UTC",
-            memory_enabled=True,
-            personal_profile_md="- likes keyboards",
-        )
-
-    async def get_memory_snapshot_blocks(  # type: ignore[no-untyped-def]
-        self,
-        session,
-        *,
-        user_id: int,
-        guild_id: int,
-        memory_enabled: bool,
-    ):
-        self.snapshot_started.set()
-        await asyncio.wait_for(self.embedding_started.wait(), timeout=1)
-        return SimpleNamespace(
-            rendered="User memory:\n- [fact; preference] Likes concise answers",
-            source_count=1,
-        )
-
-    async def generate_retrieval_query_embedding(self, *, query: str):
-        self.embedding_started.set()
-        await asyncio.wait_for(self.snapshot_started.wait(), timeout=1)
-        return SimpleNamespace(embedding=self.embedding, usage=SimpleNamespace())
-
-    async def record_retrieval_query_embedding_usage(self, session, **kwargs):  # type: ignore[no-untyped-def]
-        self.embedding_usage_records += 1
-
-
 class _FakeProcedureMemoryService:
     async def retrieve(self, session, *, guild_id: int, query: str, limit: int):  # type: ignore[no-untyped-def]
         return [
@@ -516,8 +481,9 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
             member_alias_service=member_alias_service or _FakeMemberAliasService(),
             procedure_memory_service=procedure_memory_service,
         )
-        return await builder.prepare(
-            object(), guild_id=123, user_id=456, prompt=prompt, context_text="",
+        database = SimpleNamespace(session=lambda: nullcontext(SimpleNamespace(commit=AsyncMock())))
+        return await prepare_chat_context(
+            builder, database, guild_id=123, user_id=456, prompt=prompt, context_text="",
             include_memories=include_memories, **options,
         )
 
@@ -622,7 +588,7 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         memory_service = _DisabledRelatedMemoryService()
         await self._prepare(memory_service, "explain photosynthesis", mentioned_user_ids=[999])
 
-        self.assertEqual([(999,)], memory_service.enabled_user_lookups)
+        self.assertEqual([(999,), (999,)], memory_service.enabled_user_lookups)
         self.assertEqual(0, memory_service.embedding_calls)
         self.assertEqual([], memory_service.related_embeddings)
 
@@ -638,17 +604,11 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([memory_service.embedding], memory_service.own_embeddings)
         self.assertEqual([memory_service.embedding], memory_service.related_embeddings)
 
-    async def test_prepare_overlaps_embedding_with_batched_context_reads(self) -> None:
-        memory_service = _ConcurrentEmbeddingMemoryService()
-        timings: dict[str, int] = {}
-
-        prepared = await asyncio.wait_for(
-            self._prepare(memory_service, "what keyboard should I get for my setup?", timing_metrics=timings),
-            timeout=2,
-        )
-
-        self.assertTrue(memory_service.embedding_started.is_set())
-        self.assertTrue(memory_service.snapshot_started.is_set())
+    async def test_prepare_accounts_once_for_prefetched_embedding(self) -> None:
+        memory_service = _TrackingMemoryService()
+        timings = {}
+        prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?", timing_metrics=timings)
+        self.assertEqual(1, memory_service.embedding_calls)
         self.assertEqual(1, memory_service.embedding_usage_records)
         self.assertEqual([memory_service.embedding], memory_service.own_embeddings)
         self.assertIn("likes keyboards", prepared.personal_profile_block)

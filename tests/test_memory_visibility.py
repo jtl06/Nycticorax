@@ -255,7 +255,6 @@ class MemoryVisibilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     requester_user_id=1,
                     guild_id=10,
                     query="keyboard",
-                    generate_embedding=False,
                 )
 
                 self.assertEqual(
@@ -273,7 +272,6 @@ class MemoryVisibilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     requester_user_id=1,
                     guild_id=10,
                     query="keyboard",
-                    generate_embedding=False,
                 )
                 self.assertEqual(
                     {
@@ -290,8 +288,6 @@ class MemoryVisibilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     requester_user_id=1,
                     guild_id=10,
                     query="keyboard",
-                    usage_user_id=1,
-                    generate_embedding=False,
                 )
                 self.assertEqual(
                     {

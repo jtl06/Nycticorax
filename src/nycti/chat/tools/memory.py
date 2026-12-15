@@ -46,7 +46,6 @@ class MemoryToolMixin:
                     owner_user_ids=owner_user_ids,
                     visibility_scopes=visibility_scopes,
                     query_embedding=getattr(embedding_result, "embedding", None),
-                    generate_embedding=False,
                 )
                 await session.commit()
         except ValueError as exc:

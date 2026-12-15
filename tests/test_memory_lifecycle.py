@@ -375,7 +375,6 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 query="What is user 1's shared market watchlist?",
                 owner_user_ids=(1,),
                 visibility_scopes=("private", "guild_shared"),
-                generate_embedding=False,
                 limit=8,
             )
 
@@ -1057,17 +1056,12 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             session.add(guild_lore)
             await session.flush()
 
-            consolidated, result = await service.maybe_consolidate_memories(
-                session,
-                user_id=1,
-                guild_id=10,
-                now=now,
-            )
-            skipped, skipped_result = await service.maybe_consolidate_memories(
-                session,
-                user_id=1,
-                guild_id=10,
-                now=now + timedelta(minutes=1),
+            plan = await service.prepare_memory_consolidation(session, user_id=1, guild_id=10, now=now)
+            self.assertIsNotNone(plan)
+            decision, result = await service.generate_memory_consolidation(plan)
+            consolidated = await service.apply_memory_consolidation(session, plan=plan, decision=decision)
+            skipped = await service.prepare_memory_consolidation(
+                session, user_id=1, guild_id=10, now=now + timedelta(minutes=1),
             )
 
             assert consolidated is not None and result is not None
@@ -1076,7 +1070,6 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(guild_lore.id, consolidated.source_memory_ids or [])
             self.assertEqual(["nycti", "python"], consolidated.related_entities)
             self.assertIsNone(skipped)
-            self.assertIsNone(skipped_result)
             self.assertEqual(1, client.calls)
 
     async def test_optional_enrichment_failures_do_not_abort_memory_transaction(self) -> None:
@@ -1113,16 +1106,10 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             await session.flush()
 
-            consolidated, consolidation_result = await service.maybe_consolidate_memories(
-                session,
-                user_id=1,
-                guild_id=10,
-                now=now,
-            )
+            plan = await service.prepare_memory_consolidation(session, user_id=1, guild_id=10, now=now)
+            self.assertIsNotNone(plan)
+            self.assertEqual((None, None), await service.generate_memory_consolidation(plan))
             await session.commit()
-
-            self.assertIsNone(consolidated)
-            self.assertIsNone(consolidation_result)
             self.assertEqual(3, len((await session.scalars(select(Memory))).all()))
 
     @staticmethod

@@ -35,6 +35,34 @@ class ChatCompletionRequestTests(unittest.TestCase):
                 self.assertIs(messages, request["messages"])
                 self.assertEqual(1, len({"max_tokens", "max_completion_tokens"}.intersection(request)))
 
+    def test_fallback_selects_its_own_endpoint_without_mutating_history(self):
+        from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
+
+        calls = []
+        async def responses(**request):
+            calls.append(request["model"])
+            raise RuntimeError("model not found")
+
+        async def chat(**request):
+            calls.append(request["model"])
+            self.assertNotIn(RESPONSES_OUTPUT_ITEMS_KEY, request["messages"][0])
+            return types.SimpleNamespace(
+                model=request["model"], usage=None,
+                choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="ok", tool_calls=[]),
+                                               finish_reason="stop")],
+            )
+
+        settings = chat_settings(openai_chat_model="gpt-5.6-terra", openai_chat_model_fallbacks=("gpt-4.1-mini",))
+        client = OpenAIClient(settings, client_factory=FakeSDK,
+                              transport=FakeTransport(response_create=responses, chat_create=chat))
+        history = [{"role": "user", "content": "hello", RESPONSES_OUTPUT_ITEMS_KEY: []}]
+        turn = asyncio.run(client.complete_chat_turn(
+            model=settings.openai_chat_model, feature="chat_reply", messages=history, max_tokens=200, temperature=0,
+        ))
+        self.assertEqual(["gpt-5.6-terra", "gpt-4.1-mini"], calls)
+        self.assertEqual(["error", "ok"], [attempt.status for attempt in turn.provider_attempts])
+        self.assertIn(RESPONSES_OUTPUT_ITEMS_KEY, history[0])
+
     def test_schema_failure_never_retries_with_stripped_context_or_tools(self) -> None:
         settings = chat_settings(
             openai_api_key="test", openai_base_url="https://api.deepinfra.com/v1/openai",

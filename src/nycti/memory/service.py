@@ -82,40 +82,12 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         settings = await self._get_or_create_settings(session, user_id)
         settings.memory_enabled = enabled
         await session.flush()
-        guild_ids = {
-            int(guild_id)
-            for guild_id in (
-                await session.scalars(
-                    select(Memory.guild_id)
-                    .where(Memory.user_id == user_id, Memory.guild_id.is_not(None))
-                    .distinct()
-                )
-            ).all()
-            if guild_id is not None
-        }
-        await session.execute(
-            delete(MemorySnapshot).where(MemorySnapshot.user_id == user_id)
-        )
-        current_time = datetime.now(timezone.utc)
-        if enabled:
-            user_guild_ids: set[int | None] = set(guild_ids)
-            user_guild_ids.add(None)
-            for scoped_guild_id in sorted(
-                user_guild_ids,
-                key=lambda item: item or 0,
-            ):
-                await self._rebuild_user_memory_snapshot(
-                    session,
-                    user_id=user_id,
-                    guild_id=scoped_guild_id,
-                    now=current_time,
-                )
-        for guild_id in sorted(guild_ids):
-            await self._rebuild_guild_memory_snapshot(
-                session,
-                guild_id=guild_id,
-                now=current_time,
-            )
+        guild_ids = set(await session.scalars(
+            select(Memory.guild_id).where(Memory.user_id == user_id, Memory.guild_id.is_not(None)).distinct()
+        ))
+        await session.execute(delete(MemorySnapshot).where(MemorySnapshot.user_id == user_id))
+        scopes = {(user_id, guild) for guild in (*guild_ids, None)} if enabled else set()
+        await self._refresh_scopes(session, scopes, guild_ids, {user_id} if enabled else set(), datetime.now(timezone.utc))
         return settings.memory_enabled
 
     async def get_timezone_name(self, session: AsyncSession, user_id: int) -> str:
@@ -211,7 +183,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         guild_id: int | None,
         query: str,
         query_embedding: list[float] | None = None,
-        generate_embedding: bool = True,
         memory_enabled: bool | None = None,
         limit: int | None = None,
         include_history: bool = False,
@@ -224,13 +195,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         if not enabled:
             return []
         cleaned_query = query.strip()
-        if generate_embedding:
-            query_embedding = await self.build_retrieval_query_embedding(
-                session,
-                query=cleaned_query,
-                guild_id=guild_id,
-                usage_user_id=user_id,
-            )
         enabled_owner_ids = await self.get_enabled_user_ids(session, user_ids=None)
         memories = await self.retriever.retrieve(
             session,
@@ -253,9 +217,7 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         requester_user_id: int,
         guild_id: int | None,
         query: str,
-        usage_user_id: int | None,
         query_embedding: list[float] | None = None,
-        generate_embedding: bool = True,
         limit: int | None = None,
         include_history: bool = False,
     ) -> dict[int, list[Memory]]:
@@ -269,13 +231,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         if not enabled_user_ids:
             return {}
         cleaned_query = query.strip()
-        if generate_embedding:
-            query_embedding = await self.build_retrieval_query_embedding(
-                session,
-                query=cleaned_query,
-                guild_id=guild_id,
-                usage_user_id=usage_user_id,
-            )
         results: dict[int, list[Memory]] = {}
         for target_user_id in enabled_user_ids:
             results[target_user_id] = await self.retriever.retrieve(
@@ -301,7 +256,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         owner_user_ids: Iterable[int] | None = None,
         visibility_scopes: Iterable[MemoryVisibility | str] | None = None,
         query_embedding: list[float] | None = None,
-        generate_embedding: bool = True,
         limit: int | None = None,
         include_history: bool | None = None,
     ) -> list[Memory]:
@@ -330,13 +284,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         )
         if not enabled_owner_ids:
             return []
-        if generate_embedding:
-            query_embedding = await self.build_retrieval_query_embedding(
-                session,
-                query=cleaned_query,
-                guild_id=guild_id,
-                usage_user_id=requester_user_id,
-            )
         memories = await self.retriever.retrieve(
             session,
             requester_user_id=requester_user_id,
@@ -357,25 +304,6 @@ class MemoryService(MemorySnapshotMixin, MemoryConsolidationMixin):
         )
         await session.flush()
         return memories
-
-    async def build_retrieval_query_embedding(
-        self,
-        session: AsyncSession,
-        *,
-        query: str,
-        guild_id: int | None,
-        usage_user_id: int | None,
-    ) -> list[float] | None:
-        embedding_result = await self.generate_retrieval_query_embedding(query=query)
-        if embedding_result is None:
-            return None
-        await self.record_retrieval_query_embedding_usage(
-            session,
-            guild_id=guild_id,
-            usage_user_id=usage_user_id,
-            embedding_result=embedding_result,
-        )
-        return embedding_result.embedding
 
     async def generate_retrieval_query_embedding(self, *, query: str) -> EmbeddingResult | None:
         return await self._embed(query, feature="memory_retrieve_embed")

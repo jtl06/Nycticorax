@@ -3,15 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import logging
-import time
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import AgentReply
+from nycti.chat.run_state import AgentReply, AgentStepRecord
 from nycti.background_worker import BoundedBackgroundWorker
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
-from nycti.timing import elapsed_ms
 
 if TYPE_CHECKING:
+    from nycti.llm.types import LLMUsage
     from nycti.agent_trace import AgentTrace
     from nycti.chat.run_state import AgentRun, ToolOutcome
     from nycti.db.session import Database
@@ -23,10 +22,23 @@ TELEMETRY_DRAIN_TIMEOUT_SECONDS = 5.0
 
 @dataclass(frozen=True, slots=True)
 class _PendingTelemetry:
-    run: AgentRun
-    guild_id: int | None
-    channel_id: int | None
-    user_id: int
+    summary: dict[str, object]
+    steps: tuple[AgentStepRecord, ...]
+    usage: tuple[LLMUsage, ...]
+    scope: dict[str, int | None]
+
+
+# Shared allowlist for persistent events and the diagnostic trace.
+_STEP_FIELDS = (
+    "step_index", "state", "feature", "requested_model", "active_model", "provider",
+    "attempt", "tool_name", "argument_hash", "status", "stop_reason", "prompt_version",
+    "latency_ms", "prompt_tokens", "completion_tokens", "total_tokens", "details",
+)
+
+
+def _step_fields(record: AgentStepRecord) -> dict[str, object]:
+    return {key: value for key in _STEP_FIELDS
+            if (value := getattr(record, key)) is not None and value != ""}
 
 
 class AgentRunTelemetryWriter:
@@ -56,14 +68,15 @@ class AgentRunTelemetryWriter:
             or not hasattr(self.database, "session")
         ):
             return False
-        if not self._jobs.submit(
-            _PendingTelemetry(
-                run=run,
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
-            )
-        ):
+        summary = dict(
+            run_id=run.run_id, final_status=run.final_status, stop_reason=run.stop_reason,
+            failure_reason=run.final_failure_reason[:255] or None, latency_ms=run.elapsed_ms(),
+            model_turn_count=run.model_turns, tool_call_count=run.tool_calls,
+            correction_count=run.corrections, continuation_count=run.continuations,
+        )
+        scope = dict(guild_id=guild_id, channel_id=channel_id, user_id=user_id)
+        pending = _PendingTelemetry(summary, tuple(run.step_records), tuple(run.usage_records), scope)
+        if not self._jobs.submit(pending):
             LOGGER.warning("Agent telemetry queue is full; dropping run %s.", run.run_id)
             return False
         return True
@@ -73,84 +86,23 @@ class AgentRunTelemetryWriter:
         await self._jobs.close()
 
     async def _flush_pending(self, pending: _PendingTelemetry) -> None:
-        await self.flush(
-            pending.run,
-            guild_id=pending.guild_id,
-            channel_id=pending.channel_id,
-            user_id=pending.user_id,
-        )
+        from nycti.db.models import AgentRunEvent, AgentStepEvent
+        from nycti.usage import tool_event, usage_event
 
-    async def flush(
-        self,
-        run: AgentRun,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-    ) -> tuple[int, int]:
-        if not (run.step_records or run.usage_records) or not hasattr(self.database, "session"):
-            return 0, 0
-        try:
-            from nycti.db.models import AgentRunEvent, AgentStepEvent
-            from nycti.usage import tool_event, usage_event
-
-            scope = dict(guild_id=guild_id, channel_id=channel_id, user_id=user_id)
-
-            step_events = [
-                AgentStepEvent(
-                    run_id=run.run_id,
-                    step_index=record.step_index,
-                    state=str(record.state),
-                    feature=record.feature or None,
-                    requested_model=record.requested_model or None,
-                    active_model=record.active_model or None,
-                    provider=record.provider or None,
-                    attempt=record.attempt,
-                    tool_name=record.tool_name or None,
-                    argument_hash=record.argument_hash or None,
-                    status=record.status or None,
-                    stop_reason=record.stop_reason or None,
-                    prompt_version=record.prompt_version,
-                    latency_ms=max(record.latency_ms, 0),
-                    prompt_tokens=max(record.prompt_tokens, 0),
-                    completion_tokens=max(record.completion_tokens, 0),
-                    total_tokens=max(record.total_tokens, 0),
-                    details=record.details,
-                    **scope,
-                )
-                for record in run.step_records
-            ]
-            usage_events = [usage_event(usage=usage, **scope) for usage in run.usage_records]
-            tool_events = [
-                tool_event(
-                    tool_name=record.tool_name, status=record.status or "ok",
-                    latency_ms=record.latency_ms, **scope,
-                )
-                for record in run.step_records if record.tool_name
-            ]
-            run_event = AgentRunEvent(
-                run_id=run.run_id,
-                final_status=run.final_status,
-                stop_reason=str(run.stop_reason) if run.stop_reason is not None else None,
-                failure_reason=run.final_failure_reason[:255] or None,
-                model_turn_count=run.model_turns,
-                tool_call_count=run.tool_calls,
-                correction_count=run.corrections,
-                continuation_count=run.continuations,
-                latency_ms=run.elapsed_ms(),
-                **scope,
-            )
-            write_started_at = time.perf_counter()
-            async with self.database.session() as session:
-                session.add_all([run_event, *step_events, *usage_events, *tool_events])
-                write_ms = elapsed_ms(write_started_at)
-                commit_started_at = time.perf_counter()
-                await session.commit()
-                commit_ms = elapsed_ms(commit_started_at)
-            return write_ms, commit_ms
-        except Exception:  # pragma: no cover - defensive telemetry path
-            LOGGER.exception("Agent run telemetry flush failed for run %s.", run.run_id)
-            return 0, 0
+        scope = pending.scope
+        rows = [AgentRunEvent(**pending.summary, **scope)]
+        for step in pending.steps:
+            values = _step_fields(step)
+            for key in ("latency_ms", "prompt_tokens", "completion_tokens", "total_tokens"):
+                values[key] = max(getattr(step, key), 0)
+            rows.append(AgentStepEvent(run_id=pending.summary["run_id"], **values, **scope))
+            if step.tool_name:
+                rows.append(tool_event(tool_name=step.tool_name, status=step.status or "ok",
+                                       latency_ms=step.latency_ms, **scope))
+        rows.extend(usage_event(usage=usage, **scope) for usage in pending.usage)
+        async with self.database.session() as session:
+            session.add_all(rows)
+            await session.commit()
 
 
 async def complete_agent_run(
@@ -214,26 +166,9 @@ async def complete_agent_run(
             run.step_records
         )
     if writer is not None:
-        submit = getattr(writer, "submit", None)
-        if callable(submit):
-            queued = bool(
-                submit(
-                    run,
-                    guild_id=guild_id,
-                    channel_id=channel_id,
-                    user_id=user_id,
-                )
-            )
-            if metrics is not None:
-                metrics["agent_telemetry_queued"] = int(queued)
-        else:
-            # Compatibility for lightweight test/custom writers.
-            await writer.flush(
-                run,
-                guild_id=guild_id,
-                channel_id=channel_id,
-                user_id=user_id,
-            )
+        queued = writer.submit(run, guild_id=guild_id, channel_id=channel_id, user_id=user_id)
+        if metrics is not None:
+            metrics["agent_telemetry_queued"] = int(queued)
     reply = AgentReply(
         text=text, metrics=metrics, status=run.final_status,
         stop_reason=run.stop_reason or StopReason.FINAL_TEXT,
@@ -280,39 +215,8 @@ def _serialize_tool_fixtures(outcomes: list[ToolOutcome]) -> str:
     return _diagnostic_json(payload)
 
 
-def _serialize_diagnostic_steps(records: list[object]) -> str:
-    fields = (
-        "step_index",
-        "state",
-        "feature",
-        "requested_model",
-        "active_model",
-        "provider",
-        "attempt",
-        "tool_name",
-        "argument_hash",
-        "status",
-        "stop_reason",
-        "prompt_version",
-        "latency_ms",
-        "prompt_tokens",
-        "completion_tokens",
-        "total_tokens",
-        "details",
-    )
-    payload = [
-        {
-            field: (
-                str(value)
-                if field in {"state", "stop_reason"} and value is not None
-                else value
-            )
-            for field in fields
-            if (value := getattr(record, field, None)) is not None and value != ""
-        }
-        for record in records
-    ]
-    return _diagnostic_json(payload)
+def _serialize_diagnostic_steps(records: list[AgentStepRecord]) -> str:
+    return _diagnostic_json([_step_fields(record) for record in records])
 
 
 def _sanitize_diagnostic_value(value: object) -> object:

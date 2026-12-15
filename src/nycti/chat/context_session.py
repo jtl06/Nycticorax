@@ -36,7 +36,6 @@ async def prepare_chat_context(builder, database, **kwargs):
             embedding_result = await generator(query=kwargs["prompt"])
             embedding_ms = elapsed_ms(started)
     # A new session reloads opt-in, profiles and visibility after external work.
-    # An explicit (None, 0) prevents fallback embedding IO inside this transaction.
     async with database.session() as session:
         prepared = await builder.prepare(session, **kwargs,
                                          prefetched_embedding=(embedding_result, embedding_ms))

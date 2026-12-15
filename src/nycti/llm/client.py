@@ -24,7 +24,6 @@ from nycti.llm.provider_policy import (
 from nycti.llm.provider_attempts import (
     is_transient_provider_error as is_transient_provider_error,
     offset_provider_attempts as _offset_provider_attempts,
-    provider_label as _provider_label,
     should_fail_over_chat_model as _should_fail_over_chat_model,
     should_retry_busy_foreground_chat as _should_retry_busy_foreground_chat,
     summarize_provider_error as _summarize_provider_error,
@@ -195,9 +194,6 @@ class OpenAIClient:
 
     async def _complete_chat_turn_unmetered(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
         model, feature = options["model"], options["feature"]
-        responses = should_use_responses_api(provider_name=self.provider_capabilities.name, model=model)
-        if not responses:
-            options["messages"] = _without_responses_output_items(options["messages"])
         messages = options["messages"]
         candidates = self._chat_model_candidates(model, feature=feature)
         fallback = self._can_use_cross_provider_fallback(model=model, feature=feature)
@@ -208,8 +204,10 @@ class OpenAIClient:
             efficiency_effort=str(getattr(self.settings, "openai_efficiency_reasoning_effort", "") or ""),
             override=options["reasoning_effort_override"],
         )
-        native_tools = options["tools"] if options["use_native_tools"] and (responses or self.provider_capabilities.native_tools) else None
         for index, candidate in enumerate(candidates):
+            responses = should_use_responses_api(provider_name=self.provider_capabilities.name, model=candidate)
+            supports_tools = responses or self.provider_capabilities.native_tools
+            native_tools = options["tools"] if options["use_native_tools"] and supports_tools else None
             if responses:
                 request = build_responses_request(
                     model=candidate, messages=messages, max_tokens=options["max_tokens"], temperature=options["temperature"],
@@ -218,7 +216,7 @@ class OpenAIClient:
                 )
             else:
                 request = _build_chat_completion_request(
-                    model=candidate, messages=messages, max_tokens=options["max_tokens"], temperature=options["temperature"],
+                    model=candidate, messages=_without_responses_output_items(messages), max_tokens=options["max_tokens"], temperature=options["temperature"],
                     capabilities=self.provider_capabilities, reasoning_effort=effort,
                 )
                 if native_tools:
@@ -227,7 +225,7 @@ class OpenAIClient:
                 "%s attempt feature=%s provider=%s requested_model=%s model=%s candidate=%d/%d "
                 "reasoning_effort=%s tool_count=%d message_count=%d.",
                 "Responses" if responses else "Chat completion", feature,
-                _provider_label(self.settings.openai_base_url), model, candidate, index + 1,
+                self.provider_capabilities.label, model, candidate, index + 1,
                 len(candidates), effort or "default", len(native_tools or []), len(messages),
             )
             try:
@@ -339,17 +337,10 @@ class OpenAIClient:
         return [candidate for candidate in unique_candidates if not self._is_chat_model_unhealthy(candidate)]
 
     def _can_use_cross_provider_fallback(self, *, model: str, feature: str) -> bool:
-        configured_models = {
-            str(getattr(self.settings, "openai_chat_model", "") or ""),
-            str(getattr(self.settings, "openai_quick_model", "") or ""),
-            str(getattr(self.settings, "openai_deep_model", "") or ""),
-            str(getattr(self.settings, "openai_daily_token_fallback_model", "") or ""),
-            str(getattr(self.settings, "openai_memory_model", "") or ""),
-            str(getattr(self.settings, "openai_vision_model", "") or ""),
-        }
-        if feature in ECONOMY_ONLY_FEATURES:
+        if self.fallback_client is None or feature in ECONOMY_ONLY_FEATURES:
             return False
-        return self.fallback_client is not None and model in configured_models
+        roles = ("chat", "quick", "deep", "daily_token_fallback", "memory", "vision")
+        return any(model == getattr(self.settings, f"openai_{role}_model", None) for role in roles)
 
     async def _complete_cross_provider_fallback(
         self, options: TurnOptions, prior_provider_attempts: list[LLMProviderAttempt],
@@ -360,7 +351,7 @@ class OpenAIClient:
         LOGGER.warning(
             "Primary chat provider failed feature=%s; falling back across providers to %s model=%s.",
             options["feature"],
-            _provider_label(self.fallback_client.settings.openai_base_url),
+            self.fallback_client.provider_capabilities.label,
             fallback_model,
         )
         try:

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-14 - Simplify runtime services
+- Use one snapshot refresh path and keep retrieval embedding calls outside database transactions.
+- Queue only telemetry records, excluding chat history and tool payloads. Measure latency before queueing.
+- Choose the API format per fallback model and share provider error classification.
+- Keep numeric settings and their limits together. Preserve environment names and defaults.
+
 ## 2026-12-14 - Shared agent runtime
 - Run Discord replies, smoke checks and benchmarks through the same Python agent. Preserve synthetic speakers across replay turns.
 - Define tool handlers, availability and read-only eligibility in the registry. Keep feedback receipts local to each reply.

@@ -56,32 +56,6 @@ class MemoryConsolidationDecision:
 
 
 class MemoryConsolidationMixin:
-    async def maybe_consolidate_memories(
-        self,
-        session: AsyncSession,
-        *,
-        user_id: int,
-        guild_id: int | None,
-        now: datetime | None = None,
-    ) -> tuple[Memory | None, LLMResult | None]:
-        plan = await self.prepare_memory_consolidation(
-            session,
-            user_id=user_id,
-            guild_id=guild_id,
-            now=now,
-        )
-        if plan is None:
-            return None, None
-        decision, result = await self.generate_memory_consolidation(plan)
-        if result is None:
-            return None, None
-        memory = await self.apply_memory_consolidation(
-            session,
-            plan=plan,
-            decision=decision,
-        )
-        return memory, result
-
     async def prepare_memory_consolidation(
         self,
         session: AsyncSession,
