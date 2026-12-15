@@ -8,17 +8,14 @@ from nycti.chat.answer_delivery import normalize_discord_answer
 from nycti.chat.evidence import (
     CitationAudit,
     EvidenceLedger,
-    build_evidence_ledger,
 )
 from nycti.chat.loop_messages import append_assistant_tool_call_message
 from nycti.chat.orchestrator_support import increment_metric
-from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
 from nycti.chat.run_state import (
     AgentRun,
     AnswerProfile,
     CorrectionKind,
     EvidenceMode,
-    ToolStatus,
 )
 
 if TYPE_CHECKING:
@@ -44,7 +41,7 @@ def append_evidence_guidance(
     metrics: dict[str, int | str] | None,
     request_text: str = "",
 ) -> None:
-    ledger = build_evidence_ledger(run.outcomes)
+    ledger = run.evidence
     _record_ledger_metrics(ledger, metrics)
     if not ledger.items:
         return
@@ -81,23 +78,8 @@ def append_evidence_guidance(
             "A search-result URL is not a user-supplied page request. Do not call url_extract merely "
             "to reconfirm a listing before trying the quote tool."
         )
-    quote_coverage = max(
-        (
-            int(outcome.metrics.get("stock_quote_success_symbol_count", 0))
-            for outcome in run.outcomes
-            if outcome.tool_name == "quote" and outcome.status == ToolStatus.OK
-        ),
-        default=0,
-    )
-    valuation_coverage = max(
-        (
-            int(outcome.metrics.get("stock_quote_valuation_symbol_count", 0))
-            for outcome in run.outcomes
-            if outcome.tool_name == "quote" and outcome.status == ToolStatus.OK
-        ),
-        default=0,
-    )
-    if "quote" in tool_names and valuation_coverage >= 2:
+    quote_coverage = ledger.quotes.largest_batch
+    if "quote" in tool_names and ledger.quotes.valuations >= 2:
         decision_lines.append(
             "For a requested valuation comparison, use the returned market caps/share counts with their stated "
             "timestamps and price basis, not intraday ranking headlines. Availability does not imply identical "
@@ -110,14 +92,7 @@ def append_evidence_guidance(
             "the returned moves, and request more quotes only for a concrete missing instrument required by the user."
         )
     if "quote" in tool_names:
-        timestamp_coverage = max(
-            (
-                int(outcome.metrics.get("stock_quote_timestamp_count", 0))
-                for outcome in run.outcomes
-                if outcome.tool_name == "quote" and outcome.status == ToolStatus.OK
-            ),
-            default=0,
-        )
+        timestamp_coverage = ledger.quotes.timestamped
         decision_lines.append(
             "Use each quote's timestamp and market-state/session fields to distinguish regular, premarket, "
             "after-hours, and unavailable data. Do not describe an instrument as live when its result lacks "
@@ -171,8 +146,8 @@ def request_answer_repair(
 
     rendered_report = any(outcome.tool_name == "market_report" and outcome.direct_reply for outcome in run.outcomes)
     required = () if rendered_report else tuple(dict.fromkeys(symbol.upper() for symbol in required_quote_symbols))
-    attempted, complete = _quote_coverage(run)
-    missing_quotes = tuple(symbol for symbol in required if symbol not in attempted)
+    quotes = run.evidence.quotes
+    missing_quotes = tuple(symbol for symbol in required if symbol not in quotes.attempted)
     if missing_quotes and "quote" in (available_tool_names or set()):
         requirements.append(
             "Quote only the missing required symbols: " + ", ".join(missing_quotes)
@@ -183,7 +158,7 @@ def request_answer_repair(
             metrics["watchlist_quote_missing_symbols"] = ", ".join(missing_quotes)
 
     coverage = required or tuple(
-        symbol for symbol in complete
+        symbol for symbol in quotes.complete
         if _answer_mentions_symbol(request_text, symbol)
     )
     missing_answer = tuple(
@@ -199,7 +174,7 @@ def request_answer_repair(
             metrics["quote_coverage_missing_symbols"] = ", ".join(missing_answer)
 
     if run.evidence_mode == EvidenceMode.CITED:
-        ledger = build_evidence_ledger(run.outcomes)
+        ledger = run.evidence
         audit = _audit(run, ledger, turn.text)
         _record_audit_metrics(audit, metrics)
         if ledger.items and not audit.valid:
@@ -223,19 +198,6 @@ def request_answer_repair(
     return True
 
 
-def _quote_coverage(run: AgentRun) -> tuple[set[str], tuple[str, ...]]:
-    attempted: set[str] = set()
-    complete: dict[str, None] = {}
-    for outcome in run.outcomes:
-        if outcome.tool_name != "quote":
-            continue
-        symbols = parse_tool_symbol_list_arguments(outcome.arguments) or ()
-        attempted.update(symbols)
-        if outcome.status == ToolStatus.OK and outcome.metrics.get("stock_quote_status") == "ok":
-            complete.update(dict.fromkeys(symbols))
-    return attempted, tuple(complete)
-
-
 def _answer_mentions_symbol(answer: str, symbol: str) -> bool:
     return re.search(
         rf"(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])",
@@ -254,7 +216,7 @@ def prepare_answer_for_delivery(
     if normalized_answer != answer:
         increment_metric(metrics, "structured_answer_normalized_count")
     answer = normalized_answer
-    ledger = build_evidence_ledger(run.outcomes)
+    ledger = run.evidence
     if not ledger.items:
         safe_answer = (
             answer
@@ -385,13 +347,8 @@ def _record_ledger_metrics(
         return
     metrics["evidence_item_count"] = len(ledger.items)
     metrics["evidence_external_source_count"] = len(ledger.provenance_urls)
-    sources = dict.fromkeys(
-        item.source for item in ledger.items
-        if item.tool_name in {"web", "deep_research", "url_extract", "browser_extract"}
-        and item.is_external and len(item.source) <= 350 and not re.search(r"[\s<>]", item.source)
-    )
-    if sources:
-        metrics["_reply_sources"] = "\n".join(list(sources)[:5])
+    if sources := ledger.public_sources:
+        metrics["_reply_sources"] = "\n".join(sources)
 
 
 def _record_audit_metrics(

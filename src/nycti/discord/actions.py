@@ -44,7 +44,7 @@ async def confirm_action_proposal(
     channel_id: int,
     user_id: int,
 ) -> str:
-    executor = bot._chat_orchestrator.tool_runner.executor
+    executor = bot.agent.tools.executor
     return await asyncio.wait_for(
         executor.confirm_action(
             normalize_proposal_id(proposal_id),

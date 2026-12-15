@@ -14,24 +14,7 @@ from nycti.chat.tools.market import MarketToolMixin
 from nycti.chat.tools.stock_workflows import StockWorkflowMixin
 from nycti.chat.tools.memory import MemoryToolMixin
 from nycti.chat.tools.research import ResearchToolMixin
-from nycti.chat.tools.registry import get_tool_spec
-from nycti.chat.tools.registry import TOOL_SPECS
-from nycti.chat.tools.schemas import (
-    ANNUAL_PERFORMANCE_TOOL_NAME,
-    BROWSER_EXTRACT_TOOL_NAME,
-    CREATE_REMINDER_TOOL_NAME,
-    DEEP_RESEARCH_TOOL_NAME,
-    EXTRACT_URL_TOOL_NAME,
-    GET_CHANNEL_CONTEXT_TOOL_NAME,
-    IMAGE_SEARCH_TOOL_NAME,
-    PRICE_HISTORY_TOOL_NAME,
-    PYTHON_EXEC_TOOL_NAME,
-    REPORT_RESPONSE_ISSUE_TOOL_NAME,
-    STOCK_QUOTE_TOOL_NAME,
-    SEND_CHANNEL_MESSAGE_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME,
-    YOUTUBE_TRANSCRIPT_TOOL_NAME,
-)
+from nycti.chat.tools.registry import TOOL_SPECS, get_tool_spec
 from nycti.usage import record_standalone_event, tool_event
 from nycti.timing import elapsed_ms
 
@@ -77,7 +60,7 @@ class ChatToolExecutor(
         channel_alias_service: ChannelAliasService,
         reminder_service: ReminderService,
         deep_research_service: WebResearchService | None = None,
-        bot: discord.Client,
+        bot: discord.Client | None,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -98,16 +81,6 @@ class ChatToolExecutor(
         )
         self.action_confirmations = ActionConfirmationStore()
         self._claimed_action_keys: set[str] = set()
-        self._memory_correction_message_ids: set[int] = set()
-
-    def mark_memory_correction(self, source_message_id: int) -> None:
-        self._memory_correction_message_ids.add(source_message_id)
-
-    def consume_memory_correction(self, source_message_id: int) -> bool:
-        if source_message_id not in self._memory_correction_message_ids:
-            return False
-        self._memory_correction_message_ids.discard(source_message_id)
-        return True
 
     def available_tool_names(
         self,
@@ -118,44 +91,28 @@ class ChatToolExecutor(
     ) -> frozenset[str]:
         """Return tools backed by a configured runtime capability for this request."""
 
-        available = set(TOOL_SPECS)
-        tavily_available = bool(getattr(self.tavily_client, "api_key", True))
-        market_available = bool(getattr(self.market_data_client, "api_key", True))
-        browser_available = self.browser_client is not None and bool(
-            getattr(self.browser_client, "enabled", True)
-        )
-        youtube_available = self.youtube_client is not None and bool(
-            getattr(self.youtube_client, "enabled", True)
-        )
-        if not tavily_available:
-            available.difference_update({WEB_SEARCH_TOOL_NAME, IMAGE_SEARCH_TOOL_NAME})
-        if not tavily_available and not browser_available and self.market_page_client is None:
-            available.discard(EXTRACT_URL_TOOL_NAME)
-        if not browser_available:
-            available.discard(BROWSER_EXTRACT_TOOL_NAME)
-        if not youtube_available:
-            available.discard(YOUTUBE_TRANSCRIPT_TOOL_NAME)
-        if not getattr(self.settings, "python_tool_enabled", False):
-            available.discard(PYTHON_EXEC_TOOL_NAME)
-        if not market_available:
-            available.discard(STOCK_QUOTE_TOOL_NAME)
-            if self.yahoo_finance_client is None:
-                available.discard(PRICE_HISTORY_TOOL_NAME)
-        if not market_available and self.yahoo_finance_client is None:
-            available.discard("market_report")
-        if self.yahoo_finance_client is None:
-            available.discard(ANNUAL_PERFORMANCE_TOOL_NAME)
-        if self.deep_research_service is None:
-            available.discard(DEEP_RESEARCH_TOOL_NAME)
-        if guild_id is None or channel_id is None or source_message_id is None:
-            available.difference_update(
-                {GET_CHANNEL_CONTEXT_TOOL_NAME, REPORT_RESPONSE_ISSUE_TOOL_NAME}
-            )
-        if guild_id is None or channel_id is None:
-            available.difference_update(
-                {CREATE_REMINDER_TOOL_NAME, SEND_CHANNEL_MESSAGE_TOOL_NAME, "watchlist"}
-            )
-        return frozenset(available)
+        scoped = guild_id is not None and channel_id is not None
+        discord = scoped and self.bot is not None
+        tavily = bool(getattr(self.tavily_client, "api_key", True))
+        market = bool(getattr(self.market_data_client, "api_key", True))
+        yahoo = self.yahoo_finance_client is not None
+        browser = self.browser_client is not None and bool(getattr(self.browser_client, "enabled", True))
+        capabilities = {
+            "scope": scoped,
+            "discord": discord,
+            "message": discord and source_message_id is not None,
+            "memory": self.memory_service is not None,
+            "tavily": tavily,
+            "primary": market,
+            "yahoo": yahoo,
+            "prices": market or yahoo,
+            "browser": browser,
+            "extract": tavily or browser or self.market_page_client is not None,
+            "youtube": self.youtube_client is not None and bool(getattr(self.youtube_client, "enabled", True)),
+            "research": self.deep_research_service is not None,
+            "python": getattr(self.settings, "python_tool_enabled", False),
+        }
+        return frozenset(spec.name for spec in TOOL_SPECS.values() if capabilities[spec.capability])
 
     async def execute(
         self,
@@ -186,9 +143,8 @@ class ChatToolExecutor(
                 source_message_id=source_message_id, permissions=permissions or AgentPermissions(),
                 run_id=run_id, step_index=step_index,
             )
-            handler = getattr(self, spec.handler_name)
             try:
-                execution = await asyncio.wait_for(handler(parsed, context), timeout=spec.timeout_seconds)
+                execution = await asyncio.wait_for(spec.handler(self, parsed, context), timeout=spec.timeout_seconds)
             except TimeoutError:
                 execution = ToolExecutionResult(
                     content=f"{tool_name} failed because it exceeded its {spec.timeout_seconds:g}s timeout.",

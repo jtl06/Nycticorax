@@ -7,8 +7,9 @@ import json
 import time
 from typing import Mapping
 
+from nycti.agent import AgentRequest
 from nycti.bot_support import BENCHMARK_USER_ID, BENCHMARK_USER_NAME
-from nycti.runtime import isolated_bot
+from nycti.runtime import isolated_agent
 from nycti.timing import elapsed_ms
 from nycti.usage import build_additive_timing_metrics
 
@@ -51,26 +52,15 @@ async def run_smoke(
     if len(cleaned_prompt) > 2_000:
         raise ValueError("prompt must not exceed 2000 characters")
 
-    async with isolated_bot() as bot:
+    async with isolated_agent() as agent:
         started_at = time.perf_counter()
-        answer, raw_metrics = await bot._generate_reply(
-            guild_id=None,
-            channel_id=None,
-            user_id=BENCHMARK_USER_ID,
-            user_name=BENCHMARK_USER_NAME,
-            user_global_name=BENCHMARK_USER_NAME,
-            mentioned_user_ids=[],
-            prompt=cleaned_prompt,
-            context_lines=list(context_lines or ()),
-            image_attachment_urls=[],
-            image_context_lines=[],
-            source_message_id=None,
-            request_started_at=started_at,
-            depth_override=None if depth == "auto" else depth,
-            collect_latency_debug=True,
-            include_memories=False,
-        )
-        metrics = dict(raw_metrics or {})
+        reply = await agent.respond(AgentRequest(
+            prompt=cleaned_prompt, user_id=BENCHMARK_USER_ID,
+            user_name=BENCHMARK_USER_NAME, user_global_name=BENCHMARK_USER_NAME,
+            context_lines=list(context_lines or ()), request_started_at=started_at,
+            depth_override=None if depth == "auto" else depth, include_memories=False,
+        ))
+        metrics = dict(reply.metrics or {})
         metrics["context_fetch_ms"] = 0
         metrics["reply_send_ms"] = 0
         metrics["end_to_end_ms"] = elapsed_ms(started_at)
@@ -78,7 +68,7 @@ async def run_smoke(
             json.dumps(
                 build_smoke_result(
                     prompt=cleaned_prompt,
-                    answer=answer,
+                    answer=reply.text,
                     depth=depth,
                     metrics=metrics,
                 ),

@@ -171,7 +171,7 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
             executor=_AvailabilityExecutor({"web", "quote"})
         )
         bot = SimpleNamespace(
-            _chat_orchestrator=SimpleNamespace(tool_runner=production)
+            agent=SimpleNamespace(tools=production)
         )
 
         fixture_names = _available_tools_for_case(
@@ -240,9 +240,8 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_suite_runs_real_reply_path_isolated_and_persists_attempt(self) -> None:
         generate_reply = AsyncMock(
-            return_value=(
-                "568826903",
-                {
+            return_value=SimpleNamespace(text="568826903",
+                metrics={
                     "agent_run_id": "run-live-1",
                     "active_chat_model": "DeepSeek-V4-Pro",
                     "active_chat_provider": "deepinfra",
@@ -257,8 +256,8 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         bot = SimpleNamespace(
-            _generate_reply=generate_reply,
-            _chat_orchestrator=SimpleNamespace(tool_runner=SimpleNamespace()),
+            agent=SimpleNamespace(respond=generate_reply, tools=SimpleNamespace(),
+                                  settings=SimpleNamespace(channel_context_limit=12)),
             database=SimpleNamespace(),
         )
 
@@ -275,24 +274,18 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
         self.assertEqual({result.attempts[0].attempt_id: 77}, stored_ids)
-        generate_kwargs = generate_reply.await_args.kwargs
-        self.assertTrue(generate_kwargs["isolated_benchmark"])
-        self.assertIsNotNone(generate_kwargs["isolated_benchmark_now"])
-        self.assertEqual(
-            "(none)",
-            generate_kwargs["isolated_benchmark_context"].memories_block,
-        )
-        self.assertNotIn("persist_memory", generate_kwargs)
-        self.assertFalse(generate_kwargs["include_memories"])
-        self.assertGreater(generate_kwargs["user_id"], 0)
-        self.assertIsNotNone(generate_kwargs["tool_runner"])
+        request = generate_reply.await_args.args[0]
+        self.assertIsNotNone(request.replay)
+        self.assertEqual("(none)", request.replay.prepared.memories_block)
+        self.assertFalse(request.include_memories)
+        self.assertGreater(request.user_id, 0)
+        self.assertIsNotNone(request.replay.tools)
         save_attempt.assert_awaited_once()
 
     async def test_suite_injects_only_manifest_fixture_memory_context(self) -> None:
         generate_reply = AsyncMock(
-            return_value=(
-                "You prefer Helix and concise replies; failed deploys are moon launches.",
-                {
+            return_value=SimpleNamespace(text="You prefer Helix and concise replies; failed deploys are moon launches.",
+                metrics={
                     "agent_tool_call_count": 0,
                     "agent_model_turn_count": 1,
                     "reply_generation_ms": 500,
@@ -302,8 +295,8 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         bot = SimpleNamespace(
-            _generate_reply=generate_reply,
-            _chat_orchestrator=SimpleNamespace(tool_runner=SimpleNamespace()),
+            agent=SimpleNamespace(respond=generate_reply, tools=SimpleNamespace(),
+                                  settings=SimpleNamespace(channel_context_limit=12)),
             database=SimpleNamespace(),
         )
 
@@ -319,7 +312,7 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
-        benchmark_context = generate_reply.await_args.kwargs["isolated_benchmark_context"]
+        benchmark_context = generate_reply.await_args.args[0].replay.prepared
         self.assertIn("Uses Helix", benchmark_context.memory_snapshot_block)
         self.assertIn("MemberA uses Vim", benchmark_context.memory_snapshot_block)
         self.assertIn("concise replies", benchmark_context.personal_profile_block)
@@ -343,9 +336,8 @@ C 11 32 35 53 62 | 12
 D 09 24 34 44 64 | 09
 E 03 04 17 46 57 | 14"""
         generate_reply = AsyncMock(
-            return_value=(
-                answer,
-                {
+            return_value=SimpleNamespace(text=answer,
+                metrics={
                     "agent_tool_call_count": 0,
                     "agent_model_turn_count": 1,
                     "agent_total_tokens": 500,
@@ -356,8 +348,8 @@ E 03 04 17 46 57 | 14"""
             )
         )
         bot = SimpleNamespace(
-            _generate_reply=generate_reply,
-            _chat_orchestrator=SimpleNamespace(tool_runner=SimpleNamespace()),
+            agent=SimpleNamespace(respond=generate_reply, tools=SimpleNamespace(),
+                                  settings=SimpleNamespace(channel_context_limit=12)),
             database=SimpleNamespace(),
         )
 
@@ -373,14 +365,14 @@ E 03 04 17 46 57 | 14"""
             )
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
-        generate_kwargs = generate_reply.await_args.kwargs
-        self.assertEqual(1, len(generate_kwargs["image_attachment_urls"]))
+        request = generate_reply.await_args.args[0]
+        self.assertEqual(1, len(request.image_attachment_urls))
         self.assertTrue(
-            generate_kwargs["image_attachment_urls"][0].startswith(
+            request.image_attachment_urls[0].startswith(
                 "data:image/jpeg;base64,"
             )
         )
-        self.assertIn("packaged vision fixture", generate_kwargs["image_context_lines"][0])
+        self.assertIn("packaged vision fixture", request.image_context_lines[0])
 
 
 class _AvailabilityExecutor:

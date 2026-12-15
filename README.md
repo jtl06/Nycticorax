@@ -467,6 +467,13 @@ table rendering, startup changelogs, and operational error reporting.
 
 ## Architecture
 
+Discord, the smoke CLI, and benchmarks call `Agent.respond(AgentRequest)`. It returns an
+`AgentReply` with the answer, completion status, stop reason, usage, ordered steps and public sources.
+Only the Discord adapter handles invocation, delivery and post-delivery learning. Isolated replays
+use synthetic speakers and supplied context; CLI runs use a temporary SQLite database.
+
+- `src/nycti/runtime.py`: builds the agent with provider clients, tools and telemetry
+- `src/nycti/agent.py`: shared foreground request, context and image preparation, reply assembly
 - `src/nycti/bot.py`: Discord trigger gate and reply lifecycle
 - `src/nycti/chat/orchestrator.py`: bounded agent state machine
 - `src/nycti/chat/run_state.py`: typed run, budget, exposure, correction, and outcome contracts

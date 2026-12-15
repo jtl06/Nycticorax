@@ -25,8 +25,9 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.bot = SimpleNamespace(
             database=None, settings=SimpleNamespace(persist_bad_bot_diagnostics=False, discord_guild_id=1),
             _response_diagnostic_cache=cache, _active_requests=ActiveRequestRegistry(), _reply_cooldowns={},
-            _chat_orchestrator=SimpleNamespace(tool_runner=SimpleNamespace(run=self.runner)),
-            _generate_reply=AsyncMock(return_value=("Done.", {})), _render_discord_emojis=lambda answer, guild: answer,
+            agent=SimpleNamespace(tools=SimpleNamespace(run=self.runner),
+                                  respond=AsyncMock(return_value=SimpleNamespace(text="Done."))),
+            _render_discord_emojis=lambda answer, guild: answer,
             _message_context_collector=SimpleNamespace(build_message_context=AsyncMock(return_value=(["fresh"], [], []))),
             user=SimpleNamespace(id=6),
         )
@@ -55,7 +56,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args["view"], "quotes" if action == "refresh" else action)
             self.assertTrue(self.interaction.followup.send.await_args.kwargs["ephemeral"])
             self.assertEqual(self.interaction.followup.send.await_args.args[0], "Report")
-        self.bot._generate_reply.assert_not_awaited()
+        self.bot.agent.respond.assert_not_awaited()
         self.assertFalse(self.bot._active_requests.has_active((2, 4)))
         self.assertIn("few seconds", await _dispatch(self.bot, self.interaction, "refresh"))
         self.interaction.user.id = 4
@@ -81,7 +82,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
                            (self.interaction, "guild_id"), (self.interaction.message, "id")]:
             with patch.object(obj, field, 99):
                 await _dispatch(self.bot, self.interaction, "retry")
-        self.bot._generate_reply.assert_not_awaited()
+        self.bot.agent.respond.assert_not_awaited()
         self.runner.assert_not_awaited()
 
     async def test_sources_only_from_web_evidence_and_summary_has_no_tools(self):
@@ -95,9 +96,9 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         _record_ledger_metrics(ledger, self.metrics)
         self.assertEqual(["sources", "research", "summary"], reply_actions(self.metrics, self.snapshot.reply_text))
         self.assertEqual("<https://example.org/article>", await _dispatch(self.bot, self.interaction, "sources"))
-        self.bot._generate_reply.assert_not_awaited()
+        self.bot.agent.respond.assert_not_awaited()
         await _dispatch(self.bot, self.interaction, "summary")
-        self.assertEqual(frozenset(), self.bot._generate_reply.await_args.kwargs["tool_allowlist"])
+        self.assertEqual(frozenset(), self.bot.agent.respond.await_args.args[0].tool_allowlist)
 
     async def test_another_member_retries_with_own_access_and_account(self):
         self.interaction.user.id = 99
@@ -106,15 +107,15 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.bot._message_context_collector.build_message_context.assert_awaited_once_with(
             self.interaction.channel.fetch_message.return_value, requester=self.interaction.user,
         )
-        self.assertEqual(99, self.bot._generate_reply.await_args.kwargs["user_id"])
+        self.assertEqual(99, self.bot.agent.respond.await_args.args[0].user_id)
 
     async def test_another_member_researches_delivered_reply_not_private_prompt(self):
         self.interaction.user.id = 99
         self.metrics["agent_successful_tool_sequence"] = "web"
         self.assertEqual("Done.", await _dispatch(self.bot, self.interaction, "research"))
-        args = self.bot._generate_reply.await_args.kwargs
-        self.assertNotIn(self.snapshot.prompt, args["prompt"])
-        self.assertEqual(["Nycti: answer"], args["context_lines"])
+        args = self.bot.agent.respond.await_args.args[0]
+        self.assertNotIn(self.snapshot.prompt, args.prompt)
+        self.assertEqual(["Nycti: answer"], args.context_lines)
 
     async def test_read_only_follow_ups(self):
         for action, fields in [("retry", {"agent_final_status": "fallback"}),
@@ -123,13 +124,13 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             self.metrics.update(fields)
             self.bot._reply_cooldowns.clear()
             await _dispatch(self.bot, self.interaction, action)
-            kwargs = self.bot._generate_reply.await_args.kwargs
-            self.assertIn("original", kwargs["prompt"])
+            kwargs = self.bot.agent.respond.await_args.args[0]
+            self.assertIn("original", kwargs.prompt)
             if action == "retry":
-                self.assertEqual(["fresh"], kwargs["context_lines"])
-            self.assertIn("web", kwargs["tool_allowlist"])
-            self.assertFalse({"watchlist", "send_msg", "reminder", "report_issue"} & kwargs["tool_allowlist"])
-            self.assertEqual("deep" if action == "research" else None, kwargs["depth_override"])
+                self.assertEqual(["fresh"], kwargs.context_lines)
+            self.assertIn("web", kwargs.tool_allowlist)
+            self.assertFalse({"watchlist", "send_msg", "reminder", "report_issue"} & kwargs.tool_allowlist)
+            self.assertEqual("deep" if action == "research" else None, kwargs.depth_override)
 
     async def test_reactions_bind_exact_message_and_ignore_bots(self):
         payload = SimpleNamespace(emoji=SimpleNamespace(id=None), guild_id=1, channel_id=2,

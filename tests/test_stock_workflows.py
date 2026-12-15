@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 
 from nycti.chat.orchestrator_support import looks_structurally_incomplete_answer, should_continue_answer
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentBudget, AgentPermissions, ToolStatus
+from nycti.chat.run_state import AgentPermissions, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.stock_workflows import parse_market_report, parse_watchlist
@@ -74,10 +74,6 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 extended_price=102, extended_timestamp=int(now.timestamp()) - 1, extended_session="overnight")
         self.executor.yahoo_finance_client = SimpleNamespace(get_market_snapshot=snapshot)
         await self.call("watchlist", {"action": "replace", "symbols": ["GOOG", "MSFT"]})
-        orchestrator = object.__new__(ChatOrchestrator)
-        orchestrator.settings = self.settings
-        orchestrator.tool_runner = ToolRunner(self.executor)
-        orchestrator.agent_budget = AgentBudget()
         cache = ResponseDiagnosticCache()
         bot = SimpleNamespace(user=SimpleNamespace(id=777), _response_diagnostic_cache=cache)
         conversation, delivered = [], []
@@ -105,12 +101,13 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                         {"symbols": expected, "session": session, "finish": True}))])
 
             llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decide))
-            orchestrator.llm_client = llm
+            orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
             before = len(self.quotes.calls)
             metrics = {}
-            answer, _ = await orchestrator.run_chat_with_tools(chat_model="fixture", messages=messages,
+            reply, _ = await orchestrator.run_chat_with_tools(chat_model="fixture", messages=messages,
                 guild_id=9, channel_id=10, user_id=1, source_message_id=100 + index,
                 request_text=prompt, metrics=metrics)
+            answer = reply.text
             self.assertEqual(expected, self.quotes.calls[before:])
             self.assertEqual(1, llm.complete_chat_turn.await_count)
             self.assertEqual(1, metrics["server_rendered_reply_count"])
@@ -239,21 +236,18 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             return_value=YahooMarketSnapshot(symbol="NVDA", currency="USD", regular_price=200,
                 regular_timestamp=int(now.timestamp()) - 3600, extended_session="pre",
                 extended_price=202, extended_timestamp=int(now.timestamp()) - 10)))
-        orchestrator = object.__new__(ChatOrchestrator)
-        orchestrator.settings = self.settings
-        orchestrator.tool_runner = ToolRunner(self.executor)
-        orchestrator.agent_budget = AgentBudget()
         turns = [LLMChatTurn(text="", raw_text="", reasoning_content="", finish_reason="tool_calls",
             usage=LLMUsage("chat_reply", "fixture", 10, 10, 20, 0),
             tool_calls=[LLMToolCall(id=mode, name="market_report", arguments=json.dumps(
                 {"symbols": ["NVDA"], "session": mode, "finish": True}))])
             for mode in ("overnight", "latest")]
         llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=turns))
-        orchestrator.llm_client = llm
-        answer, _ = await orchestrator.run_chat_with_tools(
+        orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
+        reply, _ = await orchestrator.run_chat_with_tools(
             chat_model="fixture", messages=[{"role": "user", "content": "Update those again"}],
             guild_id=9, channel_id=10, user_id=2, source_message_id=100,
             request_text="Update those again", metrics={})
+        answer = reply.text
         self.assertEqual(2, llm.complete_chat_turn.await_count)
         self.assertIn("NVDA", answer)
         self.assertIn("premarket", answer)
@@ -352,10 +346,6 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(3, result.metrics["watchlist_symbol_count"])
 
     async def test_conversation_update_then_quote_uses_one_model_turn_each(self):
-        orchestrator = object.__new__(ChatOrchestrator)
-        orchestrator.settings = self.settings
-        orchestrator.tool_runner = ToolRunner(self.executor)
-        orchestrator.agent_budget = AgentBudget()
         for prompt, tool, payload in (
             ("Replace my watchlist with " + ", ".join(SYMBOLS), "watchlist", {"action": "replace", "symbols": list(SYMBOLS)}),
             ("market update", "market_report", {"symbols": [], "session": "latest"}),
@@ -364,13 +354,14 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                               usage=LLMUsage("chat_reply", "fixture", 10, 10, 20, 0),
                               tool_calls=[LLMToolCall(id="call1", name=tool, arguments=json.dumps(payload | {"finish": True}))])
             llm = SimpleNamespace(complete_chat_turn=AsyncMock(return_value=turn))
-            orchestrator.llm_client = llm
+            orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
             metrics = {}
-            answer, _ = await orchestrator.run_chat_with_tools(
+            reply, _ = await orchestrator.run_chat_with_tools(
                 chat_model="fixture", messages=[{"role": "user", "content": prompt}],
                 guild_id=9, channel_id=10, user_id=1, source_message_id=100,
                 request_text=prompt, metrics=metrics,
             )
+            answer = reply.text
             self.assertEqual(1, llm.complete_chat_turn.await_count)
             self.assertEqual(1, metrics["server_rendered_reply_count"])
             for symbol in SYMBOLS:
@@ -387,10 +378,6 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], self.quotes.calls)
 
     async def test_save_and_quote_continues_after_receipt_and_delivers_exact_report(self):
-        orchestrator = object.__new__(ChatOrchestrator)
-        orchestrator.settings = self.settings
-        orchestrator.tool_runner = ToolRunner(self.executor)
-        orchestrator.agent_budget = AgentBudget()
         turns = []
         for tool, payload in (
             ("watchlist", {"action": "replace", "symbols": list(SYMBOLS), "finish": False}),
@@ -400,12 +387,13 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 usage=LLMUsage("chat_reply", "fixture", 10, 10, 20, 0),
                 tool_calls=[LLMToolCall(id=tool, name=tool, arguments=json.dumps(payload))]))
         llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=turns))
-        orchestrator.llm_client = llm
-        answer, _ = await orchestrator.run_chat_with_tools(
+        orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
+        reply, _ = await orchestrator.run_chat_with_tools(
             chat_model="fixture", messages=[{"role": "user", "content": "Save this list and quote it."}],
             guild_id=9, channel_id=10, user_id=1, source_message_id=100,
             request_text="Save this list and quote it.", metrics={},
         )
+        answer = reply.text
         self.assertEqual(2, llm.complete_chat_turn.await_count)
         self.assertIn("Saved your watchlist", answer)
         self.assertEqual(set(SYMBOLS), set(self.quotes.calls))

@@ -533,8 +533,7 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual("ok", execution.status)
-        self.assertTrue(executor.consume_memory_correction(55))
-        self.assertFalse(executor.consume_memory_correction(55))
+        self.assertEqual(1, execution.metrics["response_issue_log_count"])
 
     async def test_send_message_tool_rejects_current_channel_and_directs_normal_reply(self) -> None:
         channel = _FakeSendChannel(guild_id=7)

@@ -106,7 +106,7 @@ class RegisteredToolHandlerMixin:
             "stock_quote_count": 1,
             "stock_quote_symbol_count": len(symbols),
             "stock_quote_success_symbol_count": successes,
-            "stock_quote_timestamp_count": sum(item.timestamp_count for item in results),
+            "stock_quote_timestamp_count": sum(item.success and item.timestamp_count > 0 for item in results),
             "stock_quote_market_state_count": sum(item.market_state_count for item in results),
             "stock_quote_valuation_symbol_count": sum(item.valuation_count for item in results),
             "market_data_provider": "+".join(sorted({provider for item in results for provider in item.providers})) or "unavailable",
@@ -341,10 +341,6 @@ class RegisteredToolHandlerMixin:
             feedback_text=f"Nycti self-report: {reason}",
             allow_latest=True,
         )
-        if result.logged and context.source_message_id is not None:
-            marker = getattr(self, "mark_memory_correction", None)
-            if callable(marker):
-                marker(context.source_message_id)
         metrics = {
             "response_issue_log_ms": elapsed_ms(started_at),
             "response_issue_log_count": int(result.logged),

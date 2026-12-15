@@ -1,13 +1,5 @@
 """Carry actual answers and public receipts between isolated benchmark turns."""
 from dataclasses import replace
-import hashlib
-
-
-def benchmark_actor_id(name: str) -> int:
-    from nycti.bot_support import BENCHMARK_USER_ID
-    if name.casefold() == "benchmark":
-        return BENCHMARK_USER_ID
-    return 900000000000000000 + int(hashlib.sha256(name.casefold().encode()).hexdigest()[:8], 16)
 
 
 def case_with_scenario_history(case, history):

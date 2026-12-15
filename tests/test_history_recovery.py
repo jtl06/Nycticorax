@@ -64,7 +64,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=TwelveDataRateLimitError("quota")))
         alternate = YahooFinanceClient(fetch_json=fetch, now=lambda: NOW)
         runner = ToolRunner(executor(primary, alternate))
-        bot = SimpleNamespace(_chat_orchestrator=SimpleNamespace(tool_runner=runner))
+        bot = SimpleNamespace(agent=SimpleNamespace(tools=runner))
         interaction = SimpleNamespace(id=9, guild_id=1, channel_id=2, user=SimpleNamespace(id=5))
         snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: json.dumps([{"requested_symbols": ["AAA", "BBB"]}])})
         with patch("nycti.market_analysis.datetime", wraps=datetime) as clock:

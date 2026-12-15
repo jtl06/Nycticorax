@@ -68,7 +68,7 @@ async def manage_emoji(
         resolved = await catalog.resolve(guild, emoji)
         name = emoji_name(alias or resolved.name)
         await catalog.observe(guild.id, resolved.token)
-        executor = bot._chat_orchestrator.tool_runner.executor
+        executor = bot.agent.tools.executor
         proposal = await executor.action_confirmations.propose(
             kind=ActionKind.IMPORT_EMOJI,
             payload=EmojiImportAction(resolved.id, name, resolved.animated),

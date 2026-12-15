@@ -4,10 +4,18 @@ from collections import ChainMap
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
+from typing import TYPE_CHECKING
 import os
 import tempfile
 
-from nycti.bot import NyctiBot
+from nycti.agent import Agent
+from nycti.chat.context import ChatContextBuilder
+from nycti.chat.deep_research_integration import build_web_research_service
+from nycti.chat.orchestrator import ChatOrchestrator
+from nycti.chat.run_telemetry import AgentRunTelemetryWriter
+from nycti.chat.tools.executor import ChatToolExecutor
+from nycti.chat.tool_runner import ToolRunner
+from nycti.vision import VisionContextService
 from nycti.browser import BrowserClient
 from nycti.channel_aliases import ChannelAliasService
 from nycti.config import Settings
@@ -25,12 +33,23 @@ from nycti.yahoo import YahooFinanceClient
 from nycti.youtube import YouTubeTranscriptClient
 
 
-def build_nycti_bot(
+if TYPE_CHECKING:
+    from nycti.bot import NyctiBot
+
+
+def build_nycti_bot(*, settings: Settings, database: Database, llm_client: OpenAIClient) -> NyctiBot:
+    from nycti.bot import NyctiBot
+
+    return NyctiBot(settings=settings, database=database, llm_client=llm_client)
+
+
+def build_agent(
     *,
     settings: Settings,
     database: Database,
     llm_client: OpenAIClient,
-) -> NyctiBot:
+    discord_client: NyctiBot | None = None,
+) -> Agent:
     """Build the shared production agent graph used by every execution mode."""
 
     memory_service = MemoryService(
@@ -44,7 +63,10 @@ def build_nycti_bot(
         if settings.procedural_memory_enabled
         else None
     )
-    return NyctiBot(
+    aliases = ChannelAliasService()
+    tavily = TavilyClient(settings.tavily_api_key, search_depth=settings.tavily_search_depth)
+    executor = ChatToolExecutor(
+        bot=discord_client,
         settings=settings,
         database=database,
         llm_client=llm_client,
@@ -53,10 +75,8 @@ def build_nycti_bot(
             base_url=settings.twelve_data_base_url,
         ),
         yahoo_finance_client=YahooFinanceClient(),
-        tavily_client=TavilyClient(
-            settings.tavily_api_key,
-            search_depth=settings.tavily_search_depth,
-        ),
+        tavily_client=tavily,
+        deep_research_service=build_web_research_service(settings, llm_client, tavily),
         browser_client=BrowserClient(
             enabled=settings.browser_tool_enabled,
             timeout_seconds=settings.browser_tool_timeout_seconds,
@@ -68,17 +88,28 @@ def build_nycti_bot(
             timeout_seconds=settings.youtube_transcript_timeout_seconds,
         ),
         memory_service=memory_service,
-        channel_alias_service=ChannelAliasService(),
-        member_alias_service=MemberAliasService(),
+        channel_alias_service=aliases,
         reminder_service=ReminderService(),
-        procedure_memory_service=procedure_memory_service,
+    )
+    return Agent(
+        settings=settings, database=database,
+        context_builder=ChatContextBuilder(
+            memory_service=memory_service, channel_alias_service=aliases,
+            member_alias_service=MemberAliasService(), procedure_memory_service=procedure_memory_service,
+        ),
+        vision=VisionContextService(settings, llm_client),
+        orchestrator=ChatOrchestrator(
+            settings=settings, llm_client=llm_client, tool_runner=ToolRunner(executor),
+            telemetry_writer=AgentRunTelemetryWriter(database),
+        ),
+        emoji_prompt=discord_client.emoji_prompt if discord_client is not None else None,
     )
 
 
 @asynccontextmanager
-async def isolated_bot(
+async def isolated_agent(
     *, model: str | None = None, reasoning_effort: str | None = None, service_tier: str | None = None,
-) -> AsyncIterator[NyctiBot]:
+) -> AsyncIterator[Agent]:
     """Run a benchmark or smoke request without touching the configured database."""
     async with AsyncExitStack() as stack:
         directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="nycti-test-"))
@@ -102,6 +133,6 @@ async def isolated_bot(
             if current.embedding_client is not current.client:
                 stack.push_async_callback(current.embedding_client.close)
             current = current.fallback_client
-        bot = build_nycti_bot(settings=settings, database=database, llm_client=client)
-        stack.push_async_callback(bot.close)
-        yield bot
+        agent = build_agent(settings=settings, database=database, llm_client=client)
+        stack.push_async_callback(agent.close)
+        yield agent

@@ -16,7 +16,7 @@ from nycti.chat.deep_research import (
 from nycti.chat.deep_research_integration import build_web_research_service
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentBudget, EvidenceMode, ToolOutcome, ToolStatus
+from nycti.chat.run_state import EvidenceMode, ToolOutcome, ToolStatus
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMResult, LLMUsage
 from nycti.tavily.models import (
@@ -470,19 +470,13 @@ def _orchestrator(
     *,
     normal_outcomes: list[ToolOutcome] | None = None,
 ) -> tuple[ChatOrchestrator, _ForegroundLLM, _RecordingToolRunner]:
-    orchestrator = object.__new__(ChatOrchestrator)
-    orchestrator.settings = SimpleNamespace(
-        max_completion_tokens=700,
-        openai_quick_model=None,
-        openai_deep_model="strong-model",
-        openai_reasoning_effort=None,
-    )
     foreground = _ForegroundLLM(responses)
     normal_tools = _RecordingToolRunner(normal_outcomes)
-    orchestrator.llm_client = foreground
-    orchestrator.tool_runner = normal_tools
-    orchestrator.deep_research_service = None
-    orchestrator.agent_budget = AgentBudget()
+    orchestrator = ChatOrchestrator(
+        settings=SimpleNamespace(max_completion_tokens=700, openai_quick_model=None,
+                                 openai_deep_model="strong-model", openai_reasoning_effort=None),
+        llm_client=foreground, tool_runner=normal_tools,
+    )
     return orchestrator, foreground, normal_tools
 
 
@@ -494,7 +488,7 @@ async def _run_orchestrator(
     depth_override: str | None = None,
     tool_runner: _RecordingToolRunner | None = None,
 ) -> tuple[str, list[str]]:
-    return await orchestrator.run_chat_with_tools(
+    reply, reasoning = await orchestrator.run_chat_with_tools(
         chat_model="default-model",
         messages=[{"role": "user", "content": request_text}],
         guild_id=None,
@@ -507,6 +501,7 @@ async def _run_orchestrator(
         depth_override=depth_override,
         evidence_mode=EvidenceMode.CITED,
     )
+    return reply.text, reasoning
 
 
 def _successful_research_result() -> DeepResearchResult:

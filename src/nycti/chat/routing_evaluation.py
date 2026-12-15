@@ -7,7 +7,6 @@ from pathlib import Path
 from statistics import fmean
 from typing import TYPE_CHECKING, Any, Sequence
 
-from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.run_state import AnswerProfile, EvidenceMode
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES, select_answer_plan
 
@@ -243,7 +242,7 @@ def _runtime_grounding_quality(
     *,
     grounding_expected: bool,
 ) -> int | str:
-    ledger = build_evidence_ledger(run.outcomes)
+    ledger = run.evidence
     if not ledger.items:
         return 0 if grounding_expected else "unscored"
     if run.evidence_mode != EvidenceMode.CITED:

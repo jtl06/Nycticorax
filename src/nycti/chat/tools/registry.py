@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Collection, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Callable
 
+from nycti.chat.run_state import ToolExecutionResult
+from nycti.chat.tools.handlers import RegisteredToolHandlerMixin as Handlers
 from nycti.chat.tools import parsing, stock_workflows
 from nycti.market_analysis import PERIODS
 from nycti.chat.tools.schemas import (
@@ -33,7 +35,9 @@ class ToolSpec:
     description: str
     parameters: dict[str, object]
     parse_arguments: Callable[[str], object | None]
-    handler_name: str
+    handler: Callable[..., Awaitable[ToolExecutionResult]]
+    capability: str
+    read_only: bool
     timeout_seconds: float
     budget_cost_units: int = 1
     min_work_seconds_to_start: float = 0.0
@@ -53,7 +57,9 @@ class ToolSpec:
 
 _SPECS = (
     ToolSpec(
-        name="watchlist", parse_arguments=stock_workflows.parse_watchlist, handler_name="_handle_watchlist", timeout_seconds=8,
+        name="watchlist", parse_arguments=stock_workflows.parse_watchlist,
+        handler=stock_workflows.StockWorkflowMixin._handle_watchlist, capability="scope", read_only=False,
+        timeout_seconds=8,
         description=(
             "Read or explicitly edit the calling user's saved stock watchlist. Use for every requested add/remove/"
             "replace; only a successful result confirms persistence. No other user's identity is accepted. "
@@ -74,7 +80,8 @@ _SPECS = (
         ),
     ),
     ToolSpec(
-        name="market_report", parse_arguments=stock_workflows.parse_market_report, handler_name="_handle_market_report",
+        name="market_report", parse_arguments=stock_workflows.parse_market_report,
+        handler=stock_workflows.StockWorkflowMixin._handle_market_report, capability="prices", read_only=True,
         timeout_seconds=25, budget_cost_units=4,
         description=(
             "Produce a complete, server-rendered price update as a shaded watchlist image by default (color caps at +/-15%), "
@@ -131,7 +138,7 @@ _SPECS = (
             question=Argument("string", "Complete, self-contained web research question.", required=True),
             focus=Argument("string", "Optional scope or source preference."),
         ),
-        handler_name="_handle_deep_research",
+        handler=Handlers._handle_deep_research, capability="research", read_only=True,
         timeout_seconds=35,
         # One research call can expand into several searches, extracts, and
         # economy-model reductions, so it must not consume the same budget as
@@ -165,7 +172,7 @@ _SPECS = (
                 choices=parsing.MEMORY_SCOPES, maximum=len(parsing.MEMORY_SCOPES),
             ),
         ),
-        handler_name="_handle_memory_search",
+        handler=Handlers._handle_memory_search, capability="memory", read_only=True,
         timeout_seconds=12,
         fallback="Continue from prefetched memory/context and do not infer private memories.",
     ),
@@ -195,7 +202,7 @@ _SPECS = (
                 "topic=general. Write the query itself in the requested local language.",
             ),
         ),
-        handler_name="_handle_web_search",
+        handler=Handlers._handle_web_search, capability="tavily", read_only=True,
         timeout_seconds=15,
         fallback="If search fails, say fresh web lookup failed and avoid guessing current facts.",
     ),
@@ -229,7 +236,7 @@ _SPECS = (
                 required=True, minimum=1, maximum=parsing.MAX_QUOTE_SYMBOLS,
             ),
         ),
-        handler_name="_handle_stock_quote",
+        handler=Handlers._handle_stock_quote, capability="primary", read_only=True,
         timeout_seconds=15,
         fallback="If quote fails, explain the provider/symbol issue and avoid inventing prices.",
     ),
@@ -263,7 +270,7 @@ _SPECS = (
             start_date=Argument("string", "Optional inclusive start date or datetime."),
             end_date=Argument("string", "Optional inclusive end date or datetime."),
         ),
-        handler_name="_handle_price_history",
+        handler=Handlers._handle_price_history, capability="prices", read_only=True,
         timeout_seconds=35,
         fallback="Automatic alternate-provider recovery was attempted; preserve successful symbols and identify remaining gaps. Do not repeat an exhausted provider request.",
     ),
@@ -283,7 +290,7 @@ _SPECS = (
             ),
             start_year=parsing.START_YEAR,
         ),
-        handler_name="_handle_annual_performance",
+        handler=Handlers._handle_annual_performance, capability="yahoo", read_only=True,
         timeout_seconds=15,
         fallback="If annual history fails, report the affected symbol and do not estimate missing values.",
     ),
@@ -299,7 +306,7 @@ _SPECS = (
             multiplier=parsing.CONTEXT_MULTIPLIER,
             expand=Argument("boolean", "Use a wider per-message line cap when exact wording is needed."),
         ),
-        handler_name="_handle_channel_context",
+        handler=Handlers._handle_channel_context, capability="message", read_only=True,
         timeout_seconds=20,
         fallback="If context fetch fails, answer from recent context and mention the gap only if material.",
     ),
@@ -310,7 +317,7 @@ _SPECS = (
         parameters=parameters(
             query=Argument("string", "The focused image search query.", required=True),
         ),
-        handler_name="_handle_image_search",
+        handler=Handlers._handle_image_search, capability="tavily", read_only=True,
         timeout_seconds=15,
         fallback="If image search fails, answer text-only.",
     ),
@@ -328,7 +335,7 @@ _SPECS = (
             market_source=Argument("string", choices=("stockscan", "stockanalysis")),
             symbol=Argument("string", "US stock ticker for market_source; mutually exclusive with url."),
         ),
-        handler_name="_handle_url_extract",
+        handler=Handlers._handle_url_extract, capability="extract", read_only=True,
         timeout_seconds=20,
         fallback=(
             "If extraction is empty or the URL may be guessed, use web search to locate the exact source URL. "
@@ -344,7 +351,7 @@ _SPECS = (
             query=Argument("string", "Optional extraction focus."),
             headed=Argument("boolean", "Use a headed browser only when explicitly needed and allowed."),
         ),
-        handler_name="_handle_browser_extract",
+        handler=Handlers._handle_browser_extract, capability="browser", read_only=True,
         timeout_seconds=40,
         fallback="If browser extraction fails, summarize from available URL/search context.",
     ),
@@ -356,7 +363,7 @@ _SPECS = (
             url=Argument("string", "The exact YouTube video URL.", required=True),
             query=Argument("string", "Optional transcript focus."),
         ),
-        handler_name="_handle_youtube_transcript",
+        handler=Handlers._handle_youtube_transcript, capability="youtube", read_only=True,
         timeout_seconds=30,
         fallback="If extraction fails, say the transcript was unavailable and do not infer its contents.",
     ),
@@ -371,7 +378,7 @@ _SPECS = (
         parameters=parameters(
             code=Argument("string", "Assign the final value to result or print output.", required=True),
         ),
-        handler_name="_handle_python",
+        handler=Handlers._handle_python, capability="python", read_only=True,
         timeout_seconds=8,
         fallback="If Python is disabled or rejected, answer without executing code.",
     ),
@@ -390,7 +397,7 @@ _SPECS = (
                 required=True,
             ),
         ),
-        handler_name="_handle_report_issue",
+        handler=Handlers._handle_report_issue, capability="message", read_only=False,
         timeout_seconds=10,
         fallback="Continue correcting the answer even if diagnostic logging is unavailable.",
     ),
@@ -405,7 +412,7 @@ _SPECS = (
             message=Argument("string", "The short reminder text.", required=True),
             remind_at=Argument("string", "ISO 8601 local date or date-time.", required=True),
         ),
-        handler_name="_handle_create_reminder",
+        handler=Handlers._handle_create_reminder, capability="discord", read_only=False,
         timeout_seconds=10,
         fallback="Ask for a clearer future time if the reminder proposal is invalid or ambiguous.",
     ),
@@ -421,7 +428,7 @@ _SPECS = (
             channel=Argument("string", "Known channel alias or numeric channel ID.", required=True),
             message=Argument("string", "The message to send.", required=True),
         ),
-        handler_name="_handle_send_message",
+        handler=Handlers._handle_send_message, capability="discord", read_only=False,
         timeout_seconds=10,
         fallback="Do not create a proposal if the target channel or message content is unclear.",
     ),

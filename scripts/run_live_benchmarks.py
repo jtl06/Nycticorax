@@ -21,7 +21,7 @@ from nycti.live_benchmark_baseline import (
     load_live_benchmark_baseline,
     write_live_benchmark_baseline,
 )
-from nycti.runtime import isolated_bot
+from nycti.runtime import isolated_agent
 
 
 def main() -> None:
@@ -112,11 +112,11 @@ async def _run(args: argparse.Namespace) -> bool:
                 case for case in manifest.cases if case.case_id in requested_case_ids
             ),
         )
-    async with isolated_bot(
+    async with isolated_agent(
         model=args.model, reasoning_effort=args.reasoning_effort, service_tier=args.service_tier,
-    ) as bot:
+    ) as agent:
         result = await run_live_benchmark_suite(
-            execute_case=partial(execute_benchmark_case, bot, manifest),
+            execute_case=partial(execute_benchmark_case, agent, manifest),
             manifest=manifest,
             mode=args.mode,
             repeats=args.repeats,

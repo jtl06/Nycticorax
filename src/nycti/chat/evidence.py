@@ -8,6 +8,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from nycti.chat.run_state import ToolOutcome, ToolStatus
+from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,
     REPORT_RESPONSE_ISSUE_TOOL_NAME,
@@ -79,8 +80,41 @@ class CitationAudit:
 
 
 @dataclass(frozen=True, slots=True)
+class QuoteCoverage:
+    attempted: frozenset[str] = frozenset()
+    complete: tuple[str, ...] = ()
+    largest_batch: int = 0
+    timestamped: int = 0
+    valuations: int = 0
+
+    @classmethod
+    def from_outcomes(cls, outcomes: Sequence[ToolOutcome]) -> QuoteCoverage:
+        attempted: set[str] = set()
+        complete: dict[str, None] = {}
+        largest = timestamped = valuations = 0
+        for outcome in outcomes:
+            if outcome.tool_name != "quote":
+                continue
+            symbols = parse_tool_symbol_list_arguments(outcome.arguments) or ()
+            attempted.update(symbols)
+            if outcome.status != ToolStatus.OK:
+                continue
+            metrics = outcome.metrics
+            if metrics.get("stock_quote_status") == "ok":
+                complete.update(dict.fromkeys(symbols))
+            # Batches can overlap. Keep timestamp coverage tied to the batch it describes.
+            count = int(metrics.get("stock_quote_success_symbol_count", 0))
+            if count >= largest:
+                largest = count
+                timestamped = min(count, int(metrics.get("stock_quote_timestamp_count", 0)))
+            valuations = max(valuations, int(metrics.get("stock_quote_valuation_symbol_count", 0)))
+        return cls(frozenset(attempted), tuple(complete), largest, timestamped, valuations)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceLedger:
     items: tuple[EvidenceItem, ...]
+    quotes: QuoteCoverage = QuoteCoverage()
 
     @classmethod
     def from_outcomes(
@@ -150,11 +184,24 @@ class EvidenceLedger:
             candidates.values(),
             key=lambda candidate: (candidate.source_count, candidate.first_seen),
         )
-        return cls(items=tuple(candidate.item for candidate in ranked[:max_items]))
+        return cls(
+            items=tuple(candidate.item for candidate in ranked[:max_items]),
+            quotes=QuoteCoverage.from_outcomes(outcomes),
+        )
 
     @property
     def evidence_ids(self) -> tuple[str, ...]:
         return tuple(item.evidence_id for item in self.items)
+
+    @property
+    def public_sources(self) -> tuple[str, ...]:
+        """Only links from public research tools may appear in reply controls."""
+        sources = dict.fromkeys(
+            item.source for item in self.items
+            if item.tool_name in {"web", "deep_research", "url_extract", "browser_extract"}
+            and item.is_external and len(item.source) <= 350 and not re.search(r"[\s<>]", item.source)
+        )
+        return tuple(sources)[:5]
 
     @property
     def provenance_urls(self) -> tuple[str, ...]:

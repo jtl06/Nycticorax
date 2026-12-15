@@ -55,13 +55,8 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertIn("unsafe", tools["calc"]["description"])
 
     def test_all_registered_handlers_exist_on_executor(self) -> None:
-        missing = [
-            spec.handler_name
-            for spec in TOOL_SPECS.values()
-            if not hasattr(ChatToolExecutor, spec.handler_name)
-        ]
-
-        self.assertEqual(missing, [])
+        for spec in TOOL_SPECS.values():
+            self.assertIs(spec.handler, getattr(ChatToolExecutor, spec.handler.__name__))
 
     def test_tool_promotion_policy_never_restricts_read_eligibility(self) -> None:
         prompts = {

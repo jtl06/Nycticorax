@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 import time
 from typing import TYPE_CHECKING
@@ -9,9 +9,6 @@ from nycti.agent_trace import AgentTrace
 from nycti.chat.evidence_enforcement import (
     prepare_answer_for_delivery,
     request_answer_repair,
-)
-from nycti.chat.deep_research_integration import (
-    build_web_research_service as build_deep_research_service,
 )
 from nycti.chat.finalization import finalize_run, unusable_answer
 from nycti.chat.loop_messages import (
@@ -34,6 +31,7 @@ from nycti.chat.orchestrator_support import (
 )
 from nycti.chat.run_state import (
     AgentBudget,
+    AgentReply,
     AgentRun,
     AgentStep,
     AnswerProfile,
@@ -45,66 +43,20 @@ from nycti.chat.tool_budget import available_tools_after_budget_skip, select_too
 from nycti.chat.tool_flow import execute_tool_batch, record_executable_tool_calls, select_fresh_tool_calls
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tool_eligibility import select_answer_plan
-from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.schemas import build_chat_tools
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
 if TYPE_CHECKING:
-    import discord
-    from nycti.browser import BrowserClient
-    from nycti.channel_aliases import ChannelAliasService
     from nycti.config import Settings
-    from nycti.db.session import Database
     from nycti.llm.client import OpenAIClient
-    from nycti.memory.service import MemoryService
-    from nycti.reminders.service import ReminderService
-    from nycti.tavily.client import TavilyClient
-    from nycti.twelvedata.client import TwelveDataClient
-    from nycti.yahoo import YahooFinanceClient
-    from nycti.youtube import YouTubeTranscriptClient
 
+
+@dataclass(kw_only=True, repr=False)
 class ChatOrchestrator:
-    def __init__(
-        self,
-        *,
-        settings: Settings,
-        database: Database,
-        llm_client: OpenAIClient,
-        market_data_client: TwelveDataClient,
-        tavily_client: TavilyClient,
-        yahoo_finance_client: YahooFinanceClient | None = None,
-        browser_client: BrowserClient | None = None,
-        youtube_client: YouTubeTranscriptClient | None = None,
-        memory_service: MemoryService,
-        channel_alias_service: ChannelAliasService,
-        reminder_service: ReminderService,
-        bot: discord.Client,
-    ) -> None:
-        self.settings = settings
-        self.llm_client = llm_client
-        self.deep_research_service = build_deep_research_service(settings, llm_client, tavily_client)
-        executor = ChatToolExecutor(
-            database=database,
-            settings=settings,
-            llm_client=llm_client,
-            market_data_client=market_data_client,
-            yahoo_finance_client=yahoo_finance_client,
-            tavily_client=tavily_client,
-            browser_client=browser_client,
-            youtube_client=youtube_client,
-            memory_service=memory_service,
-            channel_alias_service=channel_alias_service,
-            reminder_service=reminder_service,
-            deep_research_service=self.deep_research_service,
-            bot=bot,
-        )
-        self.tool_runner = ToolRunner(executor)
-        self.telemetry_writer = AgentRunTelemetryWriter(database)
-        self.agent_budget = AgentBudget()
-
-    def consume_memory_correction(self, source_message_id: int) -> bool:
-        executor = self.tool_runner.executor
-        consume = getattr(executor, "consume_memory_correction", None)
-        return bool(callable(consume) and consume(source_message_id))
+    settings: Settings
+    llm_client: OpenAIClient
+    tool_runner: ToolRunner
+    telemetry_writer: AgentRunTelemetryWriter | None = None
+    agent_budget: AgentBudget = field(default_factory=AgentBudget)
 
     async def run_chat_with_tools(
         self,
@@ -125,7 +77,7 @@ class ChatOrchestrator:
         request_started_at: float | None = None, evidence_mode: EvidenceMode = EvidenceMode.INTERNAL,
         progress: ResponseProgressReporter | None = None,
         tool_allowlist: frozenset[str] | None = None,
-    ) -> tuple[str, list[str]]:
+    ) -> tuple[AgentReply, list[str]]:
         answer_plan, permissions = select_answer_plan(
             request_text=request_text,
             context_text=request_context_text,
@@ -358,7 +310,7 @@ class ChatOrchestrator:
             reasoning_parts.extend(extra_reasoning)
             final_text = prepare_answer_for_delivery(run, answer, metrics=metrics)
         return await complete_agent_run(
-            writer=getattr(self, "telemetry_writer", None),
+            writer=self.telemetry_writer,
             run=run,
             text=final_text,
             reasoning=reasoning_parts,

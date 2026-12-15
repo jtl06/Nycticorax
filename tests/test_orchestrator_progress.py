@@ -6,23 +6,22 @@ import unittest
 from unittest.mock import AsyncMock
 
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentBudget, ToolOutcome, ToolStatus
+from nycti.chat.run_state import ToolOutcome, ToolStatus
 from nycti.progress import ResponseProgressPhase
 
 
 class OrchestratorProgressTests(unittest.IsolatedAsyncioTestCase):
     async def test_summary_scope_rejects_even_a_model_requested_write(self) -> None:
-        orchestrator = object.__new__(ChatOrchestrator)
-        orchestrator.settings = SimpleNamespace(max_completion_tokens=700)
-        orchestrator.llm_client = SimpleNamespace(
+        llm = SimpleNamespace(
             provider_capabilities=SimpleNamespace(name="test"),
             complete_chat_turn=AsyncMock(side_effect=[
                 _turn(tool_calls=[_tool_call("call-1", "watchlist", '{"action":"reset"}')]),
                 _turn(text="Summary."),
             ]),
         )
-        orchestrator.tool_runner = SimpleNamespace(run=AsyncMock())
-        orchestrator.agent_budget = AgentBudget()
+        orchestrator = ChatOrchestrator(
+            settings=SimpleNamespace(max_completion_tokens=700), llm_client=llm, tool_runner=SimpleNamespace(run=AsyncMock()),
+        )
         metrics = {}
         await orchestrator.run_chat_with_tools(
             chat_model="test-model", messages=[{"role": "user", "content": "Summarize."}],
@@ -38,17 +37,16 @@ class OrchestratorProgressTests(unittest.IsolatedAsyncioTestCase):
             _turn(tool_calls=[_tool_call("call-1", "web", '{"query":"current release"}')]),
             _turn(text="Grounded answer."),
         ]
-        orchestrator = object.__new__(ChatOrchestrator)
-        orchestrator.settings = SimpleNamespace(max_completion_tokens=700)
-        orchestrator.llm_client = SimpleNamespace(
+        llm = SimpleNamespace(
             provider_capabilities=SimpleNamespace(name="test"),
             complete_chat_turn=AsyncMock(side_effect=turns),
         )
-        orchestrator.tool_runner = _ToolRunner()
-        orchestrator.agent_budget = AgentBudget()
+        orchestrator = ChatOrchestrator(
+            settings=SimpleNamespace(max_completion_tokens=700), llm_client=llm, tool_runner=_ToolRunner(),
+        )
         progress = _ProgressRecorder()
 
-        text, _ = await orchestrator.run_chat_with_tools(
+        reply, _ = await orchestrator.run_chat_with_tools(
             chat_model="test-model",
             messages=[{"role": "user", "content": "What is the current release?"}],
             guild_id=None,
@@ -59,6 +57,7 @@ class OrchestratorProgressTests(unittest.IsolatedAsyncioTestCase):
             metrics=None,
             progress=progress,
         )
+        text = reply.text
 
         self.assertEqual("Grounded answer.", text)
         self.assertEqual(

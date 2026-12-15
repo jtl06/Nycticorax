@@ -269,7 +269,7 @@ async def _run_suite(
         stored_ids[attempt.attempt_id] = row_id
 
     result = await run_live_benchmark_suite(
-        execute_case=partial(execute_benchmark_case, bot, manifest),
+        execute_case=partial(execute_benchmark_case, bot.agent, manifest),
         manifest=manifest,
         mode=mode,
         case_id=case_id,
@@ -617,7 +617,7 @@ def _available_tools_for_case(
     runner = (
         fixture_tool_runner
         if case.mode == LiveBenchmarkMode.FIXTURES
-        else getattr(bot._chat_orchestrator, "tool_runner", None)
+        else bot.agent.tools
     )
     availability = getattr(getattr(runner, "executor", None), "available_tool_names", None)
     if not callable(availability):

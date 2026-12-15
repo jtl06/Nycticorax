@@ -27,8 +27,8 @@ class ActionCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_confirmation_uses_exact_interaction_identity(self) -> None:
         executor = _Executor()
         bot = SimpleNamespace(
-            _chat_orchestrator=SimpleNamespace(
-                tool_runner=SimpleNamespace(executor=executor),
+            agent=SimpleNamespace(
+                tools=SimpleNamespace(executor=executor),
             )
         )
 

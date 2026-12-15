@@ -74,8 +74,7 @@ def append_tool_outcomes(
 ) -> None:
     for outcome in outcomes:
         model_content = compact_tool_content(outcome, run.outcomes)
-        run.outcomes.append(outcome)
-        run.usage_records.extend(outcome.usage_records)
+        run.record_outcome(outcome)
         run.messages.append(
             {
                 "role": "tool",
@@ -154,11 +153,9 @@ def _fallback_outcome_rank(outcome: ToolOutcome) -> tuple[int, int, int]:
 
 def finish_run(
     run: AgentRun,
-    text: str,
-    reasoning: list[str],
     metrics: dict[str, int | str] | None,
     trace: AgentTrace,
-) -> tuple[str, list[str]]:
+) -> None:
     run.step = AgentStep.DONE
     if metrics is not None:
         metrics["agent_model_turn_count"] = run.model_turns
@@ -184,4 +181,3 @@ def finish_run(
         if run.final_failure_reason:
             metrics["agent_final_failure_reason"] = run.final_failure_reason
     write_agent_trace(metrics, trace)
-    return text, reasoning

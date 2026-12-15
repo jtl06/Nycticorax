@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import discord
 
+from nycti.agent import AgentRequest
 from nycti.chat.run_state import AgentPermissions
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
 from nycti.chat.tools.stock_workflows import parse_market_report
@@ -151,7 +152,7 @@ async def _follow_up(bot, interaction, snapshot, action: str) -> str | None:
         if not arguments:
             return "I couldn't recover that basket."
         async with asyncio.timeout(45):
-            outcome, = await bot._chat_orchestrator.tool_runner.run(
+            outcome, = await bot.agent.tools.run(
                 [LLMToolCall(uuid4().hex, "market_report", arguments)], **scope,
                 # No agent run will flush deferred tool telemetry for a button.
                 permissions=AgentPermissions(), run_id="", step_index=1,
@@ -182,11 +183,11 @@ async def _follow_up(bot, interaction, snapshot, action: str) -> str | None:
         if user.id == snapshot.source_user_id:
             prompt += "\nOriginal question: " + snapshot.prompt
         context = ["Nycti: " + snapshot.reply_text[:3000]]
-    answer, _ = await bot._generate_reply(
+    answer = await bot.agent.respond(AgentRequest(
         **scope, user_name=user.display_name, user_global_name=user.global_name or user.name,
-        prompt=prompt, context_lines=context, include_memories=False, collect_latency_debug=True,
+        prompt=prompt, context_lines=context, include_memories=False,
         image_attachment_urls=images, image_context_lines=labels,
         depth_override="deep" if action == "research" else None,
         tool_allowlist=frozenset() if action == "summary" else _READS,
-    )
-    return bot._render_discord_emojis(answer, interaction.guild)
+    ))
+    return bot._render_discord_emojis(answer.text, interaction.guild)

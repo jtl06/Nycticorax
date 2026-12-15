@@ -9,21 +9,10 @@ from nycti.chat.run_state import (
     AnswerPlan,
     AnswerProfile,
 )
+from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.schemas import (
-    ANNUAL_PERFORMANCE_TOOL_NAME,
-    BROWSER_EXTRACT_TOOL_NAME,
-    CREATE_REMINDER_TOOL_NAME,
     DEEP_RESEARCH_TOOL_NAME,
     EXTRACT_URL_TOOL_NAME,
-    GET_CHANNEL_CONTEXT_TOOL_NAME,
-    IMAGE_SEARCH_TOOL_NAME,
-    MEMORY_SEARCH_TOOL_NAME,
-    PRICE_HISTORY_TOOL_NAME,
-    PYTHON_EXEC_TOOL_NAME,
-    REPORT_RESPONSE_ISSUE_TOOL_NAME,
-    SEND_CHANNEL_MESSAGE_TOOL_NAME,
-    STOCK_QUOTE_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME,
     YOUTUBE_TRANSCRIPT_TOOL_NAME,
 )
 
@@ -34,23 +23,7 @@ DEPTH_OVERRIDE_RE = re.compile(
 )
 URL_RE = re.compile(r"https?://", re.IGNORECASE)
 YOUTUBE_URL_RE = re.compile(r"https?://(?:www\.)?(?:youtu\.be/|youtube\.com/)", re.IGNORECASE)
-READ_ONLY_TOOL_NAMES = frozenset(
-    {
-        DEEP_RESEARCH_TOOL_NAME,
-        WEB_SEARCH_TOOL_NAME,
-        STOCK_QUOTE_TOOL_NAME,
-        "market_report",
-        PRICE_HISTORY_TOOL_NAME,
-        ANNUAL_PERFORMANCE_TOOL_NAME,
-        GET_CHANNEL_CONTEXT_TOOL_NAME,
-        IMAGE_SEARCH_TOOL_NAME,
-        EXTRACT_URL_TOOL_NAME,
-        BROWSER_EXTRACT_TOOL_NAME,
-        YOUTUBE_TRANSCRIPT_TOOL_NAME,
-        PYTHON_EXEC_TOOL_NAME,
-        MEMORY_SEARCH_TOOL_NAME,
-    }
-)
+READ_ONLY_TOOL_NAMES = frozenset(spec.name for spec in TOOL_SPECS.values() if spec.read_only)
 QUICK_AGENT_BUDGET = AgentBudget(
     # Leave one recovery turn for an empty or mistaken read-tool choice. This
     # does not slow ordinary one-turn replies, and keeps a corrected grounded
@@ -96,9 +69,7 @@ def select_answer_plan(
     # explicit confirmation mints external-action capabilities. Watchlist edits
     # are separately constrained to the caller's opted-in personal settings.
     if guild_id is not None:
-        selected = selected.union({
-            CREATE_REMINDER_TOOL_NAME, REPORT_RESPONSE_ISSUE_TOOL_NAME, SEND_CHANNEL_MESSAGE_TOOL_NAME, "watchlist",
-        })
+        selected = frozenset(TOOL_SPECS)
 
     plan = AnswerPlan(
         profile=profile,

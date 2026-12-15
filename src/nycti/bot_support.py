@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
+import hashlib
 
 from nycti.chat.context import PreparedChatContext
 from nycti.formatting import format_current_datetime_context
@@ -9,6 +10,12 @@ from nycti.formatting import format_current_datetime_context
 BENCHMARK_USER_ID = 9_000_000_001
 BENCHMARK_USER_NAME = "benchmark"
 BENCHMARK_TIMEZONE_NAME = "UTC"
+
+
+def benchmark_actor_id(name: str) -> int:
+    if name.casefold() == "benchmark":
+        return BENCHMARK_USER_ID
+    return 900000000000000000 + int(hashlib.sha256(name.casefold().encode()).hexdigest()[:8], 16)
 
 
 def select_human_mentioned_user_ids(

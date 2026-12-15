@@ -81,7 +81,7 @@ def collect_resource_profile(bot: Any) -> dict[str, object]:
     workers = {
         "memory": bot._background_memory_writer._jobs,
         "emoji": bot._emoji_learner.jobs,
-        "telemetry": bot._chat_orchestrator.telemetry_writer._jobs,
+        "telemetry": bot.agent.orchestrator.telemetry_writer._jobs,
     }
     if bot._background_procedure_learner is not None:
         workers["procedures"] = bot._background_procedure_learner._jobs

@@ -1,5 +1,4 @@
 from dataclasses import replace
-from types import SimpleNamespace
 import unittest
 
 from nycti.live_benchmark_discord import build_live_benchmark_message_context
@@ -8,7 +7,6 @@ from nycti.live_benchmarks import (
     _case_with_scenario_history, evaluate_live_benchmark, load_live_benchmark_manifest,
     run_live_benchmark_suite,
 )
-from nycti.message_context import MessageContextCollector
 
 
 class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -31,13 +29,8 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
             load_live_benchmark_manifest().get_case("fixture-badbot-basket-3"),
             [("Nycti", result.direct_reply, metrics[RECEIPTS_KEY])],
         )
-        template = MessageContextCollector(
-            bot=SimpleNamespace(cached_messages=[]), channel_context_limit=12,
-            max_reply_chain_depth=3, max_linked_message_count=3,
-            max_context_image_count=3, anchor_context_per_side=1,
-        )
         context = await build_live_benchmark_message_context(
-            case, template_collector=template, now=LIVE_BENCHMARK_FIXTURE_NOW,
+            case, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,
         )
         self.assertIn('"requested_symbols": ["NVDA", "AMD", "MU"]', " ".join(context.context_lines))
         self.assertIn("public market report receipt", " ".join(context.context_lines))
@@ -90,17 +83,12 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
             f"- {symbol}: $100.00 | +1.00% vs close $99.01 | overnight market " + " " * 30
             for symbol in symbols
         )
-        template = MessageContextCollector(
-            bot=SimpleNamespace(cached_messages=[]), channel_context_limit=12,
-            max_reply_chain_depth=3, max_linked_message_count=3,
-            max_context_image_count=3, anchor_context_per_side=1,
-        )
         case = load_live_benchmark_manifest().get_case("fixture-badbot-basket-3")
         for author in ("Nycti", "Member A"):
             replay = _case_with_scenario_history(case, [(author, report)])
             self.assertIn("MSFT", replay.discord.recent_messages[-1].content)
             context = await build_live_benchmark_message_context(
-                replay, template_collector=template, now=LIVE_BENCHMARK_FIXTURE_NOW,
+                replay, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,
             )
             lines = "\n".join(context.context_lines)
             if author == "Nycti":

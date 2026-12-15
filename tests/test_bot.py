@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from nycti.discord.reply_delivery import send_message_reply_chunks
 
-from nycti.chat.run_state import AnswerProfile, EvidenceMode
+from nycti.agent import Agent, AgentRequest, ReplayContext
+from nycti.bot_support import BENCHMARK_USER_ID, build_isolated_benchmark_context
+from nycti.chat.run_state import AgentReply, AnswerProfile, EvidenceMode, StopReason
 from nycti.discord.core import (
     format_runtime_preference_status,
     register_core_commands,
@@ -41,64 +43,41 @@ from nycti.formatting import (
 )
 
 
+def _test_agent():
+    async def answer(**kwargs):
+        return AgentReply("benchmark answer", kwargs["metrics"], StopReason.FINAL_TEXT, "success"), []
+
+    return Agent(
+        settings=SimpleNamespace(openai_chat_model="test-chat", openai_memory_model="test-memory",
+                                 openai_vision_model=None, channel_context_limit=10, discord_admin_user_id=None),
+        database=SimpleNamespace(session=Mock()), context_builder=SimpleNamespace(prepare=AsyncMock()),
+        vision=SimpleNamespace(), orchestrator=SimpleNamespace(run_chat_with_tools=AsyncMock(side_effect=answer)),
+        emoji_prompt=Mock(return_value=""),
+    )
+
+
 class BotUtilitiesTests(unittest.TestCase):
     def test_isolated_benchmark_reply_uses_no_discord_context_or_memory_side_effects(self) -> None:
-        from nycti.bot import BENCHMARK_USER_ID, NyctiBot
-        from nycti.bot_support import build_isolated_benchmark_context
-
-        bot = object.__new__(NyctiBot)
-        bot.settings = SimpleNamespace(
-            openai_chat_model="test-chat",
-            openai_memory_model="test-memory",
-            openai_vision_model=None,
-            channel_context_limit=10,
+        agent = _test_agent()
+        agent.database.session.side_effect = AssertionError("benchmark opened a database session")
+        context = build_isolated_benchmark_context(
+            now=datetime(2026, 7, 10, 15, 30, tzinfo=timezone.utc),
+            personal_profile_block="- Prefers concise replies.",
+            memories_block="- [private; preference] Uses Helix.",
         )
-        bot.database = SimpleNamespace(
-            session=Mock(side_effect=AssertionError("benchmark opened a database session"))
+        request = AgentRequest(
+            guild_id=111, channel_id=222, user_id=333, user_name="Real User", user_global_name="Real Global Name",
+            prompt="Latest LumenOS release?", context_lines=["private Discord history"],
+            image_context_lines=["private image context"], source_message_id=444, mentioned_user_ids=[555],
+            replay=ReplayContext(context, ("[reply depth 1] [2026-07-10 15:29 UTC] MemberA: synthetic reply",)),
         )
-        bot._chat_context_builder = SimpleNamespace(
-            prepare=AsyncMock(side_effect=AssertionError("benchmark loaded user context"))
-        )
-        bot._vision_context_service = SimpleNamespace()
-        bot._chat_orchestrator = SimpleNamespace(
-            run_chat_with_tools=AsyncMock(return_value=("benchmark answer", []))
-        )
-        bot._background_memory_writer = SimpleNamespace(schedule=Mock())
-
-        with patch("nycti.bot.get_system_prompt", return_value="system prompt"):
-            reply, metrics = asyncio.run(
-                bot._generate_reply(
-                    guild_id=111,
-                    channel_id=222,
-                    user_id=333,
-                    user_name="Real User",
-                    user_global_name="Real Global Name",
-                    prompt="Latest LumenOS release?",
-                    context_lines=["private Discord history"],
-                    image_attachment_urls=[],
-                    image_context_lines=["private image context"],
-                    source_message_id=444,
-                    mentioned_user_ids=[555],
-                    collect_latency_debug=True,
-                    isolated_benchmark=True,
-                    isolated_benchmark_now=datetime(2026, 7, 10, 15, 30, tzinfo=timezone.utc),
-                    isolated_benchmark_context=build_isolated_benchmark_context(
-                        now=datetime(2026, 7, 10, 15, 30, tzinfo=timezone.utc),
-                        personal_profile_block="- Prefers concise replies.",
-                        memories_block="- [private; preference] Uses Helix.",
-                    ),
-                    isolated_benchmark_context_lines=[
-                        "[reply depth 1] [2026-07-10 15:29 UTC] MemberA: synthetic reply"
-                    ],
-                )
-            )
-
-        self.assertEqual("benchmark answer", reply)
-        self.assertEqual("yes", metrics["benchmark_isolated"] if metrics else None)
-        bot.database.session.assert_not_called()
-        bot._chat_context_builder.prepare.assert_not_awaited()
-        bot._background_memory_writer.schedule.assert_not_called()
-        call = bot._chat_orchestrator.run_chat_with_tools.await_args.kwargs
+        reply = asyncio.run(agent.respond(request))
+        self.assertEqual("benchmark answer", reply.text)
+        self.assertEqual("yes", reply.metrics["benchmark_isolated"])
+        agent.database.session.assert_not_called()
+        agent.context_builder.prepare.assert_not_awaited()
+        agent.emoji_prompt.assert_not_called()
+        call = agent.orchestrator.run_chat_with_tools.await_args.kwargs
         self.assertIsNone(call["guild_id"])
         self.assertIsNone(call["channel_id"])
         self.assertEqual(BENCHMARK_USER_ID, call["user_id"])
@@ -118,70 +97,25 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertIn("MemberA: synthetic reply", rendered_prompt)
 
     def test_reply_generation_does_not_schedule_memory_before_delivery(self) -> None:
-        from nycti.bot import NyctiBot
-
-        class SessionContext:
-            def __init__(self, session: object) -> None:
-                self.session = session
-
-            async def __aenter__(self) -> object:
-                return self.session
-
-            async def __aexit__(self, *_args: object) -> None:
-                return None
-
+        from contextlib import asynccontextmanager
         session = SimpleNamespace(commit=AsyncMock())
-        prepared_context = SimpleNamespace(
-            current_datetime_text="Friday, July 10, 2026",
-            memories_block="(none)",
-            personal_profile_block="(none)",
-            channel_alias_block="(none configured)",
-            member_alias_block="(none matched)",
-            mentioned_user_memories_block="(none)",
-            memory_enabled=False,
-            retrieved_memories=[],
-            memory_retrieval_ms=0,
-        )
-        bot = object.__new__(NyctiBot)
-        bot.settings = SimpleNamespace(
-            openai_chat_model="test-chat",
-            openai_memory_model="test-memory",
-            openai_vision_model=None,
-            channel_context_limit=10,
-            discord_admin_user_id=None,
-        )
-        bot.database = SimpleNamespace(session=Mock(return_value=SessionContext(session)))
-        bot._chat_context_builder = SimpleNamespace(
-            prepare=AsyncMock(return_value=prepared_context)
-        )
-        bot._vision_context_service = SimpleNamespace()
-        bot._chat_orchestrator = SimpleNamespace(
-            run_chat_with_tools=AsyncMock(return_value=("benchmark answer", []))
-        )
-        bot._background_memory_writer = SimpleNamespace(schedule=Mock())
 
-        with patch("nycti.bot.get_system_prompt", return_value="system prompt"):
-            asyncio.run(
-                bot._generate_reply(
-                    guild_id=111,
-                    channel_id=222,
-                    user_id=333,
-                    user_name="Real User",
-                    user_global_name="Real User",
-                    prompt="fixture request",
-                    context_lines=[],
-                    image_attachment_urls=[],
-                    image_context_lines=[],
-                    source_message_id=None,
-                    include_memories=False,
-                )
-            )
+        @asynccontextmanager
+        async def transaction():
+            yield session
 
-        bot.database.session.assert_called_once_with()
-        bot._chat_context_builder.prepare.assert_awaited_once()
+        agent = _test_agent()
+        agent.database.session.return_value = transaction()
+        agent.context_builder.prepare.return_value = build_isolated_benchmark_context()
+        asyncio.run(agent.respond(AgentRequest(
+            guild_id=111, channel_id=222, user_id=333, user_name="Real User", user_global_name="Real User",
+            prompt="fixture request", include_memories=False,
+        )))
+        agent.database.session.assert_called_once_with()
+        agent.context_builder.prepare.assert_awaited_once()
         session.commit.assert_awaited_once_with()
-        bot._background_memory_writer.schedule.assert_not_called()
-        call = bot._chat_orchestrator.run_chat_with_tools.await_args.kwargs
+        agent.emoji_prompt.assert_called_once()
+        call = agent.orchestrator.run_chat_with_tools.await_args.kwargs
         self.assertEqual(EvidenceMode.INTERNAL, call["evidence_mode"])
 
     def test_successful_tool_run_is_queued_for_procedure_learning(self) -> None:
@@ -692,7 +626,7 @@ class BotUtilitiesTests(unittest.TestCase):
                     return_value=(["recent context"], [], [], [])
                 )
             ),
-            _generate_reply=AsyncMock(return_value=("answer", None)),
+            agent=SimpleNamespace(respond=AsyncMock(return_value=AgentReply("answer", None, StopReason.FINAL_TEXT, "success"))),
             _render_discord_emojis=Mock(side_effect=lambda text, _guild: text),
             _background_memory_writer=SimpleNamespace(schedule=Mock(side_effect=lambda **_: events.append("memory"))),
             _background_procedure_learner=SimpleNamespace(schedule_from_metrics=Mock()),

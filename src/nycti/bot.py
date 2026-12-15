@@ -3,32 +3,15 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
-import time
 from datetime import datetime, timedelta, timezone
 
 import discord
 from discord.ext import commands
 
-from nycti.channel_aliases import ChannelAliasService
 from nycti.changelog_service import ChangelogService
-from nycti.chat.context_session import prepare_chat_context
 from nycti.db.backup_worker import SQLiteBackupWorker
-from nycti.chat.context import (
-    ChatContextBuilder,
-    PreparedChatContext,
-    build_user_prompt,
-    required_watchlist_symbols_for_request,
-)
-from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AnswerProfile, EvidenceMode
-from nycti.chat.tool_runner import ToolRunner
-from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
-from nycti.browser import BrowserClient
-from nycti.bot_support import (
-    BENCHMARK_USER_ID,
-    BENCHMARK_USER_NAME,
-    build_isolated_benchmark_context,
-)
+from nycti.chat.run_state import AnswerProfile
+from nycti.runtime import build_agent
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.debug_summary import DAILY_LOG_SUMMARY_CHECK_SECONDS, post_daily_logs_summary_if_due
@@ -55,52 +38,26 @@ from nycti.feedback import (
     handle_bad_bot_feedback,
     prune_expired_response_diagnostics,
 )
-from nycti.formatting import (
-    NO_IMAGE_ANALYSIS,
-    append_debug_block,
-    build_multimodal_user_content,
-    format_discord_message_link,
-    format_memory_debug_block,
-    format_thinking_block,
-    render_custom_emoji_aliases,
-    should_include_images_in_chat_request,
-    strip_think_blocks,
-)
+from nycti.formatting import format_discord_message_link, render_custom_emoji_aliases
 from nycti.llm.client import OpenAIClient
 from nycti.live_benchmark_storage import prune_expired_live_benchmark_attempts
-from nycti.member_aliases import MemberAliasService
 from nycti.message_context import MessageContextCollector
 from nycti.memory.background import BackgroundMemoryWriter
 from nycti.memory.maintenance import repair_memory_store
-from nycti.memory.service import MemoryService
-from nycti.prompts import get_system_prompt
 from nycti.emoji_catalog import EmojiCatalog, guild_replacements
 from nycti.emoji_learning import EmojiLearner
 from nycti.emoji_backfill import EmojiHistoryBackfill
-from nycti.procedures import BackgroundProcedureLearner, ProcedureMemoryService
-from nycti.progress import ResponseProgressReporter
+from nycti.procedures import BackgroundProcedureLearner
 from nycti.request_control import ActiveRequestRegistry
-from nycti.reminders.service import ReminderService
-from nycti.tavily.client import TavilyClient
-from nycti.timing import elapsed_ms
-from nycti.twelvedata.client import TwelveDataClient
-from nycti.yahoo import YahooFinanceClient
 from nycti.usage import (
     prune_action_idempotency_before,
     prune_agent_telemetry_before,
     prune_message_debug_events_before,
     prune_usage_events_before,
     record_message_debug_stats,
-    record_usage,
 )
-from nycti.vision import VisionContextService
-from nycti.youtube import YouTubeTranscriptClient
 
 LOGGER = logging.getLogger(__name__)
-MAX_REPLY_CHAIN_DEPTH = 3
-MAX_LINKED_MESSAGE_COUNT = 3
-MAX_CONTEXT_IMAGE_COUNT = 3
-MAX_ANCHOR_CONTEXT_PER_SIDE = 1
 TYPING_HEARTBEAT_SECONDS = 8.0
 USAGE_EVENTS_RETENTION_DAYS = 7
 DELIVERED_REMINDER_RETENTION_DAYS = 30
@@ -160,16 +117,6 @@ class NyctiBot(commands.Bot):
         settings: Settings,
         database: Database,
         llm_client: OpenAIClient,
-        market_data_client: TwelveDataClient,
-        tavily_client: TavilyClient,
-        yahoo_finance_client: YahooFinanceClient | None = None,
-        browser_client: BrowserClient | None = None,
-        youtube_client: YouTubeTranscriptClient | None = None,
-        memory_service: MemoryService,
-        channel_alias_service: ChannelAliasService,
-        member_alias_service: MemberAliasService,
-        reminder_service: ReminderService,
-        procedure_memory_service: ProcedureMemoryService | None = None,
     ) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
@@ -188,56 +135,31 @@ class NyctiBot(commands.Bot):
         self._emoji_learner = EmojiLearner(self)
         self._emoji_backfill = EmojiHistoryBackfill(self)
         self.llm_client = llm_client
-        self.market_data_client = market_data_client
-        self.tavily_client = tavily_client
-        self.memory_service = memory_service
-        self.channel_alias_service = channel_alias_service
-        self.member_alias_service = member_alias_service
-        self.reminder_service = reminder_service
-        self.procedure_memory_service = procedure_memory_service
+        self.agent = build_agent(settings=settings, database=database, llm_client=llm_client, discord_client=self)
+        context = self.agent.context_builder
+        self.memory_service = context.memory_service
+        self.channel_alias_service = context.channel_alias_service
+        self.member_alias_service = context.member_alias_service
+        self.procedure_memory_service = context.procedure_memory_service
+        self.reminder_service = self.agent.tools.executor.reminder_service
         self._active_requests = ActiveRequestRegistry()
         self._reply_cooldowns: dict[tuple[int, int, int, str], float] = {}
         self._live_benchmark_lock = asyncio.Lock()
-        self._chat_orchestrator = ChatOrchestrator(
-            settings=settings,
-            database=database,
-            llm_client=llm_client,
-            market_data_client=market_data_client,
-            yahoo_finance_client=yahoo_finance_client,
-            tavily_client=tavily_client,
-            browser_client=browser_client,
-            youtube_client=youtube_client,
-            memory_service=memory_service,
-            channel_alias_service=channel_alias_service,
-            reminder_service=reminder_service,
-            bot=self,
-        )
-        self._chat_context_builder = ChatContextBuilder(
-            memory_service=memory_service,
-            channel_alias_service=channel_alias_service,
-            member_alias_service=member_alias_service,
-            procedure_memory_service=procedure_memory_service,
-        )
         self._message_context_collector = MessageContextCollector(
             bot=self,
             channel_context_limit=self.settings.channel_context_limit,
-            max_reply_chain_depth=MAX_REPLY_CHAIN_DEPTH,
-            max_linked_message_count=MAX_LINKED_MESSAGE_COUNT,
-            max_context_image_count=MAX_CONTEXT_IMAGE_COUNT,
-            anchor_context_per_side=MAX_ANCHOR_CONTEXT_PER_SIDE,
         )
-        self._vision_context_service = VisionContextService(settings, llm_client)
         self._background_memory_writer = BackgroundMemoryWriter(
             settings=settings,
             database=database,
-            memory_service=memory_service,
+            memory_service=self.memory_service,
         )
         self._background_procedure_learner = (
             BackgroundProcedureLearner(
                 database=database,
-                service=procedure_memory_service,
+                service=self.procedure_memory_service,
             )
-            if procedure_memory_service is not None
+            if self.procedure_memory_service is not None
             else None
         )
         self._changelog_service = ChangelogService(
@@ -273,7 +195,7 @@ class NyctiBot(commands.Bot):
     async def setup_hook(self) -> None:
         self.add_view(reply_view(list(LABELS), persistent=True))
         if self._market_policy_warmup_task is None:
-            client = self._chat_orchestrator.tool_runner.executor.market_page_client
+            client = self.agent.tools.executor.market_page_client
             self._market_policy_warmup_task = asyncio.create_task(client.warmup())
         await self.database.init_models()
         self._sqlite_backup_worker.start()
@@ -331,9 +253,7 @@ class NyctiBot(commands.Bot):
             with suppress(asyncio.CancelledError):
                 await self._daily_log_summary_task
             self._daily_log_summary_task = None
-        telemetry_writer = getattr(self._chat_orchestrator, "telemetry_writer", None)
-        if telemetry_writer is not None:
-            await telemetry_writer.close()
+        await self.agent.close()
         await super().close()
 
     async def _run_reminder_poll_loop(self) -> None:
@@ -714,273 +634,9 @@ class NyctiBot(commands.Bot):
         else:
             await reply("I couldn't capture a `plsfix` diagnostics bundle.")
 
-    async def _generate_reply(
-        self,
-        *,
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        user_name: str,
-        user_global_name: str,
-        prompt: str,
-        context_lines: list[str],
-        image_attachment_urls: list[str],
-        image_context_lines: list[str],
-        source_message_id: int | None,
-        request_started_at: float | None = None,
-        depth_override: AnswerProfile | str | None = None,
-        mentioned_user_ids: list[int] | None = None,
-        collect_latency_debug: bool = False,
-        collect_memory_debug: bool = False,
-        show_think_enabled: bool = False,
-        include_memories: bool = True,
-        tool_runner: ToolRunner | None = None,
-        isolated_benchmark: bool = False,
-        isolated_benchmark_now: datetime | None = None,
-        isolated_benchmark_context: PreparedChatContext | None = None,
-        isolated_benchmark_context_lines: list[str] | None = None,
-        tool_allowlist: frozenset[str] | None = None,
-        progress: ResponseProgressReporter | None = None,
-    ) -> tuple[str, dict[str, int | str] | None]:
-        reply_started_at = time.perf_counter()
-        metrics: dict[str, int | str] | None = {} if collect_latency_debug else None
-        selected_chat_model = self.settings.openai_chat_model
-        vision_context_block = NO_IMAGE_ANALYSIS
-        vision_task: asyncio.Task | None = None
-        use_direct_chat_vision = should_include_images_in_chat_request(
-            image_attachment_urls,
-            vision_model=self.settings.openai_vision_model,
-            vision_context_block=vision_context_block,
-            chat_model=selected_chat_model,
-        )
-        if (
-            image_attachment_urls
-            and self.settings.openai_vision_model
-            and not use_direct_chat_vision
-        ):
-            vision_task = asyncio.create_task(
-                self._vision_context_service.build_context(
-                    prompt=prompt,
-                    image_attachment_urls=image_attachment_urls,
-                    image_context_lines=image_context_lines,
-                )
-            )
-        if metrics is not None:
-            metrics["chat_model"] = self.settings.openai_chat_model
-            metrics["memory_model"] = self.settings.openai_memory_model
-            metrics["vision_model"] = self.settings.openai_vision_model or "(none)"
-            metrics["active_chat_model"] = selected_chat_model
-            metrics["image_attachment_count"] = len(image_attachment_urls)
-        effective_guild_id = None if isolated_benchmark else guild_id
-        effective_channel_id = None if isolated_benchmark else channel_id
-        effective_user_id = BENCHMARK_USER_ID if isolated_benchmark else user_id
-        effective_source_message_id = None if isolated_benchmark else source_message_id
-        effective_user_name = BENCHMARK_USER_NAME if isolated_benchmark else user_name
-        effective_user_global_name = BENCHMARK_USER_NAME if isolated_benchmark else user_global_name
-        effective_context_lines = (
-            list(isolated_benchmark_context_lines or ())
-            if isolated_benchmark
-            else context_lines
-        )
-        context_block = (
-            "\n".join(
-                effective_context_lines[-self.settings.channel_context_limit :]
-            )
-            or "(no recent context)"
-        )
-        image_context_block = (
-            "\n".join(image_context_lines) or "(included image)"
-            if image_attachment_urls
-            else "(no included images)"
-        )
-        if isolated_benchmark:
-            prepared_context = isolated_benchmark_context or build_isolated_benchmark_context(
-                now=isolated_benchmark_now
-            )
-            if metrics is not None:
-                metrics["benchmark_isolated"] = "yes"
-                metrics["memory_retrieval_ms"] = 0
-                metrics["chat_commit_ms"] = 0
-        else:
-            prepared_context = await prepare_chat_context(
-                self._chat_context_builder, self.database,
-                guild_id=guild_id,
-                user_id=user_id,
-                prompt=prompt,
-                context_text=context_block,
-                include_memories=include_memories,
-                mentioned_user_ids=mentioned_user_ids or [],
-                now=datetime.now(timezone.utc),
-                timing_metrics=metrics,
-            )
-        if vision_task is not None:
-            vision_wait_started_at = time.perf_counter()
-            vision_result = await vision_task
-            if metrics is not None:
-                metrics["vision_wait_ms"] = elapsed_ms(vision_wait_started_at)
-            vision_context_block = vision_result.text
-            if vision_result.usage is not None:
-                async with self.database.session() as session:
-                    await record_usage(
-                        session,
-                        usage=vision_result.usage,
-                        guild_id=effective_guild_id,
-                        channel_id=effective_channel_id,
-                        user_id=effective_user_id,
-                    )
-                    await session.commit()
-            if metrics is not None and vision_result.elapsed_ms > 0:
-                metrics["vision_summary_ms"] = vision_result.elapsed_ms
-        prompt_format_started_at = time.perf_counter()
-        user_prompt_text = build_user_prompt(
-            user_name=effective_user_name,
-            user_id=effective_user_id,
-            user_global_name=effective_user_global_name,
-            owner_context="" if isolated_benchmark else self._owner_context(user_id),
-            current_datetime_text=prepared_context.current_datetime_text,
-            prompt=prompt,
-            context_block=context_block,
-            extended_context_block=(
-                ""
-                if isolated_benchmark
-                else f"(not requested yet; use `{GET_CHANNEL_CONTEXT_TOOL_NAME}` if older Discord context is needed)"
-            ),
-            image_context_block=image_context_block,
-            vision_context_block=vision_context_block,
-            personal_profile_block=prepared_context.personal_profile_block,
-            memories_block=prepared_context.memories_block,
-            channel_alias_block=prepared_context.channel_alias_block,
-            member_alias_block=prepared_context.member_alias_block,
-            mentioned_user_memories_block=prepared_context.mentioned_user_memories_block,
-            memory_snapshot_block=getattr(prepared_context, "memory_snapshot_block", ""),
-            procedure_memory_block=getattr(
-                prepared_context,
-                "procedure_memory_block",
-                "",
-            ),
-            market_watchlist_block=getattr(
-                prepared_context,
-                "market_watchlist_block",
-                "",
-            ),
-        )
-        if metrics is not None:
-            metrics["ctx_prompt_ms"] = elapsed_ms(prompt_format_started_at)
-            metrics["memory_snapshot_chars"] = len(
-                getattr(prepared_context, "memory_snapshot_block", "")
-            )
-            metrics["memory_snapshot_source_count"] = (
-                getattr(prepared_context, "memory_snapshot_source_count", 0)
-            )
-            procedure_ids = getattr(prepared_context, "procedure_memory_ids", ())
-            metrics["procedure_memory_count"] = len(procedure_ids)
-            metrics["procedure_memory_ids"] = ", ".join(
-                str(value) for value in procedure_ids
-            )
-            metrics["procedure_memory_chars"] = len(
-                getattr(prepared_context, "procedure_memory_block", "")
-            )
-        use_chat_model_image_input = should_include_images_in_chat_request(
-            image_attachment_urls,
-            vision_model=self.settings.openai_vision_model,
-            vision_context_block=vision_context_block,
-            chat_model=selected_chat_model,
-        )
-        chat_image_inputs = (
-            await self._vision_context_service.prepare_image_inputs_for_model(
-                model=selected_chat_model,
-                image_urls=image_attachment_urls,
-            )
-            if use_chat_model_image_input
-            else []
-        )
-        message_content = (
-            build_multimodal_user_content(user_prompt_text, chat_image_inputs)
-            if use_chat_model_image_input
-            else user_prompt_text
-        )
-        system_prompt = get_system_prompt()
-        catalog = getattr(self, "emoji_catalog", None)
-        if catalog is not None and not isolated_benchmark and effective_guild_id:
-            emoji_guild = self.get_guild(effective_guild_id)
-            if emoji_guild is not None:
-                system_prompt += catalog.prompt(emoji_guild, f"{prompt}\n{context_block}")
-        messages: list[dict[str, object]] = [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": message_content,
-            },
-        ]
-        text, reasoning_parts = await self._chat_orchestrator.run_chat_with_tools(
-            chat_model=selected_chat_model,
-            messages=messages,
-            guild_id=effective_guild_id,
-            channel_id=effective_channel_id,
-            user_id=effective_user_id,
-            source_message_id=effective_source_message_id,
-            request_text=prompt,
-            request_context_text=context_block,
-            market_watchlist_symbols=getattr(
-                prepared_context,
-                "market_watchlist_symbols",
-                (),
-            ),
-            required_quote_symbols=required_watchlist_symbols_for_request(
-                prompt,
-                getattr(prepared_context, "market_watchlist_symbols", ()),
-            ),
-            metrics=metrics,
-            tool_runner=tool_runner,
-            depth_override=depth_override,
-            request_started_at=request_started_at,
-            evidence_mode=EvidenceMode.CITED if isolated_benchmark else EvidenceMode.INTERNAL,
-            tool_allowlist=tool_allowlist,
-            progress=progress,
-        )
-        text = strip_think_blocks(text)
-        if not text:
-            text = "I didn't get enough signal there. Try asking again with a little more detail."
-        if show_think_enabled and reasoning_parts:
-            thinking_block = format_thinking_block(reasoning_parts)
-            if thinking_block:
-                text = append_debug_block(text, thinking_block, limit=None)
-        if collect_memory_debug:
-            text = append_debug_block(
-                text,
-                format_memory_debug_block(
-                    memory_enabled=prepared_context.memory_enabled,
-                    memory_retrieval_ms=prepared_context.memory_retrieval_ms,
-                    embedding_model=self.settings.openai_embedding_model,
-                    embedding_api_key_mode=(
-                        "separate-configured"
-                        if self.settings.openai_embedding_api_key
-                        else "inherits-openai-api-key"
-                    ),
-                    embedding_base_url_mode=(
-                        "separate-configured"
-                        if self.settings.openai_embedding_base_url
-                        else (
-                            "openai-default"
-                            if self.settings.openai_embedding_api_key or not self.settings.openai_base_url
-                            else "shared-openai-base-url"
-                        )
-                    ),
-                    memories=prepared_context.retrieved_memories,
-                ),
-                limit=None,
-        )
-        if metrics is not None:
-            metrics["reply_generation_ms"] = elapsed_ms(reply_started_at)
-        return text, metrics
-
-    def _owner_context(self, user_id: int) -> str:
-        owner_id = self.settings.discord_admin_user_id
-        if owner_id is None:
-            return "No owner/admin user ID is configured."
-        if user_id == owner_id:
-            return f"Current user is the configured bot owner/admin (Discord user ID {owner_id})."
-        return f"Configured bot owner/admin Discord user ID: {owner_id}. Current user is not the owner/admin."
+    def emoji_prompt(self, guild_id: int, text: str) -> str:
+        guild = self.get_guild(guild_id)
+        return self.emoji_catalog.prompt(guild, text) if guild else ""
 
     def _render_discord_emojis(self, text: str, guild: discord.Guild | None) -> str:
         if guild is None:

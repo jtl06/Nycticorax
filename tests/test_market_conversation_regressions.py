@@ -1,25 +1,22 @@
 """Offline execution contracts for the same scenarios used by paid live runs."""
 from dataclasses import replace
 import json
-import time
-from types import SimpleNamespace
 import unittest
 
+from nycti.agent import Agent
 from nycti.agent_trace import AgentTrace
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentBudget, AgentPermissions, AgentRun
+from nycti.chat.run_state import AgentPermissions, AgentRun
 from nycti.chat.loop_messages import append_tool_outcomes
 from nycti.config import Settings
-from nycti.live_benchmark_discord import build_live_benchmark_message_context
-from nycti.live_benchmark_scenarios import benchmark_actor_id
+from nycti.live_benchmark_discord import execute_benchmark_case
+from nycti.bot_support import benchmark_actor_id
 from nycti.live_benchmarks import (
-    LIVE_BENCHMARK_FIXTURE_NOW,
     LiveBenchmarkExecution, build_live_benchmark_fixture_tool_runner,
     evaluate_live_benchmark, load_live_benchmark_manifest, run_live_benchmark_suite,
 )
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage
-from nycti.message_context import MessageContextCollector
 
 
 class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
@@ -37,14 +34,27 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
             "fixture-competing-reports-2": ["MU", "INTC"],
             "fixture-competing-reports-4": ["NVDA", "AMD"],
         }
-        template = MessageContextCollector(bot=SimpleNamespace(cached_messages=[]), channel_context_limit=12,
-            max_reply_chain_depth=3, max_linked_message_count=3, max_context_image_count=3,
-            anchor_context_per_side=1)
         async def execute(case):
-            started = time.perf_counter()
-            ctx = await build_live_benchmark_message_context(case, template_collector=template,
-                                                            now=LIVE_BENCHMARK_FIXTURE_NOW)
-            context = "\n".join(ctx.context_lines)
+            actor_id = benchmark_actor_id(case.discord.requester)
+            calls = []
+            class ScriptedModel:
+                async def complete_chat_turn(self, **kwargs):
+                    calls.append(kwargs)
+                    if case.case_id == "fixture-competing-reports-3":
+                        return turn(text="4")
+                    return turn(tool_calls=[LLMToolCall(id=case.case_id, name="market_report",
+                        arguments=json.dumps({"symbols": selected[case.case_id], "session": "latest",
+                                              "finish": True, "view": None, "period": None}))])
+            settings = Settings(discord_token="fixture", openai_api_key="fixture",
+                                database_url="sqlite+aiosqlite:///:memory:", openai_chat_model="fixture")
+            agent = Agent(
+                settings=settings, database=None, context_builder=None, vision=None,
+                orchestrator=ChatOrchestrator(settings=settings, llm_client=ScriptedModel(), tool_runner=None),
+            )
+            execution = await execute_benchmark_case(agent, manifest, case)
+            self.assertEqual(1, len(calls))
+            context = calls[0]["messages"][1]["content"]
+            self.assertIn(f"Current user: {case.discord.requester} (id={actor_id})", context)
             if case.scenario_reply_turn:
                 self.assertIn("[reply depth 1]", context)
                 self.assertIn('"requested_symbols": ["NVDA", "AMD"]', context)
@@ -57,32 +67,9 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("MemberB", case.discord.requester)
                 self.assertIn('NVDA', case.discord.reply_chain[0].content)
                 self.assertNotIn("MU", case.discord.reply_chain[0].content)
-            actor_id = benchmark_actor_id(case.discord.requester)
-            calls = []
-            class ScriptedModel:
-                async def complete_chat_turn(self, **kwargs):
-                    calls.append(kwargs)
-                    if case.case_id == "fixture-competing-reports-3":
-                        return turn(text="4")
-                    return turn(tool_calls=[LLMToolCall(id=case.case_id, name="market_report",
-                        arguments=json.dumps({"symbols": selected[case.case_id], "session": "latest",
-                                              "finish": True, "view": None, "period": None}))])
-            orchestrator = object.__new__(ChatOrchestrator)
-            orchestrator.settings = Settings(discord_token="fixture", openai_api_key="fixture",
-                                             database_url="sqlite+aiosqlite:///:memory:")
-            orchestrator.llm_client = ScriptedModel()
-            orchestrator.tool_runner = build_live_benchmark_fixture_tool_runner(case.tool_fixtures,
-                market_watchlist_symbols=tuple(case.context.market_watchlist.split(", ")) if case.context.market_watchlist else ())
-            orchestrator.agent_budget = AgentBudget()
-            metrics = {}
-            answer, _ = await orchestrator.run_chat_with_tools(chat_model="fixture",
-                messages=[{"role": "user", "content": context}, {"role": "user", "content": case.prompt}],
-                guild_id=None, channel_id=None, user_id=actor_id, source_message_id=None,
-                request_text=case.prompt, metrics=metrics)
-            metrics["reply_generation_ms"] = round((time.perf_counter() - started) * 1000)
-            self.assertEqual(1, len(calls))
-            seen.append((case.case_id, actor_id, answer))
-            return LiveBenchmarkExecution(answer=answer, metrics=metrics)
+            seen.append((case.case_id, actor_id, execution.answer))
+            return execution
+
         result = await run_live_benchmark_suite(execute_case=execute, manifest=replace(manifest, cases=cases),
                                                mode="fixtures", repeats=1)
         self.assertEqual(7, result.count("pass"), [attempt.evaluation.failed_checks for attempt in result.attempts])

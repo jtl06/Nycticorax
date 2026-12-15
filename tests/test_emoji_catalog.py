@@ -165,7 +165,7 @@ class EmojiImportTests(unittest.IsolatedAsyncioTestCase):
         self.executor = ActionToolMixin()
         self.executor.bot = self.bot
         self.executor.action_confirmations = self.store
-        self.bot._chat_orchestrator = SimpleNamespace(tool_runner=SimpleNamespace(executor=self.executor))
+        self.bot.agent = SimpleNamespace(tools=SimpleNamespace(executor=self.executor))
 
     async def propose(self):
         return await self.store.propose(

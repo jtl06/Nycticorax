@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-14 - Shared agent runtime
+- Run Discord replies, smoke checks and benchmarks through the same Python agent. Preserve synthetic speakers across replay turns.
+- Define tool handlers, availability and read-only eligibility in the registry. Keep feedback receipts local to each reply.
+- Reuse evidence across answer checks and source buttons. Count timestamped stocks per quote batch, not per trading session.
+- Cancel parallel image analysis when context preparation fails.
+
 ## 2026-12-13 - Simplify the agent and application runtime
 - Share provider transport, research deadlines and usage accounting across equivalent request paths.
 - Reuse tool argument limits in model schemas and validation.

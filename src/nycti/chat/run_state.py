@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 if TYPE_CHECKING:
+    from nycti.chat.evidence import EvidenceLedger
     from nycti.llm.types import LLMUsage
 
 
@@ -49,6 +50,19 @@ class CorrectionKind(StrEnum):
     DUPLICATE_TOOL = "duplicate_tool"
     EMPTY_TURN = "empty_turn"
     ANSWER_REPAIR = "answer_repair"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class AgentReply:
+    """Completed foreground run. Diagnostics and steps are internal, not public reply content."""
+    text: str
+    metrics: dict[str, int | str] | None
+    stop_reason: StopReason
+    status: str
+    usage: tuple[LLMUsage, ...] = ()
+    steps: tuple[AgentStepRecord, ...] = ()
+    sources: tuple[str, ...] = ()
+    correction_context: bool = False
 
 
 @dataclass(slots=True)
@@ -169,6 +183,21 @@ class AgentRun:
     usage_records: list[LLMUsage] = field(default_factory=list)
     final_status: str = "running"
     final_failure_reason: str = ""
+
+    _ledger: tuple[tuple[ToolOutcome, ...], EvidenceLedger] | None = field(default=None, init=False, repr=False)
+
+    def record_outcome(self, outcome: ToolOutcome) -> None:
+        self.outcomes.append(outcome)
+        self.usage_records.extend(outcome.usage_records)
+
+    @property
+    def evidence(self) -> EvidenceLedger:
+        outcomes = tuple(self.outcomes)
+        if self._ledger is None or self._ledger[0] != outcomes:
+            from nycti.chat.evidence import build_evidence_ledger
+
+            self._ledger = outcomes, build_evidence_ledger(outcomes)
+        return self._ledger[1]
 
     def work_seconds_remaining(self) -> float:
         deadline = self.started_at + self.budget.total_timeout_seconds

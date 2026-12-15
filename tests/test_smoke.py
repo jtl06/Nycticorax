@@ -6,20 +6,23 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from nycti.runtime import isolated_bot
+from nycti.runtime import isolated_agent
 from nycti.smoke import build_smoke_result
 
 
 class IsolatedRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_temp_database_and_overrides_do_not_leak_on_failure(self):
         env = {"DATABASE_URL": "never-open-this", "DISCORD_TOKEN": "test", "OPENAI_API_KEY": "test"}
-        with patch.dict(os.environ, env, clear=True), patch("nycti.config._load_dotenv"):
+        with (
+            patch.dict(os.environ, env, clear=True), patch("nycti.config._load_dotenv"),
+            patch("discord.Client.__init__", side_effect=AssertionError("headless run built a Discord client")),
+        ):
             with self.assertRaisesRegex(RuntimeError, "stop"):
-                async with isolated_bot(model="test-model", reasoning_effort="low") as bot:
-                    path = Path(bot.database.engine.url.database)
+                async with isolated_agent(model="test-model", reasoning_effort="low") as agent:
+                    path = Path(agent.database.engine.url.database)
                     self.assertTrue(path.is_file())
-                    self.assertEqual("test-model", bot.settings.openai_chat_model)
-                    self.assertEqual("low", bot.settings.openai_reasoning_effort)
+                    self.assertEqual("test-model", agent.settings.openai_chat_model)
+                    self.assertEqual("low", agent.settings.openai_reasoning_effort)
                     self.assertEqual("never-open-this", os.environ["DATABASE_URL"])
                     raise RuntimeError("stop")
             self.assertFalse(path.exists())

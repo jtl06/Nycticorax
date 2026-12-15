@@ -1,8 +1,8 @@
 # Python Harness Redesign: Capability First
 
-Status: proposal, not an approved full rewrite or a second running implementation.
-Stay in Python. Keep the SQLite cutover independent of agent behavior changes so
-database regressions and answer-quality regressions have different rollback points.
+Status: the shared Python entry point, registry-based tool eligibility and per-run
+evidence are implemented. The remaining changes below are incremental proposals.
+There is no parallel runtime or database migration required.
 
 ## What We Already Have
 
@@ -22,16 +22,9 @@ language, more modules, or an additional always-on planner would not establish b
 
 ## First: Database Lifetime Boundaries
 
-The immediate SQLite risk is concrete: `bot.py::_generate_reply` passes an open
-session into `ChatContextBuilder.prepare`. That builder reads settings/identities,
-then can await a query embedding in `chat/context.py`. The connection remains
-checked out while external work finishes. The proposed one-connection SQLite pool
-would make unrelated telemetry, reminders, or memory requests wait behind it.
-
-The candidate now releases preflight sessions before embeddings for chat context
-and the memory-search tool, then rechecks settings during retrieval. Tests cover
-connection availability, opt-out during the wait and cancellation. The broader
-read/compute/write architecture below remains a proposal:
+Chat context and memory search release preflight sessions before awaiting embeddings
+and recheck settings during retrieval. Tests cover connection availability, opt-out
+during the wait and cancellation. Keep this pattern for additional storage work:
 
 1. Load bounded input records in a short read transaction into detached immutable
    values, then release the connection.
@@ -48,27 +41,20 @@ memory opt-out/retraction during the wait is respected; cancellation releases al
 connections; concurrent quota settlement charges once. Measure queue wait separately
 from SQL execution. Do not solve this by disabling foreign keys or durability.
 
-## Extract One Headless Entry Point
+## One Headless Entry Point
 
-`runtime.py` currently constructs a Discord bot, and both smoke/benchmark runners
-call its private `_generate_reply`. `ChatOrchestrator.__init__` also constructs the
-tool executor, research service and telemetry writer. These dependencies make a
-small isolated core harder to exercise and profile than it needs to be.
+`runtime.build_agent` constructs the shared dependencies. Discord, smoke and benchmark
+adapters call `Agent.respond(AgentRequest)`. Discord collects bounded context, authorizes
+access, edits progress, delivers the reply and schedules learning only after delivery.
+Smoke and benchmark CLIs do not instantiate a Discord client. Replays use a synthetic
+actor, prepared context and optional fixture runner, never the invoking user's identity.
 
-Introduce one application-level `respond(request) -> result`, used by the Discord
-adapter, smoke CLI and benchmark runner. A request carries bounded context, requester
-scope, timestamp, attachments, explicit depth and cancellation; a result carries
-the answer, stop reason, usage, evidence and ordered run events. The Discord adapter
-owns triggering, authorization, fetching messages, progress edits and delivery only.
-
-Move existing code rather than maintain two loops. Supply model, tool runner, clock
-and event sink through explicit interfaces. Keep the existing composition root as
-the production wiring point. An in-memory event sink must require neither Discord
-login nor a real database. Type the result before extending debug dictionaries further.
-
-Acceptance: the same captured request and scripted provider/tool transcript produces
-the same result through bot, smoke and benchmark adapters; no hidden provider calls
-or duplicate writes occur. Preserve cancellation and confirmation boundaries.
+`ChatOrchestrator` receives the provider, runner and optional telemetry writer.
+The registry ties each handler to its parser, capability, read eligibility and budget;
+execution-time permission checks remain independent. Each run shares one evidence
+ledger across guidance, answer checks, routing metrics and public source projection.
+Quote coverage distinguishes attempted symbols from complete batches and keeps
+timestamp counts attached to the batch they describe.
 
 ## Give the Model Better Evidence, Not More Policing
 

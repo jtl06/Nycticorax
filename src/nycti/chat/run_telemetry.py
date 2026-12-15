@@ -6,6 +6,7 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from nycti.chat.run_state import AgentReply
 from nycti.background_worker import BoundedBackgroundWorker
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
 from nycti.timing import elapsed_ms
@@ -163,7 +164,7 @@ async def complete_agent_run(
     guild_id: int | None,
     channel_id: int | None,
     user_id: int,
-) -> tuple[str, list[str]]:
+) -> tuple[AgentReply, list[str]]:
     from nycti.chat.loop_messages import finish_run
     from nycti.chat.run_state import AgentStep, StopReason
     from nycti.chat.routing_evaluation import record_runtime_routing_metrics
@@ -175,9 +176,9 @@ async def complete_agent_run(
         metrics["_diagnostic_tool_fixtures_json"] = _serialize_tool_fixtures(
             run.outcomes
         )
-    result = finish_run(run, text, reasoning, metrics, trace)
+    finish_run(run, metrics, trace)
     routing_metrics = metrics if metrics is not None else {}
-    record_runtime_routing_metrics(routing_metrics, run=run, answer_text=result[0])
+    record_runtime_routing_metrics(routing_metrics, run=run, answer_text=text)
     plan = run.answer_plan
     run.add_step_record(
         state=AgentStep.DONE,
@@ -233,7 +234,17 @@ async def complete_agent_run(
                 channel_id=channel_id,
                 user_id=user_id,
             )
-    return result
+    reply = AgentReply(
+        text=text, metrics=metrics, status=run.final_status,
+        stop_reason=run.stop_reason or StopReason.FINAL_TEXT,
+        usage=tuple(run.usage_records), steps=tuple(run.step_records),
+        sources=run.evidence.public_sources,
+        correction_context=any(
+            outcome.tool_name == "report_issue" and outcome.metrics.get("response_issue_log_count") == 1
+            for outcome in run.outcomes
+        ),
+    )
+    return reply, reasoning
 
 
 def _serialize_diagnostic_messages(messages: list[dict[str, object]]) -> str:

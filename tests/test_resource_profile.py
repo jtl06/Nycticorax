@@ -29,7 +29,7 @@ def _bot():
         _background_memory_writer=SimpleNamespace(_jobs=job),
         _background_procedure_learner=None,
         _emoji_learner=SimpleNamespace(jobs=job, evidence={}),
-        _chat_orchestrator=SimpleNamespace(telemetry_writer=SimpleNamespace(_jobs=job)),
+        agent=SimpleNamespace(orchestrator=SimpleNamespace(telemetry_writer=SimpleNamespace(_jobs=job))),
         _active_requests=SimpleNamespace(_tasks={}),
         database=SimpleNamespace(engine=SimpleNamespace(pool=SimpleNamespace(size=lambda: 5, checkedin=lambda: 4))),
     )

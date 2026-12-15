@@ -1305,13 +1305,12 @@ def _build_orchestrator(
     *,
     budget: AgentBudget | None = None,
 ) -> tuple[ChatOrchestrator, _FakeLLM, _FakeToolRunner]:
-    orchestrator = object.__new__(ChatOrchestrator)
-    orchestrator.settings = SimpleNamespace(max_completion_tokens=700)
     llm = _FakeLLM(turns)
     tools = _FakeToolRunner()
-    orchestrator.llm_client = llm
-    orchestrator.tool_runner = tools
-    orchestrator.agent_budget = budget or AgentBudget()
+    orchestrator = ChatOrchestrator(
+        settings=SimpleNamespace(max_completion_tokens=700), llm_client=llm,
+        tool_runner=tools, agent_budget=budget or AgentBudget(),
+    )
     return orchestrator, llm, tools
 
 
@@ -1326,7 +1325,7 @@ async def _run(
     request_started_at: float | None = None,
     evidence_mode: EvidenceMode = EvidenceMode.INTERNAL,
 ) -> tuple[str, list[str]]:
-    return await orchestrator.run_chat_with_tools(
+    reply, reasoning = await orchestrator.run_chat_with_tools(
         chat_model=chat_model,
         messages=[{"role": "user", "content": "Request"}],
         guild_id=guild_id,
@@ -1339,6 +1338,7 @@ async def _run(
         request_started_at=request_started_at,
         evidence_mode=evidence_mode,
     )
+    return reply.text, reasoning
 
 
 def _call(call_id: str, name: str, arguments: str) -> object:

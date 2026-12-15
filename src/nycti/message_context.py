@@ -34,10 +34,10 @@ class MessageContextCollector(DiscordMessageContextSource):
         *,
         bot: discord.Client,
         channel_context_limit: int,
-        max_reply_chain_depth: int,
-        max_linked_message_count: int,
-        max_context_image_count: int,
-        anchor_context_per_side: int,
+        max_reply_chain_depth: int = 3,
+        max_linked_message_count: int = 3,
+        max_context_image_count: int = 3,
+        anchor_context_per_side: int = 1,
     ) -> None:
         super().__init__(
             bot=bot,
