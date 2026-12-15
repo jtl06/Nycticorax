@@ -3,73 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import calendar
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import math
 from zoneinfo import ZoneInfo
 
 from nycti.chat.tools.history import execute_history
-from nycti.market_reports import _finite, fetch_quote_inputs, market_batch
+from nycti.market_data import fetch_quote_inputs, market_batch
+from nycti.market_models import AnalysisRow, MarketAnalysis, finite_number
 
 PERIODS = ("1w", "1mo", "3mo", "6mo", "ytd", "1y")
 ANALYSIS_MAX_SYMBOLS = 20
 ANALYSIS_TIMEOUT_SECONDS = 20.0
-
-
-@dataclass(frozen=True)
-class AnalysisRow:
-    symbol: str
-    currency: str = ""
-    price: float | None = None
-    percent: float | None = None
-    reference_price: float | None = None
-    start_date: str = ""
-    end_date: str = ""
-    adjustment: str = ""
-    market_cap: float | None = None
-    unavailable: str = ""
-    reference_date: str = ""
-    timestamp: str = ""
-    source: str = ""
-
-
-@dataclass(frozen=True)
-class MarketAnalysis:
-    rows: tuple[AnalysisRow, ...]
-    view: str
-    period: str
-    requested_session: str = "regular"
-
-    @property
-    def success_count(self) -> int:
-        return sum(row.market_cap is not None if self.view == "valuation" else row.percent is not None
-                   for row in self.rows)
-
-    def render(self, *, include_timestamps: bool = False) -> str:
-        if self.view == "valuation":
-            # No implicit FX conversion or claim that this basket covers the whole market.
-            lines = ["Market caps (requested basket; ranked within each currency):"]
-            ranked = sorted(self.rows, key=lambda row: (row.currency, -(row.market_cap or 0)))
-            for row in ranked:
-                if row.market_cap is None:
-                    lines.append(f"- {row.symbol}: unavailable.")
-                    continue
-                scale, unit = (1e12, "T") if row.market_cap >= 1e12 else (1e9, "B")
-                debug = f" | {row.timestamp} ({row.source})" if include_timestamps else ""
-                lines.append(f"- {row.symbol}: {row.currency} {row.market_cap / scale:,.2f}{unit}{debug}")
-            return "\n".join(lines)
-        label = "Price returns" if self.view == "performance" else "Close vs range high"
-        lines = [f"{label} ({self.period}; daily candles, not total returns):"]
-        for row in self.rows:
-            if row.percent is None:
-                lines.append(f"- {row.symbol}: unavailable ({row.unavailable}).")
-                continue
-            basis = "close" if self.view == "performance" else "range high"
-            peak_date = f" ({row.reference_date})" if self.view == "drawdown" else ""
-            lines.append(f"- {row.symbol}: {row.percent:+.2f}% | {row.currency} {row.price:,.2f} "
-                         f"vs {basis} {row.reference_price:,.2f}{peak_date} | {row.start_date} to {row.end_date}"
-                         f" | {row.adjustment}" + (f" ({row.source})" if include_timestamps else ""))
-        return "\n".join(lines)
 
 
 def period_start(today: date, period: str) -> date:
@@ -92,7 +36,7 @@ def analyze_series(symbol, series, *, view: str, start: date, end: date) -> Anal
         points = [(day, point) for day, point in points if start - timedelta(days=10) <= day <= end]
         if len({day for day, _ in points}) != len(points):
             raise ValueError("duplicate dates")
-        if any(not _finite(point.close) or point.close <= 0 for _, point in points):
+        if any(not finite_number(point.close) or point.close <= 0 for _, point in points):
             raise ValueError("invalid closes")
         anchors = [(day, point) for day, point in points if day <= start]
         if not anchors:
@@ -105,7 +49,7 @@ def analyze_series(symbol, series, *, view: str, start: date, end: date) -> Anal
             reference, reference_day = anchor.close, anchor_day
         else:
             covered = [(day, point) for day, point in points if day >= anchor_day]
-            if any(not _finite(point.high) or point.high < point.close for _, point in covered):
+            if any(not finite_number(point.high) or point.high < point.close for _, point in covered):
                 raise ValueError("invalid highs")
             reference_day, peak = max(covered, key=lambda item: item[1].high)
             reference = peak.high
@@ -134,7 +78,7 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
             inputs = await fetch_quote_inputs(symbol, primary=None,
                 yahoo=executor.yahoo_finance_client, timeout=min(8, remaining))
             snapshot = inputs.yahoo
-            if (snapshot is not None and _finite(snapshot.market_cap) and snapshot.market_cap > 0
+            if (snapshot is not None and finite_number(snapshot.market_cap) and snapshot.market_cap > 0
                     and snapshot.currency and snapshot.regular_timestamp
                     and -300 <= now.timestamp() - snapshot.regular_timestamp <= 7 * 86400):
                 return AnalysisRow(symbol, snapshot.currency, market_cap=snapshot.market_cap,

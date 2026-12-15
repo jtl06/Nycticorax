@@ -8,10 +8,10 @@ from zoneinfo import ZoneInfo
 
 from nycti.chat.run_state import ToolExecutionResult, ToolStatus
 from nycti.chat.tools.parsing import AnnualPerformanceToolArguments, PriceHistoryToolArguments, QuoteArguments
-from nycti.market_reports import market_batch
 from nycti.timing import elapsed_ms
 from nycti.chat.tools.history import HistoryResult, execute_history
-from nycti.market_reports import _finite, extended_row, fetch_quote_inputs, select_quote_row
+from nycti.market_data import extended_row, fetch_quote_inputs, market_batch, select_quote_row
+from nycti.market_models import finite_number
 from nycti.twelvedata.formatting import format_market_quote_message, format_symbol_suggestions_message
 from nycti.twelvedata.models import TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataHTTPError, TwelveDataQuote
 from nycti.yahoo import (
@@ -234,7 +234,7 @@ async def _extended_quote(runtime, *, symbol: str, regular_close: float | None):
         return None, None
     try:
         quote = await runtime.yahoo_finance_client.get_extended_hours_quote(symbol)
-        if quote.symbol.upper() != symbol.upper() or not _finite(quote.price) or quote.price <= 0:
+        if quote.symbol.upper() != symbol.upper() or not finite_number(quote.price) or quote.price <= 0:
             raise YahooFinanceDataError("Invalid extended-hours quote")
         snapshot = YahooMarketSnapshot(
             symbol=quote.symbol, currency=quote.currency, regular_price=quote.regular_price,

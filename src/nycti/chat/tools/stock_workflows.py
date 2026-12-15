@@ -3,16 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from sqlalchemy import select
-
 from nycti.chat.run_state import ToolExecutionResult, ToolStatus
 from nycti.chat.tools.schemas import ToolInput, argument
-from nycti.db.models import UserSettings
-from nycti.market_reports import build_market_report
+from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS, WatchlistError, apply_watchlist_action
+from nycti.market_data import build_market_report
+from nycti.market_reports import render_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
 from nycti.market_receipts import RECEIPT_KEY, report_receipt
 
-MAX_WATCHLIST_SYMBOLS = 40
 WATCHLIST_ACTIONS = ("get", "add", "remove", "replace", "reset")
 MARKET_SESSIONS = ("latest", "regular", "pre", "post", "overnight")
 MARKET_VIEWS = ("quotes", "performance", "drawdown", "valuation")
@@ -108,36 +106,16 @@ parse_watchlist = WatchlistArguments.parse
 async def watchlist(runtime, payload: WatchlistArguments, context) -> ToolExecutionResult:
     # Owner identity comes only from the authenticated request, never tool arguments.
     async with runtime.database.session() as session:
-        settings = await session.scalar(
-            select(UserSettings).where(UserSettings.user_id == context.user_id).with_for_update()
-        )
-        if settings is None or not settings.memory_enabled:
-            return ToolExecutionResult(
-                "Watchlist storage is disabled. Enable memory with /memory enable:true first.",
-                ToolStatus.ERROR,
+        try:
+            watchlist = await apply_watchlist_action(
+                session, user_id=context.user_id, guild_id=context.guild_id,
+                action=payload.action, symbols=payload.symbols,
             )
-        current = await runtime.memory_service.get_active_market_watchlist(
-            session, user_id=context.user_id, guild_id=context.guild_id, memory_enabled=True,
-        )
-        symbols = current.symbols
-        if payload.action == "add":
-            symbols = tuple(dict.fromkeys((*symbols, *payload.symbols)))
-        elif payload.action == "remove":
-            symbols = tuple(symbol for symbol in symbols if symbol not in payload.symbols)
-        elif payload.action == "replace":
-            symbols = payload.symbols
-        if len(symbols) > MAX_WATCHLIST_SYMBOLS:
-            return ToolExecutionResult(
-                f"Watchlist unchanged: at most {MAX_WATCHLIST_SYMBOLS} symbols are supported.", ToolStatus.ERROR,
-            )
+        except WatchlistError as exc:
+            return ToolExecutionResult(str(exc), ToolStatus.ERROR)
         if payload.action != "get":
-            settings.market_watchlist = None if payload.action == "reset" else list(symbols)
-            await session.flush()
-            confirmed = await runtime.memory_service.get_active_market_watchlist(
-                session, user_id=context.user_id, guild_id=context.guild_id, memory_enabled=True,
-            )
-            symbols = confirmed.symbols
             await session.commit()
+    symbols = watchlist.symbols
     verb = "Your watchlist" if payload.action == "get" else "Saved your watchlist"
     reply = f"{verb}: {', '.join(symbols) if symbols else '(empty)'}."
     return ToolExecutionResult(
@@ -168,8 +146,8 @@ async def market_report(runtime, payload: MarketReportArguments, context) -> Too
         )
     else:
         report = await build_market_analysis(symbols, view=payload.view, period=payload.period, executor=runtime)
-    reply = report.render()
-    evidence = report.render(include_timestamps=True)
+    reply = render_market_report(report)
+    evidence = render_market_report(report, include_timestamps=True)
     if not report.success_count and payload.view == "quotes":
         evidence += (
             "\nNo usable prices returned. Do not repeat the same request. For a current update, "

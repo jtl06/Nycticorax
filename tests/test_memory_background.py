@@ -37,6 +37,7 @@ class _FakeMemoryService:
         self.enabled = enabled
         self.store_users: list[int] = []
         self.profile_users: list[int] = []
+        self.consolidation = self
         self.consolidate_users: list[int] = []
         self.extraction_calls = 0
         self.correction_contexts: list[bool] = []
@@ -62,7 +63,7 @@ class _FakeMemoryService:
         self.profile_users.append(1)
         return None, None
 
-    async def prepare_memory_consolidation(self, _session, *, user_id: int, **_kwargs):
+    async def prepare(self, _session, *, user_id: int, **_kwargs):
         self.consolidate_users.append(user_id)
         return None
 
@@ -89,11 +90,11 @@ class _OptOutAfterStoreMemoryService(_FakeMemoryService):
         self.embedding_calls += 1
         return None
 
-    async def prepare_memory_consolidation(self, _session, *, user_id: int, **_kwargs):
+    async def prepare(self, _session, *, user_id: int, **_kwargs):
         self.consolidate_users.append(user_id)
         return object() if self.enabled else None
 
-    async def generate_memory_consolidation(self, _plan):
+    async def generate(self, _plan):
         self.consolidation_calls += 1
         return None, None
 

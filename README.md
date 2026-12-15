@@ -493,7 +493,8 @@ use synthetic speakers and supplied context; CLI runs use a temporary SQLite dat
 - `src/nycti/chat/deep_research.py`: bounded planning, parallel search, source selection and reduction
 - `src/nycti/llm/`: provider adapters normalize turns before fallback, accounting and delivery
 - `src/nycti/chat/run_telemetry.py`: buffered correlated run persistence
-- `src/nycti/memory/`: selective extraction, hybrid retrieval, profiles, and background writes
+- `src/nycti/memory/`: selective extraction, hybrid retrieval, profiles and background writes. Consolidation rechecks cited facts before saving. Watchlist edits persist personal symbols only.
+- `src/nycti/market_data.py` and `market_analysis.py`: fetch and normalize prices and history. Text and image renderers consume immutable rows from `market_models.py` without querying providers.
 - `src/nycti/procedures/`: candidate extraction, reinforcement, retrieval, feedback demotion, and retention
 - `src/nycti/live_benchmarks.py`: short-prompt real-model suite, fixture tools, and deterministic scoring
 - `src/nycti/live_benchmark_discord.py`: synthetic Discord state through the production context collector

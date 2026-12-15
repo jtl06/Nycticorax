@@ -1,0 +1,71 @@
+"""Immutable market values shared by research, reports, receipts and images."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from typing import TypeGuard
+
+SESSION_LABELS = {"pre": "premarket", "post": "after-hours", "overnight": "overnight", "regular": "regular"}
+
+
+def finite_number(value: object) -> TypeGuard[float | int]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+@dataclass(frozen=True)
+class QuoteRow:
+    symbol: str
+    price: float | None = None
+    currency: str = ""
+    percent: float | None = None
+    session: str = ""
+    basis: str = ""
+    timestamp: str = ""
+    source: str = ""
+    unavailable: str = ""
+    reference_price: float | None = None
+    regular_price: float | None = None
+    regular_percent: float | None = None
+    extended_price: float | None = None
+    extended_percent: float | None = None
+    extended_session: str = ""
+
+
+@dataclass(frozen=True)
+class MarketReport:
+    rows: tuple[QuoteRow, ...]
+    requested_session: str
+
+    @property
+    def success_count(self) -> int:
+        return sum(row.price is not None for row in self.rows)
+
+
+@dataclass(frozen=True)
+class AnalysisRow:
+    symbol: str
+    currency: str = ""
+    price: float | None = None
+    percent: float | None = None
+    reference_price: float | None = None
+    start_date: str = ""
+    end_date: str = ""
+    adjustment: str = ""
+    market_cap: float | None = None
+    unavailable: str = ""
+    reference_date: str = ""
+    timestamp: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class MarketAnalysis:
+    rows: tuple[AnalysisRow, ...]
+    view: str
+    period: str
+    requested_session: str = "regular"
+
+    @property
+    def success_count(self) -> int:
+        return sum(row.market_cap is not None if self.view == "valuation" else row.percent is not None
+                   for row in self.rows)

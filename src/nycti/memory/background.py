@@ -179,14 +179,16 @@ class BackgroundMemoryWriter:
         consolidated = False
         if stored:
             plan = await self._tx(
-                job, service.prepare_memory_consolidation,
+                job, service.consolidation.prepare,
                 user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
             )
             if plan is not None:
-                decision, result = await service.generate_memory_consolidation(plan)
+                decision, result = await service.consolidation.generate(plan)
                 if result is not None:
-                    await self._tx(job, service.apply_memory_consolidation, plan=plan, decision=decision, usage=result)
-                    consolidated = True
+                    summary = await self._tx(
+                        job, service.consolidation.apply, plan=plan, decision=decision, usage=result,
+                    )
+                    consolidated = summary is not None
             await self._tx(
                 job, service.rebuild_memory_snapshots,
                 user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),

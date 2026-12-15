@@ -9,7 +9,8 @@ from nycti.chat.tools import parsing, schemas
 from nycti.chat.tools.market import MarketResult
 from nycti.chat.tools.stock_workflows import parse_market_report
 from nycti.market_analysis import analyze_series, build_market_analysis, period_start
-from nycti.market_reports import build_market_report, market_batch
+from nycti.market_data import build_market_report, market_batch
+from nycti.market_reports import render_market_report
 from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
 from nycti.yahoo.models import YahooMarketSnapshot
 
@@ -84,10 +85,10 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
         report = await build_market_analysis(("AAA", "BAD", "BBB", "CCC"), view="valuation", period="1mo",
             executor=SimpleNamespace(yahoo_finance_client=provider), now=NOW)
         self.assertEqual(3, report.success_count)
-        self.assertIn("requested basket", report.render())
-        self.assertIn("within each currency", report.render())
-        self.assertLess(report.render().index("BBB:"), report.render().index("AAA:"))
-        self.assertIn("BAD: unavailable", report.render())
+        self.assertIn("requested basket", render_market_report(report))
+        self.assertIn("within each currency", render_market_report(report))
+        self.assertLess(render_market_report(report).index("BBB:"), render_market_report(report).index("AAA:"))
+        self.assertIn("BAD: unavailable", render_market_report(report))
         self.assertEqual(["AAA", "BAD", "BBB", "CCC"], [row.symbol for row in report.rows])
 
     async def test_valuation_rejects_stale_future_nonfinite_and_wrong_identity(self):
@@ -112,7 +113,7 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
 
         yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=YahooMarketSnapshot(
             "AAA", currency="USD", regular_price=100, regular_timestamp=int(NOW.timestamp()))))
-        with patch("nycti.market_reports.REPORT_TIMEOUT_SECONDS", 0.05):
+        with patch("nycti.market_data.REPORT_TIMEOUT_SECONDS", 0.05):
             report = await asyncio.wait_for(build_market_report(
                 ("AAA",), requested_session="regular", primary=SimpleNamespace(get_market_quote=slow),
                 yahoo=yahoo, now=NOW,

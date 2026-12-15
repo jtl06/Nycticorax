@@ -24,7 +24,8 @@ from nycti.memory.lifecycle import (
 )
 from nycti.memory.maintenance import repair_memory_store
 from nycti.memory.retriever import MemoryRetriever
-from nycti.memory.service import MemoryConsolidationDecision, MemoryService
+from nycti.memory.consolidation import MemoryConsolidationDecision
+from nycti.memory.service import MemoryService
 from nycti.memory.visibility import MemoryVisibility
 
 
@@ -739,21 +740,21 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             ]
             session.add_all(sources)
             await session.flush()
-            plan = await service.prepare_memory_consolidation(
+            plan = await service.consolidation.prepare(
                 session,
                 user_id=1,
                 guild_id=10,
                 now=now,
             )
             assert plan is not None
-            selected_ids = tuple(source.id for source in plan.sources[:2])
+            selected_ids = tuple(source.id for source in plan.sources)
             changed = await session.get(Memory, selected_ids[0])
             assert changed is not None
             changed.object_text = "Builds something else"
             changed.summary = "Builds something else"
             await session.flush()
 
-            consolidated = await service.apply_memory_consolidation(
+            consolidated = await service.consolidation.apply(
                 session,
                 plan=plan,
                 decision=MemoryConsolidationDecision(
@@ -1057,11 +1058,11 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             session.add(guild_lore)
             await session.flush()
 
-            plan = await service.prepare_memory_consolidation(session, user_id=1, guild_id=10, now=now)
+            plan = await service.consolidation.prepare(session, user_id=1, guild_id=10, now=now)
             self.assertIsNotNone(plan)
-            decision, result = await service.generate_memory_consolidation(plan)
-            consolidated = await service.apply_memory_consolidation(session, plan=plan, decision=decision)
-            skipped = await service.prepare_memory_consolidation(
+            decision, result = await service.consolidation.generate(plan)
+            consolidated = await service.consolidation.apply(session, plan=plan, decision=decision)
+            skipped = await service.consolidation.prepare(
                 session, user_id=1, guild_id=10, now=now + timedelta(minutes=1),
             )
 
@@ -1079,10 +1080,10 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
         client = SimpleNamespace(complete_chat=AsyncMock(return_value=response))
         service = MemoryService(extractor, MemoryRetriever(_settings()), llm_client=client, embedding_model=None)
         plan = SimpleNamespace(user_id=1, sources=())
-        self.assertEqual((None, None), await service.generate_memory_consolidation(plan))
+        self.assertEqual((None, None), await service.consolidation.generate(plan))
         client.complete_chat.assert_not_awaited()
-        extractor.settings = _settings()
-        self.assertEqual((None, response), await service.generate_memory_consolidation(plan))
+        service.consolidation.settings = _settings()
+        self.assertEqual((None, response), await service.consolidation.generate(plan))
         client.complete_chat.assert_awaited_once()
 
     async def test_optional_enrichment_failures_do_not_abort_memory_transaction(self) -> None:
@@ -1119,9 +1120,9 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             await session.flush()
 
-            plan = await service.prepare_memory_consolidation(session, user_id=1, guild_id=10, now=now)
+            plan = await service.consolidation.prepare(session, user_id=1, guild_id=10, now=now)
             self.assertIsNotNone(plan)
-            self.assertEqual((None, None), await service.generate_memory_consolidation(plan))
+            self.assertEqual((None, None), await service.consolidation.generate(plan))
             await session.commit()
             self.assertEqual(3, len((await session.scalars(select(Memory))).all()))
 

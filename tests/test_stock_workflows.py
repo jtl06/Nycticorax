@@ -18,9 +18,10 @@ from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.stock_workflows import parse_market_report, parse_watchlist
 from nycti.config import Settings
-from nycti.db.models import UserSettings
+from nycti.db.models import Memory, UserSettings
 from nycti.db.session import Database, WATCHLIST_SCHEMA_MIGRATION
-from nycti.market_reports import build_market_report, fetch_quote_inputs, select_quote_row
+from nycti.market_data import build_market_report, fetch_quote_inputs, select_quote_row
+from nycti.market_reports import render_market_report, render_quote
 from nycti.llm.types import LLMChatTurn, LLMUsage
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.memory.service import MemoryService
@@ -316,6 +317,27 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ToolStatus.EMPTY, report.status)
         self.assertEqual([], self.quotes.calls)
 
+    async def test_first_personal_edit_does_not_adopt_shared_suggestions(self):
+        async with self.database.session() as session:
+            session.add_all([
+                Memory(user_id=1, guild_id=9, visibility="private", category="preference",
+                       predicate="stock_ticker_interest_amd", object_text="AMD", summary="Tracks AMD", confidence=0.9),
+                Memory(user_id=2, guild_id=9, visibility="guild_shared", category="preference",
+                       predicate="shared_market_report_ticker_mu", object_text="MU", summary="Include MU", confidence=0.9),
+            ])
+            await session.commit()
+        for action, symbol, expected in (("add", "INTC", ["AMD", "INTC"]), ("remove", "AMD", [])):
+            with self.subTest(action=action):
+                before = await self.call("watchlist", {"action": "get"})
+                self.assertEqual(before.direct_reply, "Your watchlist: AMD, MU.")
+                edited = await self.call("watchlist", {"action": action, "symbols": [symbol]})
+                self.assertEqual(edited.status, ToolStatus.OK)
+                async with self.database.session() as session:
+                    owner = await session.scalar(select(UserSettings).where(UserSettings.user_id == 1))
+                    self.assertEqual(owner.market_watchlist, expected)
+                reset = await self.call("watchlist", {"action": "reset"})
+                self.assertIn("AMD, MU", reset.direct_reply)
+
     async def test_disabled_memory_cannot_write_or_claim_saved(self):
         result = await self.call("watchlist", {"action": "replace", "symbols": ["NVDA"]}, user_id=3)
         self.assertEqual(ToolStatus.ERROR, result.status)
@@ -434,7 +456,7 @@ class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
     async def test_partial_failure_keeps_every_row_and_exact_direction(self):
         report = await build_market_report(("NVDA", "FAIL", "AMD"), requested_session="latest",
                                            primary=Quotes(), yahoo=None, now=NOW)
-        rendered = report.render()
+        rendered = render_market_report(report)
         self.assertEqual(2, report.success_count)
         self.assertIn("FAIL: unavailable", rendered)
         self.assertIn("$101.00 | +1.00% vs prev close $100.00", rendered)
@@ -448,10 +470,10 @@ class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
             extended_price=198, extended_timestamp=int(NOW.timestamp()) - 30, extended_session="pre")
         row = select_quote_row("NVDA", quote(close=100), snapshot, requested_session="pre", now=NOW)
         self.assertEqual(-1, round(row.percent))
-        self.assertIn("\U0001f534", row.render())
-        self.assertIn("vs close $200.00", row.render())
-        self.assertNotIn("Yahoo", row.render())
-        self.assertIn("vs regular close", row.render(include_timestamps=True))
+        self.assertIn("\U0001f534", render_quote(row))
+        self.assertIn("vs close $200.00", render_quote(row))
+        self.assertNotIn("Yahoo", render_quote(row))
+        self.assertIn("vs regular close", render_quote(row, include_timestamps=True))
         unavailable = select_quote_row("NVDA", quote(), snapshot, requested_session="overnight", now=NOW)
         self.assertIsNone(unavailable.price)
 
@@ -492,17 +514,17 @@ class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
                     regular_previous_close=100, regular_timestamp=int(NOW.timestamp()), market_state="REGULAR")
         report = await build_market_report(("FAIL",), requested_session="latest", primary=Quotes(), yahoo=Yahoo(), now=NOW)
         self.assertEqual(1, report.success_count)
-        self.assertIn("-1.00% vs prev close $100.00", report.render())
+        self.assertIn("-1.00% vs prev close $100.00", render_market_report(report))
 
     def test_overnight_comparison_shows_actual_close_not_another_provider_or_previous_day(self):
         snapshot = YahooMarketSnapshot(symbol="NVDA", currency="USD", regular_price=200,
             regular_previous_close=190, regular_timestamp=int(NOW.timestamp()) - 3600,
             extended_price=198, extended_timestamp=int(NOW.timestamp()) - 30, extended_session="overnight")
         row = select_quote_row("NVDA", quote(close=100), snapshot, requested_session="overnight", now=NOW)
-        self.assertIn("$198.00 | -1.00% vs close $200.00 | overnight market", row.render())
-        self.assertNotIn("Yahoo", row.render())
-        self.assertNotIn("UTC", row.render())
-        self.assertIn("Yahoo", row.render(include_timestamps=True))
+        self.assertIn("$198.00 | -1.00% vs close $200.00 | overnight market", render_quote(row))
+        self.assertNotIn("Yahoo", render_quote(row))
+        self.assertNotIn("UTC", render_quote(row))
+        self.assertIn("Yahoo", render_quote(row, include_timestamps=True))
 
     def test_missing_or_invalid_close_does_not_invent_reference_price(self):
         for close in (None, 0, -1, float("nan"), float("inf")):
@@ -511,8 +533,8 @@ class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
                     regular_timestamp=int(NOW.timestamp()) - 3600, extended_price=198,
                     extended_timestamp=int(NOW.timestamp()) - 30, extended_session="overnight")
                 row = select_quote_row("NVDA", quote(), snapshot, requested_session="overnight", now=NOW)
-                self.assertIn("change unavailable", row.render())
-                self.assertNotIn("vs close", row.render())
+                self.assertIn("change unavailable", render_quote(row))
+                self.assertNotIn("vs close", render_quote(row))
 
     def test_contracts_reject_owner_injection_malformed_lists_and_overflow(self):
         for value in ({"action": "get", "user_id": 2}, {"action": "replace", "symbols": {}},

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-15 - Watchlist ownership and report rendering
+- Personal edits no longer copy shared suggestions into your saved list. Reset restores inferred and shared suggestions.
+- Reject stale memory summaries if any cited fact changed or expired during generation.
+- Render quotes, analysis and source-rich evidence from recorded market values separately from provider lookups.
+
 ## 2026-12-15 - Request handling
 - Prevent overlapping requests while Discord history loads. `/cancel` now works during context collection, before model generation begins.
 

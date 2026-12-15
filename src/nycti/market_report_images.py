@@ -8,7 +8,8 @@ import random
 
 from PIL import Image, ImageDraw
 
-from nycti.market_reports import DISPLAY_SESSIONS, MarketReport, QuoteRow
+from nycti.market_models import MarketReport, QuoteRow
+from nycti.market_reports import DISPLAY_SESSIONS, render_market_report
 from nycti.table_images import TableImage, TableImageExtraction, encode_png, load_font
 
 IMAGE_PREFIX = "nycti-watchlist-"
@@ -181,7 +182,7 @@ def extract_market_report_images(text: str, receipts_json: str) -> TableImageExt
     images: list[TableImage] = []
     for item in receipts[-3:]:
         report = _receipt_report(item)
-        if report is None or (rendered_text := report.render()) not in sections:
+        if report is None or (rendered_text := render_market_report(report)) not in sections:
             continue
         if len(images) + math.ceil(len(report.rows) / ROWS_PER_IMAGE) > MAX_IMAGES:
             continue

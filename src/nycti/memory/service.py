@@ -1,4 +1,4 @@
-"""Memory lifecycle service: opt-in settings, recall, writes, consolidation and snapshots.
+"""Memory lifecycle service: opt-in settings, recall, writes and snapshots.
 
 Every method takes the caller's session and only flushes; callers own commit boundaries.
 Provider calls (``generate_*``) never touch a session, and every write re-checks opt-in
@@ -16,35 +16,32 @@ from typing import Any
 from sqlalchemy import and_, delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nycti.db.models import AppState, Memory, MemorySnapshot, UserSettings
-from nycti.formatting import parse_json_object_payload
+from nycti.db.models import Memory, MemorySnapshot, UserSettings
+from nycti.memory.consolidation import MemoryConsolidator
 from nycti.llm.client import LLMResult, OpenAIClient
 from nycti.llm.types import EmbeddingResult
 from nycti.memory.extractor import (
-    TICKER_SYMBOL_RE,
     MemoryCandidate,
     MemoryExtractor,
-    coerce_json_bool,
 )
-from nycti.memory.filtering import contains_sensitive_pattern, contains_transient_memory_pattern
+from nycti.memory.filtering import contains_sensitive_pattern
 from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
     MemoryKind,
     MemoryOperation,
     MemoryStatus,
-    active_memory_fields,
-    as_utc,
     build_memory_retrieval_plan,
     build_subject_key,
     close_memory,
     coerce_enum,
-    normalize_related_entities,
 )
 from nycti.memory.profile import (
     clean_profile_markdown,
     strip_noncaller_profile_lines,
     strip_sensitive_profile_lines,
 )
+from nycti.memory.queries import active_rows, insert_memory, newest, owner_scope, window_open
+from nycti.memory.watchlists import ActiveMarketWatchlist, resolve_watchlist
 from nycti.memory.retriever import MemoryRetriever, normalize_visibility_scopes
 from nycti.memory.snapshots import (
     GUILD_SNAPSHOT_SCOPE,
@@ -65,17 +62,7 @@ from nycti.usage import record_usage
 
 LOGGER = logging.getLogger(__name__)
 DURABLE_MEMORY_RETENTION_MULTIPLIER = 2
-MEMORY_CONSOLIDATION_STATE_PREFIX = "memory_consolidated_at"
-MAX_CONSOLIDATION_SOURCES = 24
-MAX_CONSOLIDATED_SUMMARY_CHARS = 480
-MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS = 24
 _PRIVATE = MemoryVisibility.PRIVATE
-_CONSOLIDATION_PROMPT = (
-    "Consolidate durable memory facts into one compact overview only when at least two facts "
-    "form a coherent, useful picture. Do not infer new facts, merge contradictions, include "
-    "sensitive details, or erase source facts. Return JSON only with keys: "
-    "should_consolidate, summary, source_ids, related_entities."
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,92 +88,8 @@ class MemorySnapshotBlocks:
         return "\n\n".join(sections)
 
 
-@dataclass(frozen=True, slots=True)
-class ActiveMarketWatchlist:
-    """Typed market preferences that must not compete with prose snapshots."""
-
-    personal: tuple[str, ...] = ()
-    shared: tuple[str, ...] = ()
-
-    @property
-    def symbols(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys((*self.personal, *self.shared)))
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryConsolidationSource:
-    id: int
-    memory_kind: str
-    predicate: str | None
-    object_text: str | None
-    summary: str
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryConsolidationPlan:
-    user_id: int
-    guild_id: int | None
-    current_time: datetime
-    state_key: str
-    sources: tuple[MemoryConsolidationSource, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryConsolidationDecision:
-    summary: str
-    source_ids: tuple[int, ...]
-    related_entities: tuple[str, ...]
-
-
-# -- repository: shared row selectors ---------------------------------------------------
-
-
 def _now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def _active(*clauses: Any) -> Any:
-    return select(Memory).where(Memory.status == ACTIVE_MEMORY_STATUS, *clauses)
-
-
-def _window_open(now: datetime) -> Any:
-    """Neither ``expires_at`` nor ``valid_until`` has passed (NULL means open-ended)."""
-    return and_(
-        or_(Memory.expires_at.is_(None), Memory.expires_at > now),
-        or_(Memory.valid_until.is_(None), Memory.valid_until > now),
-    )
-
-
-def _newest(stmt: Any) -> Any:
-    return stmt.order_by(desc(Memory.updated_at), desc(Memory.created_at))
-
-
-def _owned(user_id: int, guild_id: int | None, visibility: MemoryVisibility, kind: MemoryKind) -> list[Any]:
-    """One owner's rows of a kind; shared scopes are guild-bound."""
-    clauses: list[Any] = [
-        Memory.user_id == user_id,
-        Memory.visibility == visibility.value,
-        Memory.memory_kind == kind.value,
-    ]
-    if visibility is not _PRIVATE:
-        clauses.append(Memory.guild_id == guild_id)
-    return clauses
-
-
-def _consolidation_sources(user_id: int) -> Any:
-    """Active private fact/episode rows eligible to feed a consolidated summary."""
-    return _active(
-        Memory.user_id == user_id,
-        Memory.visibility == _PRIVATE.value,
-        Memory.memory_kind.in_([MemoryKind.FACT.value, MemoryKind.EPISODE.value]),
-    )
-
-
-def _source_of(memory: Memory) -> MemoryConsolidationSource:
-    return MemoryConsolidationSource(
-        id=int(memory.id), memory_kind=memory.memory_kind, predicate=memory.predicate,
-        object_text=memory.object_text, summary=memory.summary,
-    )
 
 
 def _same_value(memory: Memory, object_text: str, summary: str) -> bool:
@@ -203,13 +106,6 @@ def _reinforce(memory: Memory, candidate: MemoryCandidate, entities: list[str], 
     memory.related_entities = list(dict.fromkeys([*(memory.related_entities or []), *entities]))[:6]
 
 
-async def _insert(session: AsyncSession, now: datetime, **fields: Any) -> Memory:
-    memory = Memory(**active_memory_fields(now, **fields))
-    session.add(memory)
-    await session.flush()
-    return memory
-
-
 class MemoryService:
     def __init__(
         self,
@@ -219,6 +115,7 @@ class MemoryService:
         llm_client: OpenAIClient,
         embedding_model: str | None,
     ) -> None:
+        self.consolidation = MemoryConsolidator(getattr(extractor, "settings", None), llm_client)
         self.extractor = extractor
         self.retriever = retriever
         self.llm_client = llm_client
@@ -470,9 +367,9 @@ class MemoryService:
         )
         predicate = str(getattr(candidate, "predicate", "") or "general_fact")[:64]
         operation = coerce_enum(MemoryOperation, getattr(candidate, "operation", None), MemoryOperation.UPSERT)
-        scope = _owned(user_id, guild_id, scope_visibility, kind)
+        scope = owner_scope(user_id, guild_id, scope_visibility, kind)
         current = await session.scalar(
-            _newest(_active(*scope, Memory.subject_key == subject_key, Memory.predicate == predicate))
+            newest(active_rows(*scope, Memory.subject_key == subject_key, Memory.predicate == predicate))
         )
         if operation is MemoryOperation.RETRACT:
             if current is not None:
@@ -493,7 +390,7 @@ class MemoryService:
                 close_memory(current, MemoryStatus.SUPERSEDED, now)
                 supersedes_id = current.id
             # A matching summary under another key is revived instead of duplicated.
-            reinforced = await session.scalar(_active(*scope, func.lower(Memory.summary) == candidate.summary.lower()))
+            reinforced = await session.scalar(active_rows(*scope, func.lower(Memory.summary) == candidate.summary.lower()))
             if reinforced is not None:
                 reinforced.memory_kind = kind.value
                 reinforced.status = MemoryStatus.ACTIVE.value
@@ -509,7 +406,7 @@ class MemoryService:
             return reinforced
 
         ttl_days = getattr(candidate, "ttl_days", None)
-        return await _insert(
+        return await insert_memory(
             session, now, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
             source_message_id=source_message_id, visibility=scope_visibility.value,
             category=candidate.category, memory_kind=kind.value, subject_key=subject_key,
@@ -562,141 +459,6 @@ class MemoryService:
         await self.rebuild_memory_snapshots(session, user_id=user_id, guild_id=guild_id)
         return True
 
-    # -- consolidation: plan (session) -> generate (provider) -> apply (session) -----------
-
-    async def prepare_memory_consolidation(
-        self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
-    ) -> MemoryConsolidationPlan | None:
-        if not await self.is_enabled(session, user_id):
-            return None
-        current_time = now or _now()
-        state_key = f"{MEMORY_CONSOLIDATION_STATE_PREFIX}:{user_id}"
-        state = await session.get(AppState, state_key)
-        try:
-            last_run = as_utc(datetime.fromisoformat(state.value)) if state is not None else None
-        except ValueError:
-            last_run = None
-        cooldown = self._setting("memory_consolidation_cooldown_seconds", 21600)
-        if last_run is not None and (current_time - last_run).total_seconds() < cooldown:
-            return None
-        rows = await session.scalars(_newest(_consolidation_sources(user_id)).limit(MAX_CONSOLIDATION_SOURCES))
-        sources = tuple(_source_of(memory) for memory in rows.all())
-        if len(sources) < self._setting("memory_consolidation_min_memories", 6):
-            return None
-        return MemoryConsolidationPlan(user_id, guild_id, current_time, state_key, sources)
-
-    async def generate_memory_consolidation(
-        self, plan: MemoryConsolidationPlan,
-    ) -> tuple[MemoryConsolidationDecision | None, LLMResult | None]:
-        model = self._setting("openai_memory_model", None)
-        if not model:
-            return None, None
-        availability_check = getattr(self.llm_client, "is_model_available", None)
-        if callable(availability_check) and not availability_check(model):
-            return None, None
-        memory_lines = "\n".join(
-            f"- id={source.id}; kind={source.memory_kind}; predicate={source.predicate or '(legacy)'}; "
-            f"summary={source.summary}"
-            for source in plan.sources
-        )
-        try:
-            result = await self.llm_client.complete_chat(
-                model=model,
-                feature="memory_consolidate",
-                max_tokens=480,
-                temperature=0,
-                request_timeout_seconds=8.0,
-                request_max_retries=0,
-                messages=[
-                    {"role": "system", "content": _CONSOLIDATION_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Active memories for user_id={plan.user_id}:\n{memory_lines}\n\n"
-                            "Keep summary under 480 characters and choose 2-12 source IDs from this list."
-                        ),
-                    },
-                ],
-            )
-        except Exception as exc:
-            LOGGER.warning(
-                "Memory consolidation deferred after provider failure: %s", " ".join(str(exc).split())[:240],
-            )
-            return None, None
-        payload = parse_json_object_payload(result.text)
-        if not payload or not coerce_json_bool(payload.get("should_consolidate")):
-            return None, result
-        summary = " ".join(str(payload.get("summary", "")).split())[:MAX_CONSOLIDATED_SUMMARY_CHARS]
-        if not summary or contains_sensitive_pattern(summary) or contains_transient_memory_pattern(summary):
-            return None, result
-        ids = payload.get("source_ids")
-        if not isinstance(ids, list):
-            return None, result
-        allowed_ids = {source.id for source in plan.sources}
-        source_ids = list(dict.fromkeys(
-            int(value)
-            for value in ids
-            if isinstance(value, int) and not isinstance(value, bool) and int(value) in allowed_ids
-        ))[:12]
-        if len(source_ids) < 2:
-            return None, result
-        decision = MemoryConsolidationDecision(
-            summary=summary,
-            source_ids=tuple(source_ids),
-            related_entities=normalize_related_entities(payload.get("related_entities")),
-        )
-        return decision, result
-
-    async def apply_memory_consolidation(
-        self, session: AsyncSession, *, plan: MemoryConsolidationPlan,
-        decision: MemoryConsolidationDecision | None,
-    ) -> Memory | None:
-        if not await self.is_enabled(session, plan.user_id):
-            return None
-        state = await session.get(AppState, plan.state_key)
-        stamp = plan.current_time.astimezone(timezone.utc).isoformat()
-        if state is None:
-            session.add(AppState(key=plan.state_key, value=stamp))
-        else:
-            state.value = stamp
-        await session.flush()
-        if decision is None:
-            return None
-        # Re-check sources inside the write transaction: only rows unchanged since planning count.
-        planned = {source.id: source for source in plan.sources}
-        rows = await session.scalars(_consolidation_sources(plan.user_id).where(Memory.id.in_(decision.source_ids)))
-        unchanged = [memory for memory in rows.all() if planned.get(int(memory.id)) == _source_of(memory)]
-        unchanged_ids = {memory.id for memory in unchanged}
-        source_ids = [source_id for source_id in decision.source_ids if source_id in unchanged_ids]
-        if len(source_ids) < 2:
-            return None
-        subject_key = f"user:{plan.user_id}"
-        existing = await session.scalar(_newest(_active(
-            *_owned(plan.user_id, plan.guild_id, _PRIVATE, MemoryKind.SUMMARY),
-            Memory.subject_key == subject_key,
-            Memory.predicate == "consolidated_context",
-        )))
-        supersedes_id, consolidation_count = None, 1
-        if existing is not None:
-            if existing.source_memory_ids == source_ids and existing.summary == decision.summary:
-                existing.last_confirmed_at = plan.current_time
-                existing.reinforcement_count += 1
-                await session.flush()
-                return existing
-            close_memory(existing, MemoryStatus.CONSOLIDATED, plan.current_time)
-            supersedes_id = existing.id
-            consolidation_count = (existing.consolidation_count or 0) + 1
-        confidences = [memory.confidence for memory in unchanged if memory.id in source_ids]
-        return await _insert(
-            session, plan.current_time, guild_id=plan.guild_id, user_id=plan.user_id,
-            visibility=_PRIVATE.value, category="project", memory_kind=MemoryKind.SUMMARY.value,
-            subject_key=subject_key, predicate="consolidated_context", object_text=decision.summary,
-            summary=decision.summary, source_excerpt=None, tags=["consolidated"],
-            confidence=min(sum(confidences) / len(source_ids), 1.0),
-            consolidation_count=consolidation_count, related_entities=list(decision.related_entities),
-            source_memory_ids=source_ids, supersedes_id=supersedes_id,
-        )
-
     # -- prompt snapshots and typed watchlist ----------------------------------------------
 
     async def get_memory_snapshot_blocks(
@@ -730,42 +492,7 @@ class MemoryService:
         if not await self._memory_enabled(session, user_id, memory_enabled):
             return ActiveMarketWatchlist()
         explicit = await session.scalar(select(UserSettings.market_watchlist).where(UserSettings.user_id == user_id))
-        if explicit is not None:
-            return ActiveMarketWatchlist(personal=tuple(explicit))
-        current_time = now or _now()
-        owned = and_(
-            Memory.user_id == user_id,
-            Memory.visibility == _PRIVATE.value,
-            Memory.predicate.like("stock_ticker_interest_%"),
-        )
-        visible = owned if guild_id is None else or_(owned, and_(
-            Memory.guild_id == guild_id,
-            Memory.visibility == MemoryVisibility.GUILD_SHARED.value,
-            Memory.predicate.like("shared_market_report_ticker_%"),
-        ))
-        rows = (await session.execute(
-            select(Memory.user_id, Memory.visibility, Memory.object_text)
-            .join(UserSettings, UserSettings.user_id == Memory.user_id)
-            .where(
-                UserSettings.memory_enabled.is_(True),
-                Memory.status == ACTIVE_MEMORY_STATUS,
-                _window_open(current_time),
-                visible,
-            )
-            .order_by(desc(Memory.last_confirmed_at), desc(Memory.updated_at))
-            .limit(MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS)
-        )).all()
-        personal: list[str] = []
-        shared: list[str] = []
-        for owner_user_id, visibility, object_text in rows:
-            symbol = str(object_text or "").strip().removeprefix("$").upper()
-            if not TICKER_SYMBOL_RE.fullmatch(symbol):
-                continue
-            mine = int(owner_user_id) == user_id and visibility == _PRIVATE.value
-            target = personal if mine else shared
-            if symbol not in target:
-                target.append(symbol)
-        return ActiveMarketWatchlist(tuple(personal), tuple(shared))
+        return await resolve_watchlist(session, user_id=user_id, guild_id=guild_id, explicit=explicit, now=now)
 
     async def rebuild_memory_snapshots(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
@@ -820,18 +547,18 @@ class MemoryService:
         private = user_id is not None
         if private:
             scope_type = USER_SNAPSHOT_SCOPE
-            candidates = _active(
+            candidates = active_rows(
                 Memory.user_id == user_id, Memory.visibility == _PRIVATE.value,
                 or_(Memory.guild_id.is_(None), Memory.guild_id == guild_id),
             )
         else:
             assert guild_id is not None
             scope_type = GUILD_SNAPSHOT_SCOPE
-            candidates = _active(
+            candidates = active_rows(
                 UserSettings.memory_enabled.is_(True), Memory.guild_id == guild_id,
                 Memory.visibility.in_(GUILD_VISIBLE_MEMORY_SCOPES),
             ).join(UserSettings, UserSettings.user_id == Memory.user_id)
-        memories = await session.scalars(_newest(candidates).limit(MAX_SNAPSHOT_CANDIDATES))
+        memories = await session.scalars(newest(candidates).limit(MAX_SNAPSHOT_CANDIDATES))
         built = build_memory_snapshot(
             list(memories.all()),
             scope_type=scope_type,
@@ -897,7 +624,7 @@ class MemoryService:
         )
         await session.execute(
             update(Memory)
-            .where(Memory.status == ACTIVE_MEMORY_STATUS, ~_window_open(now))
+            .where(Memory.status == ACTIVE_MEMORY_STATUS, ~window_open(now))
             .values(status=MemoryStatus.EXPIRED.value, updated_at=now)
         )
         result = await session.execute(delete(Memory).where(or_(
