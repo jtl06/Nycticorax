@@ -13,12 +13,12 @@ from nycti.formatting import format_reminder_list
 def register_reminder_commands(bot: Any, *, guild: Any = None) -> None:
     async def show_pending(interaction: discord.Interaction, *, server: bool) -> None:
         async with bot.database.session() as session:
-            zone = await bot.memory_service.get_timezone_name(session, interaction.user.id)
+            zone = await bot.services.memory.get_timezone_name(session, interaction.user.id)
             if server:
-                rows = await bot.reminder_service.list_pending_for_guild(session, guild_id=interaction.guild.id)
+                rows = await bot.services.reminders.list_pending_for_guild(session, guild_id=interaction.guild.id)
                 empty = "There are no pending reminders in this server."
             else:
-                rows = await bot.reminder_service.list_pending_for_user(session, user_id=interaction.user.id)
+                rows = await bot.services.reminders.list_pending_for_user(session, user_id=interaction.user.id)
                 empty = "You have no pending reminders."
         await respond(interaction, format_reminder_list(rows, timezone_name=zone, include_owner=server) if rows else empty)
 
@@ -38,7 +38,7 @@ def register_reminder_commands(bot: Any, *, guild: Any = None) -> None:
     async def forget_reminder(interaction: discord.Interaction, reminder_id: int) -> None:
         if not await require_user(interaction):
             return
-        deleted = await in_transaction(bot, lambda session: bot.reminder_service.delete_reminder(
+        deleted = await in_transaction(bot, lambda session: bot.services.reminders.delete_reminder(
             session, user_id=interaction.user.id, reminder_id=reminder_id,
         ))
         await respond(interaction, "Reminder deleted." if deleted else "No pending reminder found for that ID.")

@@ -12,7 +12,6 @@ from nycti.chat.evidence_enforcement import (
 from nycti.chat.loop_messages import build_assistant_turn_message, fallback_text
 from nycti.chat.loop_messages import (
     append_assistant_tool_call_message,
-    append_skipped_tool_result,
 )
 from nycti.chat.model_runner import call_agent_model
 from nycti.chat.orchestrator_support import (
@@ -38,11 +37,9 @@ from nycti.chat.run_state import (
     StopReason,
 )
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter, complete_agent_run
-from nycti.chat.tool_budget import available_tools_after_budget_skip, select_tool_calls_for_run
-from nycti.chat.tool_flow import execute_tool_batch, select_fresh_tool_calls
+from nycti.chat.tool_flow import ToolSession
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tool_eligibility import select_answer_plan
-from nycti.chat.tools.schemas import build_chat_tools
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
 if TYPE_CHECKING:
     from nycti.config import Settings
@@ -95,8 +92,6 @@ class ChatOrchestrator:
                 promoted_tool_names=tuple(n for n in answer_plan.promoted_tool_names if n in tool_allowlist),
             )
         chat_model = answer_model_for_profile(self.settings, answer_plan.profile, chat_model)
-        tools = build_chat_tools(answer_plan.eligible_tool_names, promoted_tool_names=answer_plan.promoted_tool_names)
-        available_tool_names = set(answer_plan.eligible_tool_names)
         foreground = self.llm_client
         if (getattr(foreground, "claude_budget", None) is not None and guild_id is not None
                 and chat_model == self.settings.openai_chat_model and tool_runner is None):
@@ -118,16 +113,20 @@ class ChatOrchestrator:
             hidden_reasoning_effort=hidden_reasoning_effort,
         )
         record_output_budget_metrics(metrics, output_budget)
-        if available_tool_names:
+        tools = ToolSession(
+            run=run, runner=active_tool_runner, guild_id=guild_id, channel_id=channel_id,
+            user_id=user_id, source_message_id=source_message_id, progress=progress,
+        )
+        if tools.names:
             tool_guidance = format_available_tool_guidance(
-                available_tool_names=available_tool_names, answer_profile=answer_plan.profile,
+                available_tool_names=tools.names, answer_profile=answer_plan.profile,
                 promoted_tool_names=answer_plan.promoted_tool_names,
                 market_watchlist_symbols=market_watchlist_symbols,
                 required_quote_symbols=required_quote_symbols,
             )
             run.messages.append({"role": "user", "content": tool_guidance})
         if metrics is not None:
-            metrics["_diagnostic_tool_schemas_json"] = format_tool_schemas(tools)
+            metrics["_diagnostic_tool_schemas_json"] = format_tool_schemas(tools.schemas)
             metrics["chat_model"] = chat_model
             metrics["agent_run_id"] = run.run_id
             metrics["answer_profile"] = str(answer_plan.profile)
@@ -138,14 +137,13 @@ class ChatOrchestrator:
             )
             metrics["answer_timeout_seconds"] = str(answer_plan.budget.total_timeout_seconds)
             metrics.setdefault("tool_call_count", 0)
-            metrics["exposed_tool_count"] = len(available_tool_names)
-            metrics["exposed_tools"] = ", ".join(sorted(available_tool_names)) or "(none)"
+            metrics["exposed_tool_count"] = len(tools.names)
+            metrics["exposed_tools"] = ", ".join(sorted(tools.names)) or "(none)"
             metrics["market_watchlist_symbols"] = ", ".join(market_watchlist_symbols)
             metrics["required_quote_symbols"] = ", ".join(required_quote_symbols)
         engine = TurnEngine(
-            run=run, model=chat_model, client=foreground, budget=output_budget, runner=active_tool_runner,
-            tools=tools, names=available_tool_names, progress=progress, guild_id=guild_id, channel_id=channel_id,
-            user_id=user_id, source_message_id=source_message_id, context=request_context_text,
+            run=run, model=chat_model, client=foreground, budget=output_budget, tools=tools,
+            progress=progress, context=request_context_text,
             watchlist=market_watchlist_symbols, required=required_quote_symbols,
         )
         text = await engine.execute()
@@ -171,20 +169,14 @@ _RECOVER = (
 
 @dataclass(kw_only=True, slots=True, repr=False)
 class TurnEngine:
-    """One request owns all mutable execution state, including its shrinking tool set."""
+    """One request owns all mutable execution state, including recovery and continuations."""
 
     run: AgentRun
     model: str
     client: OpenAIClient
     budget: AgentOutputBudget
-    runner: ToolRunner
-    tools: list[dict[str, object]]
-    names: set[str]
+    tools: ToolSession
     progress: ResponseProgressReporter | None
-    guild_id: int | None
-    channel_id: int | None
-    user_id: int
-    source_message_id: int | None
     context: str
     watchlist: tuple[str, ...]
     required: tuple[str, ...]
@@ -223,7 +215,7 @@ class TurnEngine:
             try:
                 turn = await call_agent_model(
                     llm_client=self.client, run=run, chat_model=self.model, feature=phase.value,
-                    max_tokens=tokens, tools=self.tools if working else None, timeout_seconds=remaining,
+                    max_tokens=tokens, tools=self.tools.schemas if working else None, timeout_seconds=remaining,
                     temperature=0.7 if working and not run.outcomes and not run.answer_plan.promoted_tool_names else 0.4,
                     messages=messages,
                 )
@@ -243,7 +235,7 @@ class TurnEngine:
 
             self.reasoning.extend(collect_reasoning(turn))
             if working and turn.tool_calls:
-                direct = await self._tools(turn)
+                direct = await self.tools.handle(turn)
                 if direct:
                     await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
                     return direct
@@ -282,63 +274,16 @@ class TurnEngine:
                 {"role": "user", "content": "Continue exactly where the answer stopped. Do not restart or repeat earlier content."},
             ]
 
-    async def _tools(self, turn: LLMChatTurn) -> str:
-        run = self.run
-        append_assistant_tool_call_message(run.messages, turn)
-        fresh = select_fresh_tool_calls(run, turn.tool_calls, available_tool_names=self.names, metrics=run.metrics)
-        if not fresh:
-            if run.use_correction(CorrectionKind.DUPLICATE_TOOL):
-                run.messages.append({"role": "user", "content": (
-                    "Those exact tool calls already ran. Use their existing results and answer, "
-                    "or call a materially different tool request."
-                )})
-            else:
-                run.stop_reason = StopReason.DUPLICATE_TOOL_CALL
-            return ""
-        selection = select_tool_calls_for_run(fresh, run)
-        for skipped, reason in selection.skipped:
-            append_skipped_tool_result(run, skipped, reason=reason)
-        if not selection.executable:
-            if not run.can_start_model_turn():
-                run.stop_reason = StopReason.TOOL_CALL_BUDGET
-                return ""
-            self.names = available_tools_after_budget_skip(
-                self.names, selection, remaining_cost_units=run.remaining_tool_cost_units(),
-            )
-            self.tools = build_chat_tools(self.names, promoted_tool_names=run.answer_plan.promoted_tool_names)
-            run.messages.append({"role": "user", "content": (
-                "The requested tool cannot start within the remaining server budget. Use any cheaper tool still "
-                "available for a concrete gap, or answer now from existing evidence."
-            )})
-            increment_metric(run.metrics, "tool_budget_answer_recovery_count")
-            return ""
-        outcomes = await execute_tool_batch(
-            run=run, tool_runner=self.runner, budget_selection=selection, progress=self.progress,
-            guild_id=self.guild_id, channel_id=self.channel_id, user_id=self.user_id,
-            source_message_id=self.source_message_id,
-        )
-        if outcomes is None:
-            return ""
-        if (outcomes and len(outcomes) == len(turn.tool_calls)
-                and all(o.direct_reply and o.terminal for o in outcomes)):
-            run.stop_reason = StopReason.FINAL_TEXT
-            run.final_status = "failed" if any(o.status == "error" for o in outcomes) else "success"
-            increment_metric(run.metrics, "server_rendered_reply_count")
-            return "\n\n".join(dict.fromkeys(o.direct_reply for o in run.outcomes if o.direct_reply))
-        if not run.remaining_tool_cost_units():
-            run.stop_reason = StopReason.TOOL_CALL_BUDGET
-        return ""
-
     def _repair(self, turn: LLMChatTurn) -> bool:
         run = self.run
         verification = quote_verification_prompt_for_price_answer(
-            request_text=run.request_text, answer_text=turn.text, available_tool_names=self.names,
+            request_text=run.request_text, answer_text=turn.text, available_tool_names=self.tools.names,
             used_tool_names=run.successful_tools, request_context_text=self.context,
             market_watchlist_symbols=self.watchlist,
         )
         return request_answer_repair(
             run, turn, metrics=run.metrics, request_text=run.request_text, required_quote_symbols=self.required,
-            available_tool_names=self.names, quote_verification_prompt=verification,
+            available_tool_names=self.tools.names, quote_verification_prompt=verification,
         )
 
     def _correct_empty(self, turn: LLMChatTurn) -> None:

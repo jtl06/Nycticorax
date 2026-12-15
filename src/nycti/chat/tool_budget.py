@@ -2,25 +2,20 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from nycti.chat.tools.registry import get_tool_spec
 from nycti.chat.tools.schemas import DEEP_RESEARCH_TOOL_NAME
 
 if TYPE_CHECKING:
+    from nycti.chat.tool_runner import ToolCallLike
     from nycti.chat.run_state import AgentRun, ToolOutcome
-
-
-class BudgetedToolCall(Protocol):
-    id: str
-    name: str
-    arguments: str
 
 
 @dataclass(frozen=True, slots=True)
 class ToolBudgetSelection:
-    executable: tuple[BudgetedToolCall, ...]
-    skipped: tuple[tuple[BudgetedToolCall, str], ...]
+    executable: tuple[ToolCallLike, ...]
+    skipped: tuple[tuple[ToolCallLike, str], ...]
     cost_units: int
     deep_research_calls: int
 
@@ -57,7 +52,7 @@ def available_tools_after_budget_skip(
 
 
 def select_tool_calls_for_run(
-    calls: Sequence[BudgetedToolCall],
+    calls: Sequence[ToolCallLike],
     run: AgentRun,
 ) -> ToolBudgetSelection:
     return select_tool_calls_within_budget(
@@ -69,7 +64,7 @@ def select_tool_calls_for_run(
 
 
 def select_tool_calls_within_budget(
-    calls: Sequence[BudgetedToolCall],
+    calls: Sequence[ToolCallLike],
     *,
     remaining_cost_units: int,
     remaining_deep_research_calls: int,
@@ -77,8 +72,8 @@ def select_tool_calls_within_budget(
 ) -> ToolBudgetSelection:
     """Select a stable-order batch using server-owned cost and fan-out limits."""
 
-    executable: list[BudgetedToolCall] = []
-    skipped: list[tuple[BudgetedToolCall, str]] = []
+    executable: list[ToolCallLike] = []
+    skipped: list[tuple[ToolCallLike, str]] = []
     cost_units = 0
     deep_research_calls = 0
     available_units = max(remaining_cost_units, 0)

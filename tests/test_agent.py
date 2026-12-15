@@ -11,7 +11,7 @@ from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage
-from nycti.runtime import build_agent, build_nycti_bot
+from nycti.runtime import build_application, build_nycti_bot
 
 
 def _turn(text, *calls):
@@ -37,7 +37,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         bot = build_nycti_bot(settings=self.settings, database=self.database, llm_client=self.llm)
         self.addAsyncCleanup(bot.close)
         self.assertIs(bot.agent.tools.executor.bot, bot)
-        self.assertIs(bot.agent.tools.executor.memory_service, bot.memory_service)
+        self.assertIs(bot.agent.tools.executor.memory_service, bot.services.memory)
         await self.database.init_models()
         self.llm.complete_chat_turn.side_effect = [
             _turn("", LLMToolCall("issue", "report_issue", '{"reason":"Wrong team"}')),
@@ -60,7 +60,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.llm.complete_chat_turn.await_count, 3)
 
     async def test_context_failure_drains_parallel_vision(self):
-        agent = build_agent(settings=self.settings, database=self.database, llm_client=self.llm)
+        agent, _ = build_application(settings=self.settings, database=self.database, llm_client=self.llm)
         self.addAsyncCleanup(agent.close)
         started, stopped = asyncio.Event(), asyncio.Event()
 
@@ -87,7 +87,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.llm.complete_chat_turn.assert_not_awaited()
 
     async def test_quote_coverage_counts_instruments_not_sessions_or_other_batches(self):
-        agent = build_agent(settings=self.settings, database=self.database, llm_client=self.llm)
+        agent, _ = build_application(settings=self.settings, database=self.database, llm_client=self.llm)
         self.addAsyncCleanup(agent.close)
         runner = agent.tools
         quotes = AsyncMock(side_effect=[

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-15 - Shorter chat replies
+- Lead with the answer and keep follow-ups focused on what changed. Preserve full watchlists and requested detail.
+- Share services between commands and chat, isolate tool permissions and receipts per request, and reuse database and provider connections across Discord startup retries.
+
 ## 2026-12-15 - Consolidate application services
 - Share evidence rendering and citation checks, and track which tools fit within the prompt budget.
 - Unify Discord context collection and command handling. Keep the context benchmark compatible with older checkouts.

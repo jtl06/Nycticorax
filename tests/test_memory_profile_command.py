@@ -22,7 +22,7 @@ class ProfileCommandTests(unittest.IsolatedAsyncioTestCase):
         self.bot = SimpleNamespace(
             tree=SimpleNamespace(command=command),
             database=SimpleNamespace(session=session),
-            memory_service=self.service,
+            services=SimpleNamespace(memory=self.service),
             settings=SimpleNamespace(discord_admin_user_id=None),
         )
         self.interaction = SimpleNamespace(

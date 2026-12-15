@@ -15,8 +15,8 @@ PROMPT_RULE_CASES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("allows labeled speculative guesses", ("For speculative asks", "do not hard-refuse", "best-effort guess"), ()),
     ("avoids disliked style tics", ("em dashes", '"it\'s not X, it\'s Y" phrasing'), ("—",)),
     ("defaults to shorter discord replies", (
-        "Default to 1-2 sentences for simple asks", "give only necessary support", "omit repetition",
-        "follow-up offers", "Requests to analyze, explain reasoning, synthesize, or reflect are substantive",
+        "Default to one short sentence", "give the main reason first", "give just the change",
+        "follow-up offers", "Give full lists and requested detail",
     ), ()),
     ("plays along with harmless friend-server banter", (
         "user-supplied punchlines", "Play along briefly", "do not keep repeating a prior caveat",

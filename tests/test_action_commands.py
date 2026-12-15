@@ -26,11 +26,7 @@ class ActionCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirmation_uses_exact_interaction_identity(self) -> None:
         executor = _Executor()
-        bot = SimpleNamespace(
-            agent=SimpleNamespace(
-                tools=SimpleNamespace(executor=SimpleNamespace(actions=executor)),
-            )
-        )
+        bot = SimpleNamespace(services=SimpleNamespace(actions=executor))
 
         result = await confirm_action_proposal(
             bot,

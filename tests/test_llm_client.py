@@ -1,6 +1,7 @@
 import asyncio
 import types
 import unittest
+from unittest.mock import AsyncMock
 
 from llm_fakes import FakeSDK, FakeTransport, chat_settings
 from nycti.llm.client import (
@@ -59,6 +60,24 @@ def _fails_first(calls, failures, error):
             raise Exception(error)
         return _chat_response("ok")
     return create
+
+
+class ClientLifetimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_close_drains_distinct_pools_even_when_fallback_close_fails(self):
+        settings = chat_settings(
+            openai_embedding_api_key="embedding",
+            openai_fallback_api_key="fallback", openai_fallback_base_url="https://fallback.invalid",
+            openai_fallback_chat_model="backup",
+        )
+        client = OpenAIClient(settings, client_factory=lambda **kw: types.SimpleNamespace(close=AsyncMock()))
+        fallback = client.fallback_client
+        self.assertIs(fallback.client, fallback.embedding_client)
+        self.assertIsNot(client.client, client.embedding_client)
+        fallback.client.close.side_effect = RuntimeError("close failed")
+        with self.assertRaisesRegex(RuntimeError, "close failed"):
+            await client.close()
+        for sdk in (client.client, client.embedding_client, fallback.client):
+            sdk.close.assert_awaited_once()
 
 
 class ChatCompletionRequestTests(unittest.TestCase):

@@ -163,7 +163,7 @@ class EmojiImportTests(unittest.IsolatedAsyncioTestCase):
             settings=SimpleNamespace(discord_guild_id=1),
         )
         self.executor = ActionService(self.bot, None, None, None, None, self.store)
-        self.bot.agent = SimpleNamespace(tools=SimpleNamespace(executor=SimpleNamespace(actions=self.executor)))
+        self.bot.services = SimpleNamespace(actions=self.executor)
 
     async def propose(self):
         return await self.store.propose(

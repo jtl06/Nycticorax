@@ -45,7 +45,7 @@ async def _nickname_reply(
     note: str,
 ) -> str | None:
     """Return the ephemeral reply, or None when the permission gate already replied."""
-    service = bot.member_alias_service
+    service = bot.services.members
     guild_id = interaction.guild.id
     if action == "list":
         rows = await read_session(bot, lambda session: service.list_aliases(session, guild_id=guild_id))

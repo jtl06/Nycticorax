@@ -14,6 +14,7 @@ import math
 import struct
 import time
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from typing import Any, Unpack
 
@@ -76,12 +77,13 @@ class OpenAIClient:
         base_url = settings.openai_base_url
         embedding_key = settings.openai_embedding_api_key
         # Pass the official endpoint explicitly so blank OPENAI_BASE_URL cannot become a relative SDK URL.
-        self.client = client_factory(api_key=settings.openai_api_key, base_url=base_url or DEFAULT_OPENAI_BASE_URL)
-        self.embedding_client = client_factory(
-            api_key=embedding_key or settings.openai_api_key,
-            base_url=(settings.openai_embedding_base_url or (base_url if embedding_key is None else None)
-                      or DEFAULT_OPENAI_BASE_URL),
-        )
+        chat_url = base_url or DEFAULT_OPENAI_BASE_URL
+        embed_url = settings.openai_embedding_base_url or (chat_url if embedding_key is None else DEFAULT_OPENAI_BASE_URL)
+        embed_key = embedding_key or settings.openai_api_key
+        self.client = client_factory(api_key=settings.openai_api_key, base_url=chat_url)
+        self.embedding_client = self.client
+        if (embed_url, embed_key) != (chat_url, settings.openai_api_key):
+            self.embedding_client = client_factory(api_key=embed_key, base_url=embed_url)
         self.provider_capabilities = capabilities_for_base_url(base_url)
         self._unhealthy_chat_models_until: dict[str, float] = {}
         self.fallback_client: OpenAIClient | None = None
@@ -94,6 +96,15 @@ class OpenAIClient:
             )
             self.fallback_client = OpenAIClient(fallback_settings, client_factory=client_factory,  # type: ignore[arg-type]
                                                 transport=self.transport)
+
+    async def close(self) -> None:
+        """Release every owned SDK connection pool, even if another pool fails to close."""
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(self.client.close)
+            if self.embedding_client is not self.client:
+                stack.push_async_callback(self.embedding_client.close)
+            if self.fallback_client is not None:
+                stack.push_async_callback(self.fallback_client.close)
 
     async def complete_chat(
         self, *, model: str, feature: str, messages: list[dict[str, object]], max_tokens: int, temperature: float,

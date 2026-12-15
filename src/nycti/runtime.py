@@ -6,7 +6,7 @@ import tempfile
 from collections import ChainMap
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from nycti.agent import Agent
@@ -17,6 +17,8 @@ from nycti.chat.deep_research_integration import build_web_research_service
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.chat.tool_runner import ToolRunner
+from nycti.chat.tools.actions import ActionService
+from nycti.chat.tools.market_page_client import MarketPageClient
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.config import Settings
 from nycti.db.session import Database
@@ -61,15 +63,40 @@ def build_llm_client(settings: Settings, database: Database) -> OpenAIClient:
     return llm_client
 
 
+@asynccontextmanager
+async def open_runtime(settings: Settings) -> AsyncIterator[tuple[Database, OpenAIClient]]:
+    """Process resources outlive individual Discord sessions and agent instances."""
+    async with AsyncExitStack() as stack:
+        database = Database(settings)
+        stack.push_async_callback(database.engine.dispose)
+        await database.init_models()
+        client = build_llm_client(settings, database)
+        stack.push_async_callback(client.close)
+        yield database, client
+
+
 def build_nycti_bot(*, settings: Settings, database: Database, llm_client: OpenAIClient) -> NyctiBot:
     from nycti.bot import NyctiBot
 
     return NyctiBot(settings=settings, database=database, llm_client=llm_client)
 
 
-def build_agent(
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Services:
+    """Capabilities shared by Discord commands, scheduled work and the agent."""
+
+    memory: MemoryService
+    channels: ChannelAliasService
+    members: MemberAliasService
+    procedures: ProcedureMemoryService | None
+    reminders: ReminderService
+    actions: ActionService
+    market_pages: MarketPageClient
+
+
+def build_application(
     *, settings: Settings, database: Database, llm_client: OpenAIClient, discord_client: NyctiBot | None = None,
-) -> Agent:
+) -> tuple[Agent, Services]:
     """Build the shared production agent graph used by every execution mode."""
     memory_service = MemoryService(
         extractor=MemoryExtractor(settings, llm_client), retriever=MemoryRetriever(settings),
@@ -95,11 +122,15 @@ def build_agent(
     procedures = (
         ProcedureMemoryService(settings=settings, llm_client=llm_client) if settings.procedural_memory_enabled else None
     )
-    return Agent(
+    services = Services(
+        memory=memory_service, channels=aliases, members=MemberAliasService(), procedures=procedures,
+        reminders=executor.reminder_service, actions=executor.actions, market_pages=executor.market_page_client,
+    )
+    agent = Agent(
         settings=settings, database=database,
         context_builder=ChatContextBuilder(
             memory_service=memory_service, channel_alias_service=aliases,
-            member_alias_service=MemberAliasService(), procedure_memory_service=procedures,
+            member_alias_service=services.members, procedure_memory_service=procedures,
         ),
         vision=VisionContextService(settings, llm_client),
         orchestrator=ChatOrchestrator(
@@ -108,6 +139,7 @@ def build_agent(
         ),
         emoji_prompt=discord_client.emoji_prompt if discord_client is not None else None,
     )
+    return agent, services
 
 
 @asynccontextmanager
@@ -115,28 +147,21 @@ async def isolated_agent(
     *, model: str | None = None, reasoning_effort: str | None = None, service_tier: str | None = None,
 ) -> AsyncIterator[Agent]:
     """Run a benchmark or smoke request without touching the configured database."""
-    async with AsyncExitStack() as stack:
-        directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="nycti-test-"))
+    with tempfile.TemporaryDirectory(prefix="nycti-test-") as directory:
         # Settings loads .env lazily. Overlay the database without changing process state.
         base = Settings.from_env(ChainMap({"DATABASE_URL": f"sqlite+aiosqlite:///{directory}/test.db"}, os.environ))
         settings = replace(
             base, error_debug_channel_id=None, persist_bad_bot_diagnostics=False,
+            anthropic_chat_profile="", sqlite_backup=None,
             openai_daily_token_budgets=(), openai_daily_token_fallback_model=None,
             openai_daily_token_fallback_reasoning_effort=None,
             openai_chat_model=model or base.openai_chat_model,
             openai_reasoning_effort=reasoning_effort or base.openai_reasoning_effort,
             openai_service_tier=service_tier if service_tier is not None else base.openai_service_tier,
         )
-        database = Database(settings)
-        stack.push_async_callback(database.engine.dispose)
-        await database.init_models()
-        client = OpenAIClient(settings)
-        current: OpenAIClient | None = client
-        while current is not None:
-            stack.push_async_callback(current.client.close)
-            if current.embedding_client is not current.client:
-                stack.push_async_callback(current.embedding_client.close)
-            current = current.fallback_client
-        agent = build_agent(settings=settings, database=database, llm_client=client)
-        stack.push_async_callback(agent.close)
-        yield agent
+        async with open_runtime(settings) as (database, client):
+            agent, _ = build_application(settings=settings, database=database, llm_client=client)
+            try:
+                yield agent
+            finally:
+                await agent.close()

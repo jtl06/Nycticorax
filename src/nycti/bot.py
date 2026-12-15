@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import suppress
+from contextlib import AsyncExitStack
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -13,7 +13,7 @@ from discord.ext import commands
 from nycti.changelog_service import ChangelogService
 from nycti.db.backup_worker import SQLiteBackupWorker
 from nycti.chat.run_state import AnswerProfile
-from nycti.runtime import build_agent
+from nycti.runtime import build_application
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.debug_summary import DAILY_LOG_SUMMARY_CHECK_SECONDS, post_daily_logs_summary_if_due
@@ -130,13 +130,9 @@ class NyctiBot(commands.Bot):
         self.emoji_catalog = EmojiCatalog(database)
         self._emoji_learner = EmojiLearner(self)
         self._emoji_backfill = EmojiHistoryBackfill(self)
-        self.agent = build_agent(settings=settings, database=database, llm_client=llm_client, discord_client=self)
-        context = self.agent.context_builder
-        self.memory_service = context.memory_service
-        self.channel_alias_service = context.channel_alias_service
-        self.member_alias_service = context.member_alias_service
-        self.procedure_memory_service = context.procedure_memory_service
-        self.reminder_service = self.agent.tools.executor.reminder_service
+        self.agent, self.services = build_application(
+            settings=settings, database=database, llm_client=llm_client, discord_client=self,
+        )
         # Per-request runtime state; preferences intentionally reset on restart.
         self._active_requests = ActiveRequestRegistry()
         self._reply_cooldowns: dict[tuple[int, int, int, str], float] = {}
@@ -160,11 +156,11 @@ class NyctiBot(commands.Bot):
         )
         # Lifecycle-owned workers and tasks, closed in reverse dependency order by close().
         self._background_memory_writer = BackgroundMemoryWriter(
-            settings=settings, database=database, memory_service=self.memory_service,
+            settings=settings, database=database, memory_service=self.services.memory,
         )
         self._background_procedure_learner = (
-            BackgroundProcedureLearner(database=database, service=self.procedure_memory_service)
-            if self.procedure_memory_service is not None
+            BackgroundProcedureLearner(database=database, service=self.services.procedures)
+            if self.services.procedures is not None
             else None
         )
         self._sqlite_backup_worker = SQLiteBackupWorker(settings)
@@ -182,8 +178,7 @@ class NyctiBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         self.add_view(reply_view(list(LABELS), persistent=True))
-        self._spawn("market_policy_warmup", self.agent.tools.executor.market_page_client.warmup())
-        await self.database.init_models()
+        self._spawn("market_policy_warmup", self.services.market_pages.warmup())
         self._sqlite_backup_worker.start()
         await self._run_retention_maintenance(force=True)
         self._background_memory_writer.start()
@@ -216,17 +211,18 @@ class NyctiBot(commands.Bot):
         tasks, self._tasks = list(self._tasks.values()), {}
         for task in tasks:
             task.cancel()
-        for task in tasks:
-            with suppress(asyncio.CancelledError):
-                await task
-        await self._sqlite_backup_worker.close()
-        await self._emoji_backfill.close()
-        await self._emoji_learner.close()
-        await self._background_memory_writer.close()
-        if self._background_procedure_learner is not None:
-            await self._background_procedure_learner.close()
-        await self.agent.close()
-        await super().close()
+        async with AsyncExitStack() as shutdown:
+            shutdown.push_async_callback(super().close)
+            shutdown.push_async_callback(self.agent.close)
+            if self._background_procedure_learner is not None:
+                shutdown.push_async_callback(self._background_procedure_learner.close)
+            shutdown.push_async_callback(self._background_memory_writer.close)
+            shutdown.push_async_callback(self._emoji_learner.close)
+            shutdown.push_async_callback(self._emoji_backfill.close)
+            shutdown.push_async_callback(self._sqlite_backup_worker.close)
+            for result in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(result, Exception):
+                    LOGGER.error("Scheduled task failed before shutdown", exc_info=result)
 
     async def _run_reminder_poll_loop(self) -> None:
         async def tick() -> None:
@@ -241,11 +237,11 @@ class NyctiBot(commands.Bot):
 
     async def _dispatch_due_reminders(self) -> None:
         async with self.database.session() as session:
-            due = await self.reminder_service.list_due_reminders(session, due_before=datetime.now(timezone.utc))
+            due = await self.services.reminders.list_due_reminders(session, due_before=datetime.now(timezone.utc))
             delivered_any = False
             for reminder in due:
                 if await self._deliver_reminder(reminder):
-                    await self.reminder_service.mark_delivered(session, reminder, delivered_at=datetime.now(timezone.utc))
+                    await self.services.reminders.mark_delivered(session, reminder, delivered_at=datetime.now(timezone.utc))
                     delivered_any = True
             if delivered_any:
                 await session.commit()
@@ -278,21 +274,21 @@ class NyctiBot(commands.Bot):
                 (await prune_expired_response_diagnostics(session, now=now), None, ()),
                 (await prune_expired_live_benchmark_attempts(session, now=now),
                  "Pruned %s expired live benchmark attempt(s).", ()),
-                (await self.reminder_service.prune_delivered_before(session, cutoff=reminder_cutoff),
+                (await self.services.reminders.prune_delivered_before(session, cutoff=reminder_cutoff),
                  "Pruned %s delivered reminder(s) older than %s days.", (DELIVERED_REMINDER_RETENTION_DAYS,)),
             ]
             maintenance = await repair_memory_store(session, now=now)
             results += [
-                (await self.memory_service.prune_stale_memories(
+                (await self.services.memory.prune_stale_memories(
                     session,
                     now=now,
                     never_retrieved_older_than_days=never_days,
                     stale_retrieved_older_than_days=stale_days,
                 ), "Pruned %s stale memory row(s) (never retrieved > %s days, or last retrieved > %s days).",
                  (never_days, stale_days)),
-                (await self.memory_service.refresh_all_memory_snapshots(session, now=now), None, ()),
-                (await self.procedure_memory_service.prune(session, now=now)
-                 if self.procedure_memory_service is not None else 0,
+                (await self.services.memory.refresh_all_memory_snapshots(session, now=now), None, ()),
+                (await self.services.procedures.prune(session, now=now)
+                 if self.services.procedures is not None else 0,
                  "Pruned or retired %s procedural memory row(s).", ()),
             ]
             maintenance_counts = tuple(getattr(maintenance, field) for field in _MEMORY_MAINTENANCE_FIELDS)
@@ -369,7 +365,7 @@ class NyctiBot(commands.Bot):
         await self._remember_member_objects(guild_id=message.guild.id, members=[message.author, *message.mentions])
 
     async def _remember_member_objects(self, *, guild_id: int, members: list[object]) -> None:
-        aliases = self.member_alias_service
+        aliases = self.services.members
         if not any(aliases.needs_identity_update(guild_id=guild_id, member=member) for member in members):
             return
         try:
@@ -391,9 +387,9 @@ class NyctiBot(commands.Bot):
         )
 
     async def _demote_response_procedures(self, metrics: dict[str, int | str]) -> int:
-        if self.procedure_memory_service is None:
+        if self.services.procedures is None:
             return 0
-        return await self.procedure_memory_service.demote_from_metrics(self.database, metrics)
+        return await self.services.procedures.demote_from_metrics(self.database, metrics)
 
     async def _handle_plsfix_request(self, message: discord.Message, prompt: str) -> None:
         admin_user_id = self.settings.discord_admin_user_id

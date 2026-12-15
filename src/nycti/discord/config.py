@@ -23,7 +23,7 @@ def register_config_commands(bot: Any, *, guild: Any = None) -> None:
             await respond(interaction, "Unknown timezone. Use something like `PST`, `UTC`, or `America/Los_Angeles`.")
             return
         stored = await in_transaction(
-            bot, lambda session: bot.memory_service.set_timezone_name(session, interaction.user.id, canonical)
+            bot, lambda session: bot.services.memory.set_timezone_name(session, interaction.user.id, canonical)
         )
         await respond(interaction, f"Timezone set to `{stored}` for your reminders and date context.")
 

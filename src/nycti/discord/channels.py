@@ -16,7 +16,7 @@ _MANAGE = "manage channel aliases"
 def register_channel_commands(bot: Any, *, guild: Any = None) -> None:
     channel_group = app_commands.Group(name="channel", description="Manage cross-channel aliases")
     app_commands.guild_only(channel_group)
-    aliases = bot.channel_alias_service
+    aliases = bot.services.channels
 
     @channel_group.command(name="set", description="Set or update a channel alias.")
     @app_commands.describe(alias="Short alias like alerts", channel_id="Target Discord channel ID")

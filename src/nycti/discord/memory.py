@@ -45,8 +45,8 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
             )
             return
         async with bot.database.session() as session:
-            rows = await bot.memory_service.list_memories(session, target_user_id, limit=10)
-            message = bot.memory_service.format_memory_list(rows)
+            rows = await bot.services.memory.list_memories(session, target_user_id, limit=10)
+            message = bot.services.memory.format_memory_list(rows)
         await respond(interaction, message)
 
     @bot.tree.command(name="memory", description="Manage memory, profiles, and visibility.", guild=guild)
@@ -107,7 +107,7 @@ async def _memory_action_reply(
         return "Use only one memory action at a time."
     if profile is False or clear_profile is False:
         return "Use `true` for profile view/clear actions; `false` does not change memory settings."
-    service = bot.memory_service
+    service = bot.services.memory
     if visibility_action:
         if memory_id is None or visibility is None:
             return "Changing visibility requires both `memory_id` and `visibility`."

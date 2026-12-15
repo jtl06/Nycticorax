@@ -1,7 +1,7 @@
 import unittest
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from nycti.startup import compute_discord_start_backoff_seconds, is_retryable_discord_start_error
 
@@ -11,7 +11,7 @@ class MaintenanceModeTests(unittest.IsolatedAsyncioTestCase):
         from nycti.main import run
 
         with patch("nycti.main.Settings.from_env", return_value=SimpleNamespace(maintenance_mode=True)), \
-                patch("nycti.main.Database") as database, patch("nycti.main.build_nycti_bot") as bot:
+                patch("nycti.runtime.Database") as database, patch("nycti.main.build_nycti_bot") as bot:
             task = asyncio.create_task(run())
             await asyncio.sleep(0)
             database.assert_not_called()
@@ -20,6 +20,48 @@ class MaintenanceModeTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+
+
+class RuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_migration_disposes_engine_before_opening_providers(self):
+        from nycti.runtime import open_runtime
+
+        with patch("nycti.runtime.Database") as db, patch("nycti.runtime.build_llm_client") as provider:
+            db.return_value.engine.dispose = AsyncMock()
+            db.return_value.init_models = AsyncMock(side_effect=RuntimeError("migration"))
+            with self.assertRaisesRegex(RuntimeError, "migration"):
+                async with open_runtime(SimpleNamespace()):
+                    self.fail("runtime should not open")
+            provider.assert_not_called()
+            db.return_value.engine.dispose.assert_awaited_once()
+
+    async def test_discord_retry_reuses_process_resources(self):
+        from nycti.main import run
+
+        settings = SimpleNamespace(maintenance_mode=False, io_max_workers=1, discord_token="test")
+        first, second = MagicMock(), MagicMock()
+        first.start = AsyncMock(side_effect=RuntimeError("retry"))
+        second.start = AsyncMock()
+        with (
+            patch("nycti.main.Settings.from_env", return_value=settings),
+            patch("nycti.main.configure_io_workers"),
+            patch("nycti.main.resource_profile_hook"),
+            patch("nycti.main.is_retryable_discord_start_error", return_value=True),
+            patch("nycti.main.asyncio.sleep", new_callable=AsyncMock),
+            patch("nycti.main.build_nycti_bot", side_effect=[first, second]),
+            patch("nycti.runtime.Database") as db,
+            patch("nycti.runtime.build_llm_client") as provider,
+        ):
+            db.return_value.init_models = AsyncMock()
+            db.return_value.engine.dispose = AsyncMock()
+            provider.return_value.close = AsyncMock()
+            await run()
+            second.start.assert_awaited_once()
+            db.assert_called_once()
+            db.return_value.init_models.assert_awaited_once()
+            provider.assert_called_once()
+            provider.return_value.close.assert_awaited_once()
+            db.return_value.engine.dispose.assert_awaited_once()
 
 
 class MainStartupRetryTests(unittest.TestCase):
