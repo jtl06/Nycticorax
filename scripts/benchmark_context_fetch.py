@@ -15,27 +15,28 @@ import statistics
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import discord
 import nycti
 
 
+def collector_files(root):
+    # Older revisions split formatting and fetching out of the collector.
+    for stem in ("message_context_formatting", "message_context_source", "message_context"):
+        path = root / f"{stem}.py"
+        if path.is_file() or stem == "message_context":
+            yield path
+
+
 def load_collector(root, name):
-    source_spec = importlib.util.spec_from_file_location(name + "_source", root / "message_context_source.py")
-    source = importlib.util.module_from_spec(source_spec)
-    source_spec.loader.exec_module(source)
-    spec = importlib.util.spec_from_file_location(name + "_context", root / "message_context.py")
-    context = importlib.util.module_from_spec(spec)
-    original = sys.modules.get("nycti.message_context_source")
-    sys.modules["nycti.message_context_source"] = source
-    try:
-        spec.loader.exec_module(context)
-    finally:
-        if original is None:
-            sys.modules.pop("nycti.message_context_source", None)
-        else:
-            sys.modules["nycti.message_context_source"] = original
-    return context.MessageContextCollector
+    with patch.dict(sys.modules):
+        for path in collector_files(root):
+            spec = importlib.util.spec_from_file_location(f"{name}_{path.stem}", path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = sys.modules[f"nycti.{path.stem}"] = module
+            spec.loader.exec_module(module)
+        return module.MessageContextCollector
 
 
 async def benchmark(args, report):
@@ -143,8 +144,7 @@ def main():
         parser.error("Use three bounded paired samples per cache mode")
     report = {"channel_id": args.channel_id, "runs": [], "model_calls": 0, "posts": 0}
     report["source_sha256"] = {
-        name: {file: hashlib.sha256((root / file).read_bytes()).hexdigest()
-               for file in ("message_context_source.py", "message_context.py")}
+        name: {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in collector_files(root)}
         for name, root in (("baseline", args.baseline), ("candidate", args.candidate))}
     try:
         asyncio.run(asyncio.wait_for(benchmark(args, report), timeout=180))

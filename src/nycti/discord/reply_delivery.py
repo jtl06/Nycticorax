@@ -84,31 +84,26 @@ async def send_message_reply_chunks(
         return [discord.File(BytesIO(image.data), filename=image.filename) for image in images]
 
     controls = {"view": view} if view is not None else {}
-    if progress_message is not None and user_mention_ids:
-        try:
-            await progress_message.delete()
-            if progress is not None:
-                progress.mark_resolved()
-        except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return DiscordReplyDelivery((), complete=False)
-        progress_message = None
     first = (chunks[0] if chunks else text) or None
     sent_messages = []
     if progress_message is not None:
+        # Fresh replies are required for user pings; edits never notify mentioned users.
         try:
-            edited = await progress_message.edit(
-                content=first,
-                allowed_mentions=allowed_mentions,
-                **({"attachments": files()} if images else {}),
-                **controls,
-            )
-            if progress is not None:
-                progress.mark_resolved()
-            sent_messages = [edited]
+            if user_mention_ids:
+                await progress_message.delete()
+            else:
+                sent_messages = [await progress_message.edit(
+                    content=first,
+                    allowed_mentions=allowed_mentions,
+                    **({"attachments": files()} if images else {}),
+                    **controls,
+                )]
         except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
                 return DiscordReplyDelivery((), complete=False)
+        else:
+            if progress is not None:
+                progress.mark_resolved()
     if not sent_messages:
         try:
             sent = await message.reply(

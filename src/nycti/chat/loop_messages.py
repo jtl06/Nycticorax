@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from nycti.chat.evidence_compaction import compact_tool_content
+from nycti.chat.evidence import compact_tool_content
 from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
 from nycti.chat.run_state import AgentRun, EvidenceMode, ToolOutcome, ToolStatus
 from nycti.chat.tool_fallback import fallback_tool_result

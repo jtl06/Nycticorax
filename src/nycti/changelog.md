@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-15 - Consolidate application services
+- Share evidence rendering and citation checks, and track which tools fit within the prompt budget.
+- Unify Discord context collection and command handling. Keep the context benchmark compatible with older checkouts.
+- Share feedback redaction and persistence, procedure matching, table rendering, and settings validation.
+
 ## 2026-12-15 - Shared market refresh
 - Refresh posts the updated basket to the channel. Other buttons, failures and cooldown notices stay private.
 

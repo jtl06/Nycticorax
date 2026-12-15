@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from nycti.chat.evidence import EvidenceLedger, build_evidence_ledger
+from nycti.chat.evidence import EvidenceItem, EvidenceLedger, build_evidence_ledger
 from nycti.chat.run_state import ToolOutcome, ToolStatus
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,
@@ -12,6 +12,17 @@ from nycti.chat.tools.schemas import (
 
 
 class EvidenceLedgerTests(unittest.TestCase):
+    def test_guidance_only_reports_tools_whose_sources_fit(self) -> None:
+        ledger = EvidenceLedger(items=(
+            EvidenceItem("E-1", "quote", "data", "price"),
+            EvidenceItem("E-2", "web", "https://example.com/" + "a" * 500, "news"),
+        ))
+        text, tools = ledger.guidance_with_tools(max_chars=350)
+        self.assertEqual({"quote"}, tools)
+        self.assertIn("[E-1]", text)
+        self.assertNotIn("[E-2]", text)
+        self.assertLessEqual(len(text), 350)
+
     def test_builds_bounded_ledger_from_successful_outcomes(self) -> None:
         outcomes = [
             _outcome(

@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
 
-from nycti.message_context_source import DiscordMessageContextSource
+from nycti.message_context import MessageContextCollector
 
 
 class Channel:
@@ -33,7 +33,7 @@ class Channel:
 
 
 def source(cache=()):
-    return DiscordMessageContextSource(bot=SimpleNamespace(cached_messages=list(cache)),
+    return MessageContextCollector(bot=SimpleNamespace(cached_messages=list(cache)),
         channel_context_limit=12, max_reply_chain_depth=3,
         max_linked_message_count=3, anchor_context_per_side=1)
 

@@ -14,16 +14,22 @@ from nycti.discord.nicknames import register_nickname_commands
 from nycti.discord.reminders import register_reminder_commands
 from nycti.discord.testing import register_testing_commands
 
+# Registration order is the slash-command sync order.
+COMMAND_REGISTRARS = (
+    register_help_command,
+    register_action_commands,
+    register_core_commands,
+    register_reminder_commands,
+    register_config_commands,
+    register_testing_commands,
+    register_memory_commands,
+    register_logs_command,
+    register_channel_commands,
+    register_nickname_commands,
+    register_emoji_commands,
+)
+
 
 def register_bot_commands(bot: Any, *, guild: Any = None) -> None:
-    register_help_command(bot.tree, guild=guild)
-    register_action_commands(bot, guild=guild)
-    register_core_commands(bot, guild=guild)
-    register_reminder_commands(bot, guild=guild)
-    register_config_commands(bot, guild=guild)
-    register_testing_commands(bot, guild=guild)
-    register_memory_commands(bot, guild=guild)
-    register_logs_command(bot, guild=guild)
-    register_channel_commands(bot, guild=guild)
-    register_nickname_commands(bot, guild=guild)
-    register_emoji_commands(bot, guild=guild)
+    for register in COMMAND_REGISTRARS:
+        register(bot, guild=guild)

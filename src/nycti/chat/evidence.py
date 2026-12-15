@@ -1,3 +1,4 @@
+"""One evidence pipeline: raw outcomes -> ledger -> model view, guidance, audit, sanitization, sources."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
@@ -22,16 +23,26 @@ DEFAULT_MAX_EVIDENCE_ITEMS = 24
 DEFAULT_MAX_EXCERPT_CHARS = 360
 DEFAULT_MAX_GUIDANCE_CHARS = 6000
 NON_EVIDENCE_TOOL_NAMES = frozenset(
-    {
-        CREATE_REMINDER_TOOL_NAME,
-        REPORT_RESPONSE_ISSUE_TOOL_NAME,
-        SEND_CHANNEL_MESSAGE_TOOL_NAME,
-    }
+    {CREATE_REMINDER_TOOL_NAME, REPORT_RESPONSE_ISSUE_TOOL_NAME, SEND_CHANNEL_MESSAGE_TOOL_NAME}
 )
+PUBLIC_SOURCE_TOOL_NAMES = frozenset({"web", "deep_research", "url_extract", "browser_extract"})
+READ_EVIDENCE_TOOLS = frozenset({
+    "web", "url_extract", "browser_extract", "deep_research", "quote",
+    "price_hist", "annual_perf", "yt_transcript",
+})
+MIN_REPEATED_BLOCK_CHARS = 256
 
 _URL_RE = re.compile(r"https?://[^\s<>\])]+", re.IGNORECASE)
 _EVIDENCE_CITATION_RE = re.compile(r"\[(E-[A-Z0-9]{1,64})\]", re.IGNORECASE)
 _TRAILING_URL_PUNCTUATION = ".,;:!?\"'"
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)", re.IGNORECASE)
+_EVIDENCE_LINK_RE = re.compile(r"[ \t]*\[E-[A-Z0-9]{1,64}\]\(https?://[^\s)]+\)", re.IGNORECASE)
+_EVIDENCE_MARKER_RE = re.compile(r"[ \t]*\[E-[A-Z0-9]{1,64}\]", re.IGNORECASE)
+_SOURCE_SECTION_RE = re.compile(
+    r"(?im)^\s{0,3}(?:#{1,6}\s*)?[*_]{0,2}(?:sources?|references?)"
+    r"[*_]{0,2}\s*:?\s*[*_]{0,2}(?:\s*(?:[-*]\s*)?"
+    r"(?:\[[^\]\n]+\]\(https?://[^\s)]+\)|https?://\S+).*)?$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,35 +59,42 @@ class EvidenceItem:
 
 
 @dataclass(frozen=True, slots=True)
-class _EvidenceCandidate:
-    item: EvidenceItem
-    source_count: int
-    first_seen: int
-    outcome_index: int
-
-
-@dataclass(frozen=True, slots=True)
-class RenderedEvidenceGuidance:
-    text: str
-    items: tuple[EvidenceItem, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class CitationAudit:
     researched: bool
     cited_ids: tuple[str, ...]
     unknown_citation_ids: tuple[str, ...]
-    answer_urls: tuple[str, ...]
     unprovenanced_urls: tuple[str, ...]
     lacks_citations: bool
 
     @property
     def valid(self) -> bool:
-        return not (
-            self.unknown_citation_ids
-            or self.unprovenanced_urls
-            or self.lacks_citations
+        return not (self.unknown_citation_ids or self.unprovenanced_urls or self.lacks_citations)
+
+    def sanitize(self, answer: str) -> str:
+        """Replace links and citations the ledger cannot vouch for."""
+        bad_urls = set(self.unprovenanced_urls)
+        cleaned = _MARKDOWN_LINK_RE.sub(
+            lambda match: f"{match.group(1)} (unverified link omitted)"
+            if match.group(2) in bad_urls else match.group(0),
+            answer,
         )
+        for url in sorted(bad_urls, key=len, reverse=True):
+            cleaned = cleaned.replace(url, "[unverified link omitted]")
+        for evidence_id in self.unknown_citation_ids:
+            cleaned = re.sub(
+                rf"\[{re.escape(evidence_id)}\]", "[unsupported citation omitted]", cleaned, flags=re.IGNORECASE
+            )
+        return cleaned
+
+    def repair_problems(self) -> str:
+        labelled = (
+            ("unknown evidence IDs", self.unknown_citation_ids),
+            ("URLs absent from tool provenance", self.unprovenanced_urls),
+        )
+        problems = [f"{label}: {', '.join(values)}" for label, values in labelled if values]
+        if self.lacks_citations:
+            problems.append("researched claims have no evidence citation")
+        return "; ".join(problems)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,10 +146,9 @@ class EvidenceLedger:
             raise ValueError("max_items must be at least 1")
         if max_excerpt_chars < 40:
             raise ValueError("max_excerpt_chars must be at least 40")
-
-        candidates: dict[str, _EvidenceCandidate] = {}
-        discovery_index = 0
-        for outcome_index, outcome in enumerate(outcomes):
+        # Dict order is first discovery; replacing a key keeps its position.
+        found: dict[str, EvidenceItem] = {}
+        for outcome in outcomes:
             if (
                 outcome.tool_name in NON_EVIDENCE_TOOL_NAMES
                 or outcome.status != ToolStatus.OK
@@ -139,55 +156,20 @@ class EvidenceLedger:
             ):
                 continue
             sources = _outcome_sources(outcome)
-            source_count = len(sources)
             for source in sources:
-                source_key = _source_key(source)
-                if not source_key:
-                    continue
-                candidate = _EvidenceCandidate(
-                    item=EvidenceItem(
-                        evidence_id=_stable_evidence_id(source_key),
+                key = _source_key(source)
+                # A result dedicated to one source usually carries a more useful excerpt than a
+                # broad result containing many URLs; newer equal-specificity results refresh.
+                if key not in found or len(sources) <= found[key].source_count:
+                    found[key] = EvidenceItem(
+                        evidence_id=_stable_evidence_id(key),
                         tool_name=outcome.tool_name,
                         source=source,
-                        excerpt=_excerpt_for_source(
-                            outcome.content,
-                            source,
-                            max_chars=max_excerpt_chars,
-                        ),
-                        source_count=source_count,
-                    ),
-                    source_count=source_count,
-                    first_seen=discovery_index,
-                    outcome_index=outcome_index,
-                )
-                discovery_index += 1
-                existing = candidates.get(source_key)
-                if existing is None:
-                    candidates[source_key] = candidate
-                    continue
-                # A result dedicated to one source usually carries a more
-                # useful excerpt than a broad result containing many URLs.
-                # Prefer that precise evidence, and use the newer result to
-                # refresh equal-specificity duplicates while retaining stable
-                # presentation order.
-                if (candidate.source_count, -candidate.outcome_index) < (
-                    existing.source_count,
-                    -existing.outcome_index,
-                ):
-                    candidates[source_key] = _EvidenceCandidate(
-                        item=candidate.item,
-                        source_count=candidate.source_count,
-                        first_seen=existing.first_seen,
-                        outcome_index=candidate.outcome_index,
+                        excerpt=_excerpt_for_source(outcome.content, source, max_chars=max_excerpt_chars),
+                        source_count=len(sources),
                     )
-        ranked = sorted(
-            candidates.values(),
-            key=lambda candidate: (candidate.source_count, candidate.first_seen),
-        )
-        return cls(
-            items=tuple(candidate.item for candidate in ranked[:max_items]),
-            quotes=QuoteCoverage.from_outcomes(outcomes),
-        )
+        ranked = sorted(found.values(), key=lambda item: item.source_count)
+        return cls(items=tuple(ranked[:max_items]), quotes=QuoteCoverage.from_outcomes(outcomes))
 
     @property
     def evidence_ids(self) -> tuple[str, ...]:
@@ -198,7 +180,7 @@ class EvidenceLedger:
         """Only links from public research tools may appear in reply controls."""
         sources = dict.fromkeys(
             item.source for item in self.items
-            if item.tool_name in {"web", "deep_research", "url_extract", "browser_extract"}
+            if item.tool_name in PUBLIC_SOURCE_TOOL_NAMES
             and item.is_external and len(item.source) <= 350 and not re.search(r"[\s<>]", item.source)
         )
         return tuple(sources)[:5]
@@ -212,30 +194,21 @@ class EvidenceLedger:
         return bool(self.provenance_urls)
 
     def render_model_guidance(
-        self,
-        *,
-        max_chars: int = DEFAULT_MAX_GUIDANCE_CHARS,
-        include_citations: bool = True,
+        self, *, max_chars: int = DEFAULT_MAX_GUIDANCE_CHARS, include_citations: bool = True,
     ) -> str:
-        return self.render_bounded_model_guidance(
-            max_chars=max_chars,
-            include_citations=include_citations,
-        ).text
+        return self.guidance_with_tools(max_chars=max_chars, include_citations=include_citations)[0]
 
-    def render_bounded_model_guidance(
+    def guidance_with_tools(
         self,
         *,
         max_chars: int = DEFAULT_MAX_GUIDANCE_CHARS,
         include_citations: bool = True,
-    ) -> RenderedEvidenceGuidance:
+    ) -> tuple[str, set[str]]:
+        """Bounded guidance; an item is listed only when its whole `[E-…]` line fits."""
         if not self.items:
-            return RenderedEvidenceGuidance(
-                text="No successful tool evidence is available. Do not invent sources or URLs.",
-                items=(),
-            )
+            return "No successful tool evidence is available. Do not invent sources or URLs.", set()
         if max_chars < 200:
             raise ValueError("max_chars must be at least 200")
-
         lines = (
             [
                 "Evidence ledger: cite supporting IDs exactly as `[E-…]` for researched claims.",
@@ -247,30 +220,25 @@ class EvidenceLedger:
                 "Use only supported facts. Include a listed URL only when the user explicitly asked for a link; never invent or alter one.",
             ]
         )
-        rendered_items: list[EvidenceItem] = []
         # Raw tool results retain the facts. Spend the bounded guidance space
         # on source/ID coverage rather than repeating long excerpts.
         prefixes = [f"- [{item.evidence_id}] tool={item.tool_name}; source={item.source}; excerpt="
                     for item in self.items]
-        remaining = max_chars - len("\n".join(lines)) - sum(len(prefix) + 1 for prefix in prefixes)
-        excerpt_limit = max(remaining // len(self.items), 0)
-        for item in self.items:
+        available = max_chars - len("\n".join(lines))
+        remaining = available - sum(len(prefix) + 1 for prefix in prefixes)
+        limit = max(remaining // len(self.items), 0)
+        tools: set[str] = set()
+        for prefix, item in zip(prefixes, self.items):
             excerpt = item.excerpt
-            if len(excerpt) > excerpt_limit:
-                excerpt = excerpt[:max(excerpt_limit - 3, 0)] + ("..." if excerpt_limit >= 3 else "")
-            line = (
-                f"- [{item.evidence_id}] tool={item.tool_name}; "
-                f"source={item.source}; excerpt={excerpt}"
-            )
-            candidate = "\n".join([*lines, line])
-            if len(candidate) > max_chars:
+            if len(excerpt) > limit:
+                excerpt = excerpt[:max(limit - 3, 0)] + ("..." if limit >= 3 else "")
+            line = prefix + excerpt
+            available -= 1 + len(line)
+            if available < 0:
                 break
             lines.append(line)
-            rendered_items.append(item)
-        return RenderedEvidenceGuidance(
-            text="\n".join(lines),
-            items=tuple(rendered_items),
-        )
+            tools.add(item.tool_name)
+        return "\n".join(lines), tools
 
     def render_source_list(
         self,
@@ -287,75 +255,94 @@ class EvidenceLedger:
                 lines.append(f"- [{item.evidence_id}] [{_source_label(item.source)}]({item.source})")
             elif include_tool_evidence:
                 lines.append(f"- [{item.evidence_id}] `{item.tool_name}` tool result")
-        if not lines:
+        return "Sources:\n" + "\n".join(lines) if lines else ""
+
+    def delivery_source_list(self, audit: CitationAudit, answer: str) -> str:
+        """Canonical source list unless every cited external source is already in the answer."""
+        selected_ids = audit.cited_ids or None
+        external = [item.source for item in self.items
+                    if item.is_external and (selected_ids is None or item.evidence_id in selected_ids)]
+        if external and all(source in answer for source in external):
             return ""
-        return "Sources:\n" + "\n".join(lines)
+        return self.render_source_list(
+            selected_ids, include_tool_evidence=audit.researched and not self.researched
+        )
 
-    def audit_answer(
-        self,
-        answer: str,
-        *,
-        researched: bool | None = None,
-    ) -> CitationAudit:
+    def audit_answer(self, answer: str, *, researched: bool | None = None) -> CitationAudit:
         known_ids = {item.evidence_id.upper() for item in self.items}
-        mentioned_ids = _dedupe(
-            match.group(1).upper() for match in _EVIDENCE_CITATION_RE.finditer(answer)
-        )
+        mentioned_ids = tuple(dict.fromkeys(value.upper() for value in _EVIDENCE_CITATION_RE.findall(answer)))
         cited_ids = tuple(value for value in mentioned_ids if value in known_ids)
-        unknown_ids = tuple(value for value in mentioned_ids if value not in known_ids)
-
-        answer_urls = _dedupe(_extract_urls(answer))
         known_url_keys = {_source_key(url) for url in self.provenance_urls}
-        unprovenanced_urls = tuple(
-            url for url in answer_urls if _source_key(url) not in known_url_keys
-        )
-        cited_known_url = any(_source_key(url) in known_url_keys for url in answer_urls)
-        effective_researched = self.researched if researched is None else researched
-        lacks_citations = effective_researched and not (cited_ids or cited_known_url)
+        answer_urls = tuple(dict.fromkeys(_extract_urls(answer)))
+        unprovenanced = tuple(url for url in answer_urls if _source_key(url) not in known_url_keys)
+        cited_known_url = len(unprovenanced) < len(answer_urls)
+        researched = self.researched if researched is None else researched
         return CitationAudit(
-            researched=effective_researched,
+            researched=researched,
             cited_ids=cited_ids,
-            unknown_citation_ids=unknown_ids,
-            answer_urls=answer_urls,
-            unprovenanced_urls=unprovenanced_urls,
-            lacks_citations=lacks_citations,
+            unknown_citation_ids=tuple(value for value in mentioned_ids if value not in known_ids),
+            unprovenanced_urls=unprovenanced,
+            lacks_citations=researched and not (cited_ids or cited_known_url),
         )
 
 
-def build_evidence_ledger(
-    outcomes: Sequence[ToolOutcome],
-    *,
-    max_items: int = DEFAULT_MAX_EVIDENCE_ITEMS,
-    max_excerpt_chars: int = DEFAULT_MAX_EXCERPT_CHARS,
-) -> EvidenceLedger:
-    return EvidenceLedger.from_outcomes(
-        outcomes,
-        max_items=max_items,
-        max_excerpt_chars=max_excerpt_chars,
-    )
+build_evidence_ledger = EvidenceLedger.from_outcomes
+
+
+def compact_tool_content(outcome: ToolOutcome, previous: Sequence[ToolOutcome]) -> str:
+    """Lossless model-view deduplication of repeated read-evidence blocks."""
+    content = outcome.model_content()
+    if not _compactable(outcome):
+        return content
+    originals: dict[str, str] = {}
+    for prior in filter(_compactable, previous):
+        for block in prior.model_content().split("\n\n"):
+            if len(block) >= MIN_REPEATED_BLOCK_CHARS:
+                originals.setdefault(block, prior.call_id)
+    compact: list[str] = []
+    for block in content.split("\n\n"):
+        source = originals.get(block)
+        reference = f"[Exact repeated evidence: see tool call {source}.]" if source else ""
+        compact.append(reference if reference and len(reference) < len(block) else block)
+        if len(block) >= MIN_REPEATED_BLOCK_CHARS:
+            originals.setdefault(block, outcome.call_id)
+    return "\n\n".join(compact)
+
+
+def strip_evidence_display(answer: str) -> str:
+    """Remove source sections and evidence markers for internally grounded replies."""
+    if section := _SOURCE_SECTION_RE.search(answer):
+        answer = answer[: section.start()].rstrip()
+    cleaned = _EVIDENCE_MARKER_RE.sub("", _EVIDENCE_LINK_RE.sub("", answer))
+    cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
+    return re.sub(r" {2,}", " ", cleaned)
+
+
+def _compactable(outcome: ToolOutcome) -> bool:
+    return (outcome.status == ToolStatus.OK and outcome.tool_name in READ_EVIDENCE_TOOLS
+            and "```" not in outcome.content and "~~~" not in outcome.content)
 
 
 def _outcome_sources(outcome: ToolOutcome) -> tuple[str, ...]:
-    sources: list[str] = []
-    seen_url_keys: set[str] = set()
+    sources: dict[str, str] = {}
     for value in outcome.provenance:
         cleaned = value.strip().rstrip(_TRAILING_URL_PUNCTUATION)
         normalized = _normalize_url(cleaned)
-        if normalized is None or normalized in seen_url_keys:
-            continue
-        seen_url_keys.add(normalized)
-        sources.append(cleaned)
+        if normalized is not None:
+            sources.setdefault(normalized, cleaned)
     if sources:
-        return tuple(sources)
-    argument_digest = hashlib.sha256(
-        _canonical_arguments(outcome.arguments).encode()
-    ).hexdigest()[:10]
-    return (f"tool:{outcome.tool_name}:{argument_digest}",)
+        return tuple(sources.values())
+    arguments = outcome.arguments.strip()
+    try:  # Key-order-independent identity for URL-less tool evidence.
+        arguments = json.dumps(json.loads(arguments), sort_keys=True, separators=(",", ":"))
+    except json.JSONDecodeError:
+        pass
+    digest = hashlib.sha256(arguments.encode()).hexdigest()[:10]
+    return (f"tool:{outcome.tool_name}:{digest}",)
 
 
 def _stable_evidence_id(source_key: str) -> str:
-    digest = hashlib.sha256(source_key.encode()).hexdigest()[:10].upper()
-    return f"E-{digest}"
+    return "E-" + hashlib.sha256(source_key.encode()).hexdigest()[:10].upper()
 
 
 def _source_key(source: str) -> str:
@@ -363,22 +350,16 @@ def _source_key(source: str) -> str:
 
 
 def _normalize_url(value: str) -> str | None:
-    cleaned = value.strip().rstrip(_TRAILING_URL_PUNCTUATION)
     try:
-        parsed = urlsplit(cleaned)
-    except ValueError:
-        return None
-    if parsed.scheme.casefold() not in {"http", "https"} or not parsed.hostname:
-        return None
-    scheme = parsed.scheme.casefold()
-    try:
+        parsed = urlsplit(value.strip().rstrip(_TRAILING_URL_PUNCTUATION))
+        scheme = parsed.scheme.casefold()
+        if scheme not in {"http", "https"} or not parsed.hostname:
+            return None
         hostname = parsed.hostname.casefold()
         port = parsed.port
     except (AttributeError, ValueError):
         return None
-    if port is not None and not (
-        (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
-    ):
+    if port is not None and (scheme, port) not in {("http", 80), ("https", 443)}:
         hostname = f"{hostname}:{port}"
     path = parsed.path.rstrip("/") or "/"
     query = urlencode(sorted(parse_qsl(parsed.query, keep_blank_values=True)), doseq=True)
@@ -386,23 +367,16 @@ def _normalize_url(value: str) -> str | None:
 
 
 def _extract_urls(text: str) -> tuple[str, ...]:
-    urls: list[str] = []
-    for match in _URL_RE.finditer(text):
-        cleaned = match.group(0).rstrip(_TRAILING_URL_PUNCTUATION)
-        if _normalize_url(cleaned) is not None:
-            urls.append(cleaned)
-    return tuple(urls)
+    cleaned = (match.group(0).rstrip(_TRAILING_URL_PUNCTUATION) for match in _URL_RE.finditer(text))
+    return tuple(url for url in cleaned if _normalize_url(url) is not None)
 
 
 def _excerpt_for_source(content: str, source: str, *, max_chars: int) -> str:
-    blocks = [block.strip() for block in content.split("\n\n") if block.strip()]
+    key = _source_key(source)
+    blocks = (block.strip() for block in content.split("\n\n") if block.strip())
     matching_block = next(
-        (
-            block
-            for block in blocks
-            if source in block
-            or any(_source_key(url) == _source_key(source) for url in _extract_urls(block))
-        ),
+        (block for block in blocks
+         if source in block or any(_source_key(url) == key for url in _extract_urls(block))),
         content,
     )
     compact = " ".join(matching_block.split())
@@ -414,28 +388,5 @@ def _excerpt_for_source(content: str, source: str, *, max_chars: int) -> str:
 
 def _source_label(source: str) -> str:
     parsed = urlsplit(source)
-    path = parsed.path.rstrip("/")
-    label = f"{parsed.hostname or source}{path}"
-    if len(label) > 72:
-        return f"{label[:69].rstrip()}..."
-    return label
-
-
-def _canonical_arguments(arguments: str) -> str:
-    cleaned = arguments.strip()
-    try:
-        payload = json.loads(cleaned)
-    except json.JSONDecodeError:
-        return cleaned
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
-
-
-def _dedupe(values: Iterable[str]) -> tuple[str, ...]:
-    deduplicated: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        deduplicated.append(value)
-    return tuple(deduplicated)
+    label = f"{parsed.hostname or source}{parsed.path.rstrip('/')}"
+    return f"{label[:69].rstrip()}..." if len(label) > 72 else label

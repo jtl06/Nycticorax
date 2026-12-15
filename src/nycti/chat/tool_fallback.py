@@ -11,6 +11,15 @@ RAW_MARKET_MARKERS = (
     "Yahoo Finance public-company valuation for:", "Yahoo Finance price history for:",
     "Direct market page for:",
 )
+RESEARCH_PACKET_MARKERS = ("Web research evidence follows.", "Deep research evidence for:", "Economy-model reduction:")
+_PREFIX_FALLBACKS = (
+    ("Older Discord channel context (raw", "I fetched older channel context, but couldn't produce a clean final "
+     "reply from it. Try asking for a narrower summary or exact detail."),
+    ("Tavily extract for:", "I extracted the page content but couldn't produce a clean final reply from it. "
+     "Please retry with a narrower ask."),
+    ("YouTube transcript for:", "I extracted the YouTube transcript but couldn't produce a clean final reply "
+     "from it. Please retry with a narrower question about the video."),
+)
 
 
 def is_raw_market_output(text: str) -> bool:
@@ -18,9 +27,7 @@ def is_raw_market_output(text: str) -> bool:
 
 
 def is_research_packet(text: str) -> bool:
-    return any(marker in text for marker in (
-        "Web research evidence follows.", "Deep research evidence for:", "Economy-model reduction:",
-    ))
+    return any(marker in text for marker in RESEARCH_PACKET_MARKERS)
 
 
 def fallback_tool_result(tool_result: str, *, include_sources: bool = False, tool_name: str = "") -> str:
@@ -28,87 +35,40 @@ def fallback_tool_result(tool_result: str, *, include_sources: bool = False, too
         return "I found sources, but couldn't finish checking them well enough to give you a reliable answer."
     if is_raw_market_output(tool_result):
         return "I retrieved market data, but couldn't finish the requested analysis. Please retry."
-    if tool_result.startswith("Older Discord channel context (raw"):
-        return (
-            "I fetched older channel context, but couldn't produce a clean final reply from it. "
-            "Try asking for a narrower summary or exact detail."
-        )
     if tool_result.startswith("Tavily web results for:"):
-        return _compact_tavily_web_fallback(tool_result, include_sources=include_sources)
-    if tool_result.startswith("Tavily extract for:"):
-        return (
-            "I extracted the page content but couldn't produce a clean final reply from it. "
-            "Please retry with a narrower ask."
-        )
-    if tool_result.startswith("YouTube transcript for:"):
-        return (
-            "I extracted the YouTube transcript but couldn't produce a clean final reply from it. "
-            "Please retry with a narrower question about the video."
-        )
+        return _web_results_fallback(tool_result, include_sources=include_sources)
+    for prefix, message in _PREFIX_FALLBACKS:
+        if tool_result.startswith(prefix):
+            return message
     return tool_result if include_sources else _strip_source_urls(tool_result)
 
 
-def _compact_tavily_web_fallback(tool_result: str, *, include_sources: bool) -> str:
+def _web_results_fallback(tool_result: str, *, include_sources: bool) -> str:
     blocks = [block.strip() for block in tool_result.split("\n\n") if block.strip()]
-    results = [
-        parsed
-        for block in blocks[1:5]
-        if (parsed := _parse_tavily_result_block(block)) is not None
-    ]
+    results = [_parse_result_block(block) for block in blocks[1:4]]
     if not results:
         return "I found web sources, but couldn't produce a clean final reply and there were no usable snippets."
-
     lines = ["I couldn't finish the normal synthesis, but the search results point to:"]
-    for title, _url, snippet in results[:3]:
-        if snippet:
-            lines.append(f"- {title}: {_shorten(snippet, 150)}")
-        else:
-            lines.append(f"- {title}")
-    sources = _format_sources(results[:3]) if include_sources else ""
-    if sources:
+    lines.extend(f"- {title}: {_shorten(snippet, 150)}" if snippet else f"- {title}" for title, _, snippet in results)
+    sources = ", ".join(f"[{_shorten(title, 42)}]({url})" for title, url, _ in results if title and url)
+    if include_sources and sources:
         lines.append(f"Sources: {sources}")
     return "\n".join(lines)
 
 
-def _parse_tavily_result_block(block: str) -> tuple[str, str, str] | None:
+def _parse_result_block(block: str) -> tuple[str, str, str]:
     lines = [line.strip() for line in block.splitlines() if line.strip()]
-    if not lines:
-        return None
-    title = _strip_result_number(lines[0])
+    prefix, separator, rest = lines[0].partition(". ")
+    title = rest.strip() if separator and prefix.isdigit() else lines[0]
     url = lines[1] if len(lines) >= 2 and lines[1].startswith(("http://", "https://")) else ""
-    snippet_start = 2 if url else 1
-    snippet = " ".join(lines[snippet_start:])
-    if len(snippet) > 180:
-        snippet = snippet[:177].rstrip() + "..."
-    return title, url, snippet
-
-
-def _format_sources(results: list[tuple[str, str, str]]) -> str:
-    formatted = []
-    for title, url, _snippet in results:
-        if not title or not url:
-            continue
-        formatted.append(f"[{_shorten(title, 42)}]({url})")
-    return ", ".join(formatted)
+    return title, url, _shorten(" ".join(lines[2 if url else 1:]), 180)
 
 
 def _shorten(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: limit - 3].rstrip() + "..."
-
-
-def _strip_result_number(title: str) -> str:
-    prefix, separator, rest = title.partition(". ")
-    if separator and prefix.isdigit():
-        return rest.strip()
-    return title.strip()
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
 def _strip_source_urls(text: str) -> str:
-    cleaned = _MARKDOWN_LINK_RE.sub(r"\1", text)
-    cleaned = _LABELED_URL_RE.sub("", cleaned)
-    cleaned = _URL_RE.sub("", cleaned)
+    cleaned = _URL_RE.sub("", _LABELED_URL_RE.sub("", _MARKDOWN_LINK_RE.sub(r"\1", text)))
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
-    cleaned = re.sub(r"(?m)^\s+$", "", cleaned)
-    return cleaned.rstrip()
+    return re.sub(r"(?m)^\s+$", "", cleaned).rstrip()

@@ -5,6 +5,8 @@ from typing import Any
 import discord
 from discord import app_commands
 
+from nycti.discord.core import respond
+
 
 def format_help_message(page: int = 1) -> str:
     pages = {
@@ -60,14 +62,8 @@ def format_help_message(page: int = 1) -> str:
     return pages.get(page, "Use `/help page:1` or `/help page:2`.")
 
 
-def register_help_command(tree: Any, *, guild: Any = None) -> None:
-    @tree.command(name="help", description="Show commands and usage tips.", guild=guild)
+def register_help_command(bot: Any, *, guild: Any = None) -> None:
+    @bot.tree.command(name="help", description="Show commands and usage tips.", guild=guild)
     @app_commands.describe(page="Help page number: 1 or 2")
     async def help_command(interaction: discord.Interaction, page: int = 1) -> None:
-        if page not in (1, 2):
-            await interaction.response.send_message(
-                "Use `/help page:1` or `/help page:2`.",
-                ephemeral=True,
-            )
-            return
-        await interaction.response.send_message(format_help_message(page), ephemeral=True)
+        await respond(interaction, format_help_message(page))

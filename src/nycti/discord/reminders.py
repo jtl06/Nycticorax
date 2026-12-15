@@ -5,7 +5,8 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
+from nycti.discord.common import require_guild_manager
+from nycti.discord.core import in_transaction, require_user, respond
 from nycti.formatting import format_reminder_list
 
 
@@ -19,35 +20,25 @@ def register_reminder_commands(bot: Any, *, guild: Any = None) -> None:
             else:
                 rows = await bot.reminder_service.list_pending_for_user(session, user_id=interaction.user.id)
                 empty = "You have no pending reminders."
-        message = format_reminder_list(rows, timezone_name=zone, include_owner=server) if rows else empty
-        await interaction.response.send_message(message, ephemeral=True)
+        await respond(interaction, format_reminder_list(rows, timezone_name=zone, include_owner=server) if rows else empty)
 
     @bot.tree.command(name="reminders", description="Show your pending reminders.", guild=guild)
     async def reminders(interaction: discord.Interaction) -> None:
-        if interaction.user is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
-            return
-        await show_pending(interaction, server=False)
+        if await require_user(interaction):
+            await show_pending(interaction, server=False)
 
     @bot.tree.command(name="reminders_all", description="Show all pending reminders in this server.", guild=guild)
     @app_commands.guild_only()
     async def reminders_all(interaction: discord.Interaction) -> None:
-        if not await require_guild_manager(interaction, "view all pending reminders"):
-            return
-        await show_pending(interaction, server=True)
+        if await require_guild_manager(interaction, "view all pending reminders"):
+            await show_pending(interaction, server=True)
 
     @bot.tree.command(name="forget_reminder", description="Delete one of your pending reminders by ID.", guild=guild)
     @app_commands.describe(reminder_id="The reminder ID shown by /reminders.")
     async def forget_reminder(interaction: discord.Interaction, reminder_id: int) -> None:
-        if interaction.user is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
+        if not await require_user(interaction):
             return
-        async with bot.database.session() as session:
-            deleted = await bot.reminder_service.delete_reminder(
-                session,
-                user_id=interaction.user.id,
-                reminder_id=reminder_id,
-            )
-            await session.commit()
-        message = "Reminder deleted." if deleted else "No pending reminder found for that ID."
-        await interaction.response.send_message(message, ephemeral=True)
+        deleted = await in_transaction(bot, lambda session: bot.reminder_service.delete_reminder(
+            session, user_id=interaction.user.id, reminder_id=reminder_id,
+        ))
+        await respond(interaction, "Reminder deleted." if deleted else "No pending reminder found for that ID.")

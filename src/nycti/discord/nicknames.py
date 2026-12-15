@@ -5,7 +5,8 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
+from nycti.discord.common import require_guild_manager
+from nycti.discord.core import in_transaction, read_session, require_user, respond
 from nycti.member_aliases import format_member_alias_list
 
 
@@ -19,11 +20,7 @@ def register_nickname_commands(bot: Any, *, guild: Any = None) -> None:
         note="Optional short context blurb for add",
     )
     @app_commands.choices(
-        action=[
-            app_commands.Choice(name="add", value="add"),
-            app_commands.Choice(name="delete", value="delete"),
-            app_commands.Choice(name="list", value="list"),
-        ],
+        action=[app_commands.Choice(name=name, value=name) for name in ("add", "delete", "list")],
     )
     async def nickname_command(
         interaction: discord.Interaction,
@@ -32,67 +29,46 @@ def register_nickname_commands(bot: Any, *, guild: Any = None) -> None:
         alias: str | None = None,
         note: str = "",
     ) -> None:
-        if interaction.user is None or interaction.guild is None:
-            await interaction.response.send_message(SERVER_ONLY_MESSAGE, ephemeral=True)
+        if not await require_user(interaction, in_guild=True):
             return
+        message = await _nickname_reply(bot, interaction, action, user, alias, note)
+        if message is not None:
+            await respond(interaction, message)
 
-        if action == "list":
-            async with bot.database.session() as session:
-                aliases = await bot.member_alias_service.list_aliases(
-                    session,
-                    guild_id=interaction.guild.id,
-                )
-            await interaction.response.send_message(format_member_alias_list(aliases), ephemeral=True)
-            return
 
-        if not await require_guild_manager(interaction, "manage member aliases"):
-            return
-        if action == "add":
-            if user is None or not alias or not alias.strip():
-                await interaction.response.send_message(
-                    "For `action=add`, both `user` and `alias` are required.",
-                    ephemeral=True,
-                )
-                return
-            try:
-                async with bot.database.session() as session:
-                    member_alias = await bot.member_alias_service.set_alias(
-                        session,
-                        guild_id=interaction.guild.id,
-                        user_id=user.id,
-                        alias=alias,
-                        note=note,
-                        created_by_id=interaction.user.id,
-                    )
-                    await session.commit()
-            except ValueError as exc:
-                await interaction.response.send_message(str(exc), ephemeral=True)
-                return
-            await interaction.response.send_message(
-                f"Alias `{member_alias.alias}` now points to {user.mention}.",
-                ephemeral=True,
-            )
-            return
-
-        if action == "delete":
-            if not alias or not alias.strip():
-                await interaction.response.send_message(
-                    "For `action=delete`, `alias` is required.",
-                    ephemeral=True,
-                )
-                return
-            async with bot.database.session() as session:
-                deleted = await bot.member_alias_service.delete_alias(
-                    session,
-                    guild_id=interaction.guild.id,
-                    alias=alias,
-                )
-                await session.commit()
-            message = "Member alias deleted." if deleted else "No member alias found for that alias or ID."
-            await interaction.response.send_message(message, ephemeral=True)
-            return
-
-        await interaction.response.send_message(
-            "Unknown action. Use add, delete, or list.",
-            ephemeral=True,
+async def _nickname_reply(
+    bot: Any,
+    interaction: discord.Interaction,
+    action: str,
+    user: discord.Member | None,
+    alias: str | None,
+    note: str,
+) -> str | None:
+    """Return the ephemeral reply, or None when the permission gate already replied."""
+    service = bot.member_alias_service
+    guild_id = interaction.guild.id
+    if action == "list":
+        rows = await read_session(bot, lambda session: service.list_aliases(session, guild_id=guild_id))
+        return format_member_alias_list(rows)
+    if not await require_guild_manager(interaction, "manage member aliases"):
+        return None
+    has_alias = bool(alias and alias.strip())
+    if action == "add":
+        if user is None or not has_alias:
+            return "For `action=add`, both `user` and `alias` are required."
+        try:
+            row = await in_transaction(bot, lambda session: service.set_alias(
+                session, guild_id=guild_id, user_id=user.id, alias=alias, note=note,
+                created_by_id=interaction.user.id,
+            ))
+        except ValueError as exc:
+            return str(exc)
+        return f"Alias `{row.alias}` now points to {user.mention}."
+    if action == "delete":
+        if not has_alias:
+            return "For `action=delete`, `alias` is required."
+        deleted = await in_transaction(
+            bot, lambda session: service.delete_alias(session, guild_id=guild_id, alias=alias)
         )
+        return "Member alias deleted." if deleted else "No member alias found for that alias or ID."
+    return "Unknown action. Use add, delete, or list."

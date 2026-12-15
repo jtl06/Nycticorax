@@ -7,12 +7,9 @@ import textwrap
 import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont
-from nycti.markdown_tables import (
-    is_table_header as _looks_like_markdown_table_header,
-    is_table_separator as _looks_like_table_separator,
-    is_table_row as _looks_like_table_row,
-    split_table_cells as _split_table_cells,
-)
+from nycti.markdown_tables import replace_tables, table_rows
+
+Font = ImageFont.ImageFont | ImageFont.FreeTypeFont
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,294 +33,168 @@ LINE_SPACING = 5
 MIN_COLUMN_WIDTH = 150
 MAX_COLUMN_WIDTH = 500
 MAX_IMAGE_WIDTH = 1800
+# Long cells get a fixed wrap width instead of their single-line width: (more than N chars, width).
+LONG_CELL_WIDTHS = ((120, 380), (60, 320), (32, 240))
 HEADER_BG = (230, 235, 243)
 ROW_BG = (255, 255, 255)
 ALT_ROW_BG = (248, 250, 252)
 GRID = (200, 206, 215)
 TEXT = (22, 27, 34)
 HEADER_TEXT = (12, 17, 23)
+# (regular, bold) font files in preference order.
+FONT_CANDIDATES = (
+    ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    (
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+    ),
+    ("/usr/share/fonts/truetype/freefont/FreeSans.ttf", "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+    ("/Library/Fonts/Arial.ttf", "/Library/Fonts/Arial Bold.ttf"),
+    ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+    ("/System/Library/Fonts/Supplemental/Helvetica.ttf", "/System/Library/Fonts/Supplemental/Helvetica Bold.ttf"),
+)
+# Keyed by code point so invisible and look-alike characters stay readable in source.
 CELL_TEXT_TRANSLATION = str.maketrans(
     {
-        "\u00a0": " ",
-        "\u2007": " ",
-        "\u202f": " ",
-        "\u2060": "",
-        "\ufeff": "",
-        "\u2010": "-",
-        "\u2011": "-",
-        "\u2012": "-",
-        "\u2013": "-",
-        "\u2014": "-",
-        "\u2212": "-",
-        "\u00d7": " x ",
-        "\u2715": " x ",
-        "\u2716": " x ",
-        "\u22c5": " * ",
-        "\u00b7": " * ",
-        "\u00f7": " / ",
-        "\u2248": " ~ ",
-        "\u2243": " ~ ",
-        "\u2245": " ~ ",
-        "\u2264": "<=",
-        "\u2265": ">=",
-        "\u2190": " <- ",
-        "\u2192": " -> ",
-        "\u21d2": " => ",
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u2026": "...",
+        **dict.fromkeys((0x00A0, 0x2007, 0x202F), " "),  # no-break / figure / narrow spaces
+        **dict.fromkeys((0x2060, 0xFEFF), ""),  # word joiner, BOM
+        **dict.fromkeys((0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2212), "-"),  # hyphens, dashes, minus
+        **dict.fromkeys((0x00D7, 0x2715, 0x2716), " x "),  # multiplication signs
+        **dict.fromkeys((0x22C5, 0x00B7), " * "),  # dot operator, middle dot
+        **dict.fromkeys((0x2248, 0x2243, 0x2245), " ~ "),  # approximately equal
+        **dict.fromkeys((0x2018, 0x2019), "'"),
+        **dict.fromkeys((0x201C, 0x201D), '"'),
+        0x00F7: " / ",
+        0x2264: "<=",
+        0x2265: ">=",
+        0x2190: " <- ",
+        0x2192: " -> ",
+        0x21D2: " => ",
+        0x2026: "...",
     }
 )
+# Model citation markup: U+E200 "cite" U+E202 ... U+E201.
+CITATION_RE = re.compile(f"{chr(0xE200)}cite{chr(0xE202)}[^{chr(0xE201)}]+{chr(0xE201)}")
+PRIVATE_USE_RE = re.compile(f"[{chr(0xE000)}-{chr(0xF8FF)}]+")
+INVISIBLE_RE = re.compile(f"[{chr(0x200B)}-{chr(0x200F)}{chr(0x202A)}-{chr(0x202E)}{chr(0xFFFD)}]+")
+
+
+def load_font(*, size: int, bold: bool) -> Font:
+    for regular, bold_path in FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(bold_path if bold else regular, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def encode_png(image: Image.Image, filename: str) -> TableImage:
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return TableImage(filename=filename, data=output.getvalue())
+
+
+def text_width(draw: ImageDraw.ImageDraw, text: str, font: Font) -> int:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return int(bbox[2] - bbox[0])
 
 
 def extract_markdown_tables_as_images(text: str) -> TableImageExtraction:
-    lines = text.splitlines()
-    output_lines: list[str] = []
     images: list[TableImage] = []
-    index = 0
-    in_fence = False
-    while index < len(lines):
-        line = lines[index]
-        if line.strip().startswith("```"):
-            in_fence = not in_fence
-            output_lines.append(line)
-            index += 1
-            continue
-        if not in_fence and len(images) < MAX_TABLE_IMAGES and _looks_like_markdown_table_header(lines, index):
-            table_lines = [lines[index]]
-            index += 2
-            while index < len(lines) and _looks_like_table_row(lines[index]):
-                table_lines.append(lines[index])
-                index += 1
-            image_index = len(images) + 1
-            image = render_markdown_table_image(table_lines, filename=f"table-{image_index}.png")
-            images.append(image)
-            output_lines.append(f"[attached table image: {image.filename}]")
-            continue
-        output_lines.append(line)
-        index += 1
-    return TableImageExtraction(text="\n".join(output_lines).strip(), images=images)
+
+    def render(lines: list[str]) -> str | None:
+        if len(images) >= MAX_TABLE_IMAGES:
+            return None
+        images.append(render_markdown_table_image(lines, filename=f"table-{len(images) + 1}.png"))
+        return f"[attached table image: {images[-1].filename}]"
+
+    return TableImageExtraction(text=replace_tables(text, render, skip_fences=True).strip(), images=images)
 
 
 def render_markdown_table_image(lines: list[str], *, filename: str = "table.png") -> TableImage:
-    rows = [
-        _split_table_cells(line)
-        for line in lines
-        if not _looks_like_table_separator(line)
-    ]
-    column_count = max((len(row) for row in rows), default=0)
-    padded_rows = [row + [""] * (column_count - len(row)) for row in rows]
-    font = _load_font(size=FONT_SIZE, bold=False)
-    bold_font = _load_font(size=FONT_SIZE, bold=True)
-    probe = Image.new("RGB", (1, 1), "white")
-    draw = ImageDraw.Draw(probe)
-    cell_text = [
-        [_clean_cell(cell) for cell in row]
-        for row in padded_rows
-    ]
-    if not cell_text or column_count == 0:
-        return _render_empty_table(filename=filename)
-    widths = _measure_column_widths(draw, cell_text, font=font, bold_font=bold_font)
+    rows = [[_clean_cell(cell) for cell in row] for row in table_rows(lines, skip_separators=True)]
+    if not rows:
+        return encode_png(Image.new("RGB", (320, 64), "white"), filename)
+    bold_font, font = load_font(size=FONT_SIZE, bold=True), load_font(size=FONT_SIZE, bold=False)
+    row_fonts = [bold_font if row_index == 0 else font for row_index in range(len(rows))]
+    draw = ImageDraw.Draw(Image.new("RGB", (1, 1), "white"))
+    widths = _measure_column_widths(draw, rows, row_fonts)
     wrapped_rows = [
-        [
-            _wrap_cell_text(
-                value,
-                max_width=max(widths[column] - (CELL_PADDING_X * 2), 20),
-                font=bold_font if row_index == 0 else font,
-                draw=draw,
-            )
-            for column, value in enumerate(row)
-        ]
-        for row_index, row in enumerate(cell_text)
+        [_wrap_cell_text(value, max_width=max(width - CELL_PADDING_X * 2, 20), font=row_font, draw=draw)
+         for value, width in zip(row, widths)]
+        for row, row_font in zip(rows, row_fonts)
     ]
-    line_height = _line_height(draw, font)
+    line_bbox = draw.textbbox((0, 0), "Ag", font=font)
+    line_height = max(int(line_bbox[3] - line_bbox[1]), 12)
     row_heights = [
-        max(
-            34,
-            max((len(cell_lines) for cell_lines in row), default=1) * line_height
-            + (max((len(cell_lines) for cell_lines in row), default=1) - 1) * LINE_SPACING
-            + CELL_PADDING_Y * 2,
-        )
-        for row in wrapped_rows
+        max(34, count * line_height + (count - 1) * LINE_SPACING + CELL_PADDING_Y * 2)
+        for count in (max(len(cell_lines) for cell_lines in row) for row in wrapped_rows)
     ]
-    image_width = sum(widths) + 1
-    image_height = sum(row_heights) + 1
-    image = Image.new("RGB", (image_width, image_height), "white")
+    image = Image.new("RGB", (sum(widths) + 1, sum(row_heights) + 1), "white")
     draw = ImageDraw.Draw(image)
     y = 0
-    for row_index, row in enumerate(wrapped_rows):
-        x = 0
+    for row_index, (row, row_height, row_font) in enumerate(zip(wrapped_rows, row_heights, row_fonts)):
         bg = HEADER_BG if row_index == 0 else (ALT_ROW_BG if row_index % 2 == 0 else ROW_BG)
-        current_font = bold_font if row_index == 0 else font
         fill = HEADER_TEXT if row_index == 0 else TEXT
-        for column, cell_lines in enumerate(row):
-            draw.rectangle((x, y, x + widths[column], y + row_heights[row_index]), fill=bg, outline=GRID)
-            text_y = y + CELL_PADDING_Y
-            for line in cell_lines:
-                draw.text((x + CELL_PADDING_X, text_y), line, fill=fill, font=current_font)
-                text_y += line_height + LINE_SPACING
-            x += widths[column]
-        y += row_heights[row_index]
-    output = BytesIO()
-    image.save(output, format="PNG", optimize=True)
-    return TableImage(filename=filename, data=output.getvalue())
+        x = 0
+        for cell_lines, width in zip(row, widths):
+            draw.rectangle((x, y, x + width, y + row_height), fill=bg, outline=GRID)
+            for line_index, line in enumerate(cell_lines):
+                text_y = y + CELL_PADDING_Y + line_index * (line_height + LINE_SPACING)
+                draw.text((x + CELL_PADDING_X, text_y), line, fill=fill, font=row_font)
+            x += width
+        y += row_height
+    return encode_png(image, filename)
 
 
-def _render_empty_table(*, filename: str) -> TableImage:
-    image = Image.new("RGB", (320, 64), "white")
-    output = BytesIO()
-    image.save(output, format="PNG", optimize=True)
-    return TableImage(filename=filename, data=output.getvalue())
-
-
-def _measure_column_widths(
-    draw: ImageDraw.ImageDraw,
-    rows: list[list[str]],
-    *,
-    font: ImageFont.ImageFont,
-    bold_font: ImageFont.ImageFont,
-) -> list[int]:
-    column_count = len(rows[0])
+def _measure_column_widths(draw: ImageDraw.ImageDraw, rows: list[list[str]], row_fonts: list[Font]) -> list[int]:
     widths: list[int] = []
-    for column in range(column_count):
+    for column in zip(*rows):
         natural_width = MIN_COLUMN_WIDTH
-        for row_index, row in enumerate(rows):
-            current_font = bold_font if row_index == 0 else font
-            words = row[column].split()
-            longest_word = max(words, key=len) if words else row[column]
-            text = row[column]
-            if len(text) > 120:
-                desired_width = 380
-            elif len(text) > 60:
-                desired_width = 320
-            elif len(text) > 32:
-                desired_width = 240
-            else:
-                desired_width = _text_width(draw, text, current_font) + CELL_PADDING_X * 2
-            word_width = _text_width(draw, longest_word, current_font) + CELL_PADDING_X * 2
+        for text, font in zip(column, row_fonts):
+            single_line_width = text_width(draw, text, font) + CELL_PADDING_X * 2
+            desired_width = next((width for chars, width in LONG_CELL_WIDTHS if len(text) > chars), single_line_width)
+            word_width = text_width(draw, max(text.split() or [text], key=len), font) + CELL_PADDING_X * 2
             natural_width = max(natural_width, desired_width, word_width)
         widths.append(min(natural_width, MAX_COLUMN_WIDTH))
     total_width = sum(widths)
     if total_width <= MAX_IMAGE_WIDTH:
         return widths
     scale = MAX_IMAGE_WIDTH / total_width
-    minimum = max(90, min(MIN_COLUMN_WIDTH, MAX_IMAGE_WIDTH // max(column_count, 1)))
+    minimum = max(90, min(MIN_COLUMN_WIDTH, MAX_IMAGE_WIDTH // max(len(widths), 1)))
     return [max(minimum, int(width * scale)) for width in widths]
 
 
-def _wrap_cell_text(
-    text: str,
-    *,
-    max_width: int,
-    font: ImageFont.ImageFont,
-    draw: ImageDraw.ImageDraw,
-) -> list[str]:
-    if not text:
-        return [""]
+def _wrap_cell_text(text: str, *, max_width: int, font: Font, draw: ImageDraw.ImageDraw) -> list[str]:
+    """Greedy word wrap of a cleaned single-line cell; words wider than the cell break by character."""
     lines: list[str] = []
-    for paragraph in text.splitlines() or [text]:
-        words = paragraph.split()
-        if not words:
-            lines.append("")
-            continue
-        current = ""
-        for word in words:
-            candidate = word if not current else f"{current} {word}"
-            if _text_width(draw, candidate, font) <= max_width:
-                current = candidate
-                continue
-            if current:
-                lines.append(current)
-            if _text_width(draw, word, font) <= max_width:
-                current = word
-            else:
-                broken = _break_long_word(word, max_width=max_width, font=font, draw=draw)
-                lines.extend(broken[:-1])
-                current = broken[-1] if broken else ""
-        if current:
-            lines.append(current)
-    return lines or [""]
-
-
-def _break_long_word(
-    word: str,
-    *,
-    max_width: int,
-    font: ImageFont.ImageFont,
-    draw: ImageDraw.ImageDraw,
-) -> list[str]:
-    chunks: list[str] = []
     current = ""
-    for char in word:
-        candidate = current + char
-        if _text_width(draw, candidate, font) <= max_width:
+    for word in text.split():
+        candidate = f"{current} {word}" if current else word
+        if text_width(draw, candidate, font) <= max_width:
             current = candidate
             continue
         if current:
-            chunks.append(current)
-        current = char
-    if current:
-        chunks.append(current)
-    return chunks
-
-
-def _load_font(*, size: int, bold: bool) -> ImageFont.ImageFont:
-    candidates = (
-        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
-        (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-            if bold
-            else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-        ),
-        (
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"
-            if bold
-            else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"
-        ),
-        (
-            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"
-            if bold
-            else "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
-        ),
-        "/Library/Fonts/Arial Bold.ttf" if bold else "/Library/Fonts/Arial.ttf",
-        (
-            "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
-            if bold
-            else "/System/Library/Fonts/Supplemental/Arial.ttf"
-        ),
-        (
-            "/System/Library/Fonts/Supplemental/Helvetica Bold.ttf"
-            if bold
-            else "/System/Library/Fonts/Supplemental/Helvetica.ttf"
-        ),
-    )
-    for candidate in candidates:
-        try:
-            return ImageFont.truetype(candidate, size=size)
-        except OSError:
+            lines.append(current)
+        current = word if text_width(draw, word, font) <= max_width else ""
+        if current:
             continue
-    return ImageFont.load_default()
-
-
-def _line_height(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont) -> int:
-    bbox = draw.textbbox((0, 0), "Ag", font=font)
-    return max(bbox[3] - bbox[1], 12)
-
-
-def _text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return bbox[2] - bbox[0]
+        for char in word:
+            if current and text_width(draw, current + char, font) > max_width:
+                lines.append(current)
+                current = ""
+            current += char
+    if current:
+        lines.append(current)
+    return lines or [""]
 
 
 def _clean_cell(text: str) -> str:
-    cleaned = text.strip()
-    cleaned = unicodedata.normalize("NFKC", cleaned)
-    cleaned = cleaned.translate(CELL_TEXT_TRANSLATION)
-    cleaned = re.sub(r"cite[^]+", "", cleaned)
-    cleaned = re.sub(r"[\ue000-\uf8ff]+", " ", cleaned)
-    cleaned = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufffd]+", "", cleaned)
+    cleaned = unicodedata.normalize("NFKC", text.strip()).translate(CELL_TEXT_TRANSLATION)
+    cleaned = CITATION_RE.sub("", cleaned)
+    cleaned = PRIVATE_USE_RE.sub(" ", cleaned)
+    cleaned = INVISIBLE_RE.sub("", cleaned)
     cleaned = re.sub(r"【[^】]{1,80}】", "", cleaned)
     cleaned = re.sub(r"\[\^[^\]]+\]", "", cleaned)
     cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", cleaned)

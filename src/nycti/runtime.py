@@ -1,40 +1,64 @@
 from __future__ import annotations
 
+import logging
+import os
+import tempfile
 from collections import ChainMap
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
-import os
-import tempfile
 
 from nycti.agent import Agent
+from nycti.browser import BrowserClient
+from nycti.channel_aliases import ChannelAliasService
 from nycti.chat.context import ChatContextBuilder
 from nycti.chat.deep_research_integration import build_web_research_service
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
-from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tool_runner import ToolRunner
-from nycti.vision import VisionContextService
-from nycti.browser import BrowserClient
-from nycti.channel_aliases import ChannelAliasService
+from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.llm.client import OpenAIClient
+from nycti.llm.token_quota import DailyTokenQuota
+from nycti.member_aliases import MemberAliasService
 from nycti.memory.extractor import MemoryExtractor
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.service import MemoryService
-from nycti.member_aliases import MemberAliasService
 from nycti.procedures import ProcedureMemoryService
 from nycti.reminders.service import ReminderService
 from nycti.tavily.client import TavilyClient
 from nycti.twelvedata.client import TwelveDataClient
+from nycti.vision import VisionContextService
 from nycti.yahoo import YahooFinanceClient
 from nycti.youtube import YouTubeTranscriptClient
 
-
 if TYPE_CHECKING:
     from nycti.bot import NyctiBot
+
+LOGGER = logging.getLogger(__name__)
+
+
+def build_llm_client(settings: Settings, database: Database) -> OpenAIClient:
+    """Build the production LLM client with its optional daily quota and Claude budget."""
+    token_quota = DailyTokenQuota(
+        database,
+        budgets=dict(settings.openai_daily_token_budgets),
+        fallback_model=settings.openai_daily_token_fallback_model or "",
+        fallback_reasoning_effort=settings.openai_daily_token_fallback_reasoning_effort or "high",
+    ) if settings.openai_daily_token_budgets else None
+    llm_client = OpenAIClient(settings, token_quota=token_quota)
+    if settings.anthropic_chat_profile:
+        from nycti.llm.claude_budget import WINDOW, ClaudeBudget
+
+        llm_client.claude_budget = ClaudeBudget(database, settings.anthropic_credit_usd)
+        LOGGER.info(
+            "Claude foreground profile=%s credit_usd=%d rolling_limit_usd=%.2f window_days=%d overflow=%s",
+            settings.anthropic_chat_profile, settings.anthropic_credit_usd,
+            llm_client.claude_budget.limit / 1_000_000, WINDOW // 86400, settings.openai_chat_model,
+        )
+    return llm_client
 
 
 def build_nycti_bot(*, settings: Settings, database: Database, llm_client: OpenAIClient) -> NyctiBot:
@@ -44,58 +68,38 @@ def build_nycti_bot(*, settings: Settings, database: Database, llm_client: OpenA
 
 
 def build_agent(
-    *,
-    settings: Settings,
-    database: Database,
-    llm_client: OpenAIClient,
-    discord_client: NyctiBot | None = None,
+    *, settings: Settings, database: Database, llm_client: OpenAIClient, discord_client: NyctiBot | None = None,
 ) -> Agent:
     """Build the shared production agent graph used by every execution mode."""
-
     memory_service = MemoryService(
-        extractor=MemoryExtractor(settings, llm_client),
-        retriever=MemoryRetriever(settings),
-        llm_client=llm_client,
-        embedding_model=settings.openai_embedding_model,
-    )
-    procedure_memory_service = (
-        ProcedureMemoryService(settings=settings, llm_client=llm_client)
-        if settings.procedural_memory_enabled
-        else None
+        extractor=MemoryExtractor(settings, llm_client), retriever=MemoryRetriever(settings),
+        llm_client=llm_client, embedding_model=settings.openai_embedding_model,
     )
     aliases = ChannelAliasService()
     tavily = TavilyClient(settings.tavily_api_key, search_depth=settings.tavily_search_depth)
     executor = ChatToolExecutor(
-        bot=discord_client,
-        settings=settings,
-        database=database,
-        llm_client=llm_client,
-        market_data_client=TwelveDataClient(
-            settings.twelve_data_api_key,
-            base_url=settings.twelve_data_base_url,
-        ),
+        bot=discord_client, settings=settings, database=database, llm_client=llm_client,
+        market_data_client=TwelveDataClient(settings.twelve_data_api_key, base_url=settings.twelve_data_base_url),
         yahoo_finance_client=YahooFinanceClient(),
         tavily_client=tavily,
         deep_research_service=build_web_research_service(settings, llm_client, tavily),
         browser_client=BrowserClient(
-            enabled=settings.browser_tool_enabled,
-            timeout_seconds=settings.browser_tool_timeout_seconds,
-            headless=settings.browser_tool_headless,
-            allow_headed=settings.browser_tool_allow_headed,
+            enabled=settings.browser_tool_enabled, timeout_seconds=settings.browser_tool_timeout_seconds,
+            headless=settings.browser_tool_headless, allow_headed=settings.browser_tool_allow_headed,
         ),
         youtube_client=YouTubeTranscriptClient(
-            enabled=settings.youtube_transcript_enabled,
-            timeout_seconds=settings.youtube_transcript_timeout_seconds,
+            enabled=settings.youtube_transcript_enabled, timeout_seconds=settings.youtube_transcript_timeout_seconds,
         ),
-        memory_service=memory_service,
-        channel_alias_service=aliases,
-        reminder_service=ReminderService(),
+        memory_service=memory_service, channel_alias_service=aliases, reminder_service=ReminderService(),
+    )
+    procedures = (
+        ProcedureMemoryService(settings=settings, llm_client=llm_client) if settings.procedural_memory_enabled else None
     )
     return Agent(
         settings=settings, database=database,
         context_builder=ChatContextBuilder(
             memory_service=memory_service, channel_alias_service=aliases,
-            member_alias_service=MemberAliasService(), procedure_memory_service=procedure_memory_service,
+            member_alias_service=MemberAliasService(), procedure_memory_service=procedures,
         ),
         vision=VisionContextService(settings, llm_client),
         orchestrator=ChatOrchestrator(
