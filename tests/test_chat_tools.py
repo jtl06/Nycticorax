@@ -65,47 +65,171 @@ def _schema_names(tools: list[dict[str, object]]) -> list[str]:
     return names
 
 
+# (case name, parser, raw JSON, expected return value)
+NORMALIZED_VALUE_CASES = (
+    ("query_argument", parse_tool_query_argument, '{"query":"latest nvda earnings"}', "latest nvda earnings"),
+    ("python_code", parse_python_exec_arguments, '{"code":"result = 2 + 2"}', "result = 2 + 2"),
+    (
+        "query_list_dedupes_case_insensitively",
+        parse_tool_query_list_arguments,
+        '{"queries":["NVDA earnings", "AMD earnings", "nvda earnings", "TSMC guidance", "AI capex"]}',
+        ["NVDA earnings", "AMD earnings", "TSMC guidance", "AI capex"],
+    ),
+    (
+        "query_list_single_query_compatibility",
+        parse_tool_query_list_arguments,
+        '{"query":"latest NVIDIA earnings"}',
+        ["latest NVIDIA earnings"],
+    ),
+    ("symbols_comma_string", parse_tool_symbol_list_arguments, '{"symbol":"SPX, ES, NQ"}', ["SPX", "ES", "NQ"]),
+    (
+        "symbols_array_uppercases_and_dedupes",
+        parse_tool_symbol_list_arguments,
+        '{"symbols":["SPX", "es", "SPX", "NQ", "RTY", "YM", "CL", "GC", "SI", "HG", "ZB"]}',
+        ["SPX", "ES", "NQ", "RTY", "YM", "CL", "GC", "SI", "HG", "ZB"],
+    ),
+    (
+        "symbols_limited_to_ten",
+        parse_tool_symbol_list_arguments,
+        '{"symbols":["AAPL","MSFT","NVDA","AMZN","GOOG","META","TSLA","AVGO","BRK.B","JPM","LLY"]}',
+        ["AAPL", "MSFT", "NVDA", "AMZN", "GOOG", "META", "TSLA", "AVGO", "BRK.B", "JPM"],
+    ),
+)
+
+# (case name, parser, raw JSON, expected payload attributes)
+TYPED_PAYLOAD_CASES = (
+    (
+        "reminder",
+        parse_create_reminder_arguments,
+        '{"message":"check NVDA","remind_at":"2026-03-22"}',
+        {"message": "check NVDA", "remind_at": "2026-03-22"},
+    ),
+    (
+        "annual_performance_uppercases_symbols",
+        parse_annual_performance_arguments,
+        '{"symbols":["jepi","spx"],"start_year":2020}',
+        {"symbols": ("JEPI", "SPX"), "start_year": 2020},
+    ),
+    (
+        "send_channel_message",
+        parse_send_channel_message_arguments,
+        '{"channel":"alerts","message":"deploy live"}',
+        {"channel": "alerts", "message": "deploy live"},
+    ),
+    (
+        "extract_url",
+        parse_extract_url_arguments,
+        '{"url":"https://example.com/post","query":"latest guidance"}',
+        {"url": "https://example.com/post", "query": "latest guidance"},
+    ),
+    (
+        "extract_url_null_query_is_omitted",
+        parse_extract_url_arguments,
+        '{"url":"https://example.com","query":null}',
+        {"query": None},
+    ),
+    (
+        "browser_extract_headed_flag",
+        parse_browser_extract_arguments,
+        '{"url":"https://example.com/post","query":"latest guidance","headed":true}',
+        {"url": "https://example.com/post", "query": "latest guidance", "headed": True},
+    ),
+    (
+        "youtube_transcript",
+        parse_youtube_transcript_arguments,
+        '{"url":"https://youtu.be/dQw4w9WgXcQ","query":"chorus"}',
+        {"url": "https://youtu.be/dQw4w9WgXcQ", "query": "chorus"},
+    ),
+    (
+        "web_search_freshness_controls",
+        parse_web_search_arguments,
+        '{"queries":["Palworld 1.0 status July 2026"],"topic":"news","time_range":"month","country":null}',
+        {"queries": ("Palworld 1.0 status July 2026",), "topic": "news", "time_range": "month", "country": None},
+    ),
+    (
+        "web_search_general_country_boost_lowercases",
+        parse_web_search_arguments,
+        '{"queries":["沈阳 暴雨 内涝"],"topic":"general","time_range":"week","country":"China"}',
+        {"country": "china"},
+    ),
+    (
+        "web_search_strict_nullable_options",
+        parse_web_search_arguments,
+        '{"queries":["Tesla market cap in 2020"],"topic":null,"time_range":null}',
+        {"queries": ("Tesla market cap in 2020",), "topic": None, "time_range": None},
+    ),
+    (
+        "price_history_optional_fields",
+        parse_price_history_arguments,
+        '{"symbol":"spy","mode":"extrema","interval":"1week","outputsize":8,'
+        '"start_date":"2026-01-01","end_date":"2026-03-31"}',
+        {
+            "symbol": "SPY",
+            "mode": "extrema",
+            "interval": "1week",
+            "outputsize": 8,
+            "start_date": "2026-01-01",
+            "end_date": "2026-03-31",
+        },
+    ),
+    (
+        "price_history_strict_nulls_use_defaults",
+        parse_price_history_arguments,
+        '{"symbol":"SPY","mode":null,"interval":null,"outputsize":null,"start_date":null,"end_date":null}',
+        {"mode": "recent", "interval": "1day", "outputsize": 5, "start_date": None, "end_date": None},
+    ),
+    (
+        "channel_context_defaults_multiplier",
+        parse_channel_context_arguments,
+        '{"mode":"summary"}',
+        {"mode": "summary", "multiplier": 1, "expand": False},
+    ),
+    (
+        "channel_context_expand",
+        parse_channel_context_arguments,
+        '{"mode":"raw","multiplier":2,"expand":true}',
+        {"mode": "raw", "multiplier": 2, "expand": True},
+    ),
+)
+
+# (case name, parser, raw JSON) that must parse to None
+REJECTED_PAYLOAD_CASES = (
+    ("reminder_missing_remind_at", parse_create_reminder_arguments, '{"message":"check NVDA"}'),
+    ("reminder_null_message", parse_create_reminder_arguments, '{"message":null,"remind_at":"2026-03-22"}'),
+    ("send_missing_message", parse_send_channel_message_arguments, '{"channel":"alerts"}'),
+    ("extract_missing_url", parse_extract_url_arguments, '{"query":"latest guidance"}'),
+    ("browser_missing_url", parse_browser_extract_arguments, '{"query":"missing url"}'),
+    ("youtube_missing_url", parse_youtube_transcript_arguments, '{"query":"chorus"}'),
+    ("web_unknown_time_range", parse_web_search_arguments, '{"query":"test","time_range":"decade"}'),
+    ("web_country_with_news_topic", parse_web_search_arguments, '{"queries":["沈阳 暴雨"],"topic":"news","country":"china"}'),
+    ("price_history_bad_outputsize", parse_price_history_arguments, '{"symbol":"SPY","outputsize":99}'),
+    ("price_history_unknown_mode", parse_price_history_arguments, '{"symbol":"SPY","mode":"raw"}'),
+    ("channel_context_unknown_mode", parse_channel_context_arguments, '{"mode":"all"}'),
+    ("channel_context_multiplier_too_large", parse_channel_context_arguments, '{"mode":"raw","multiplier":4}'),
+    ("channel_context_non_bool_expand", parse_channel_context_arguments, '{"mode":"raw","expand":"maybe"}'),
+    ("python_missing_code", parse_python_exec_arguments, "{}"),
+    ("python_blank_code", parse_python_exec_arguments, '{"code":"   "}'),
+)
+
+
 class ChatToolParsingTests(unittest.TestCase):
-    def test_parse_tool_query_argument_returns_query_string(self) -> None:
-        self.assertEqual(
-            parse_tool_query_argument('{"query":"latest nvda earnings"}'),
-            "latest nvda earnings",
-        )
+    def test_parsers_return_normalized_values(self) -> None:
+        for name, parser, raw, expected in NORMALIZED_VALUE_CASES:
+            with self.subTest(case=name):
+                self.assertEqual(expected, parser(raw))
 
-    def test_parse_create_reminder_arguments_requires_both_fields(self) -> None:
-        payload = parse_create_reminder_arguments('{"message":"check NVDA","remind_at":"2026-03-22"}')
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.message, "check NVDA")
-        self.assertEqual(payload.remind_at, "2026-03-22")
-        self.assertIsNone(parse_create_reminder_arguments('{"message":"check NVDA"}'))
-        self.assertIsNone(parse_create_reminder_arguments('{"message":null,"remind_at":"2026-03-22"}'))
+    def test_parsers_build_typed_payloads(self) -> None:
+        for name, parser, raw, expected in TYPED_PAYLOAD_CASES:
+            with self.subTest(case=name):
+                payload = parser(raw)
+                self.assertIsNotNone(payload)
+                for field, value in expected.items():
+                    self.assertEqual(value, getattr(payload, field), field)
 
-    def test_parse_annual_performance_arguments(self) -> None:
-        payload = parse_annual_performance_arguments(
-            '{"symbols":["jepi","spx"],"start_year":2020}'
-        )
-
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.symbols, ("JEPI", "SPX"))
-        self.assertEqual(payload.start_year, 2020)
-
-    def test_parse_send_channel_message_arguments_requires_both_fields(self) -> None:
-        payload = parse_send_channel_message_arguments('{"channel":"alerts","message":"deploy live"}')
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.channel, "alerts")
-        self.assertEqual(payload.message, "deploy live")
-        self.assertIsNone(parse_send_channel_message_arguments('{"channel":"alerts"}'))
-
-    def test_parse_extract_url_arguments_requires_url(self) -> None:
-        payload = parse_extract_url_arguments('{"url":"https://example.com/post","query":"latest guidance"}')
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.url, "https://example.com/post")
-        self.assertEqual(payload.query, "latest guidance")
-        self.assertIsNone(parse_extract_url_arguments('{"query":"latest guidance"}'))
+    def test_parsers_reject_invalid_payloads(self) -> None:
+        for name, parser, raw in REJECTED_PAYLOAD_CASES:
+            with self.subTest(case=name):
+                self.assertIsNone(parser(raw))
 
     def test_financial_url_gets_default_focused_extraction_query(self) -> None:
         self.assertEqual(
@@ -124,334 +248,221 @@ class ChatToolParsingTests(unittest.TestCase):
         self.assertTrue(focused.startswith("exact next-quarter revenue guidance"))
         self.assertIn("additional focus: revenue and EPS", focused)
 
-    def test_parse_browser_extract_arguments_parses_headed_flag(self) -> None:
-        payload = parse_browser_extract_arguments(
-            '{"url":"https://example.com/post","query":"latest guidance","headed":true}'
-        )
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.url, "https://example.com/post")
-        self.assertEqual(payload.query, "latest guidance")
-        self.assertTrue(payload.headed)
-        self.assertIsNone(parse_browser_extract_arguments('{"query":"missing url"}'))
 
-    def test_parse_youtube_transcript_arguments_requires_url(self) -> None:
-        payload = parse_youtube_transcript_arguments(
-            '{"url":"https://youtu.be/dQw4w9WgXcQ","query":"chorus"}'
-        )
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.url, "https://youtu.be/dQw4w9WgXcQ")
-        self.assertEqual(payload.query, "chorus")
-        self.assertIsNone(parse_youtube_transcript_arguments('{"query":"chorus"}'))
+_PROMOTION_ENABLED = {
+    DEEP_RESEARCH_TOOL_NAME,
+    PYTHON_EXEC_TOOL_NAME,
+    STOCK_QUOTE_TOOL_NAME,
+    WEB_SEARCH_TOOL_NAME,
+}
 
-    def test_parse_tool_query_list_arguments_accepts_queries_array_and_dedupes(self) -> None:
-        self.assertEqual(
-            parse_tool_query_list_arguments(
-                '{"queries":["NVDA earnings", "AMD earnings", "nvda earnings", "TSMC guidance", "AI capex"]}'
-            ),
-            ["NVDA earnings", "AMD earnings", "TSMC guidance", "AI capex"],
-        )
-
-    def test_parse_tool_query_list_arguments_keeps_single_query_compatibility(self) -> None:
-        self.assertEqual(
-            parse_tool_query_list_arguments('{"query":"latest NVIDIA earnings"}'),
-            ["latest NVIDIA earnings"],
-        )
-
-    def test_parse_web_search_arguments_accepts_freshness_controls(self) -> None:
-        payload = parse_web_search_arguments(
-            '{"queries":["Palworld 1.0 status July 2026"],"topic":"news","time_range":"month","country":null}'
-        )
-
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.queries, ("Palworld 1.0 status July 2026",))
-        self.assertEqual(payload.topic, "news")
-        self.assertEqual(payload.time_range, "month")
-        self.assertIsNone(payload.country)
-        self.assertIsNone(parse_web_search_arguments('{"query":"test","time_range":"decade"}'))
-
-    def test_parse_web_search_arguments_accepts_general_country_boost(self) -> None:
-        payload = parse_web_search_arguments(
-            '{"queries":["沈阳 暴雨 内涝"],"topic":"general","time_range":"week","country":"China"}'
-        )
-
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.country, "china")
-        self.assertIsNone(
-            parse_web_search_arguments(
-                '{"queries":["沈阳 暴雨"],"topic":"news","country":"china"}'
-            )
-        )
-
-    def test_parse_web_search_arguments_accepts_strict_nullable_options(self) -> None:
-        payload = parse_web_search_arguments(
-            '{"queries":["Tesla market cap in 2020"],"topic":null,"time_range":null}'
-        )
-
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.queries, ("Tesla market cap in 2020",))
-        self.assertIsNone(payload.topic)
-        self.assertIsNone(payload.time_range)
-
-    def test_parse_tool_symbol_list_arguments_accepts_comma_separated_symbol_string(self) -> None:
-        self.assertEqual(
-            parse_tool_symbol_list_arguments('{"symbol":"SPX, ES, NQ"}'),
-            ["SPX", "ES", "NQ"],
-        )
-
-    def test_parse_tool_symbol_list_arguments_accepts_symbols_array_and_dedupes(self) -> None:
-        self.assertEqual(
-            parse_tool_symbol_list_arguments(
-                '{"symbols":["SPX", "es", "SPX", "NQ", "RTY", "YM", "CL", "GC", "SI", "HG", "ZB"]}'
-            ),
-            ["SPX", "ES", "NQ", "RTY", "YM", "CL", "GC", "SI", "HG", "ZB"],
-        )
-
-    def test_parse_tool_symbol_list_arguments_limits_to_ten_symbols(self) -> None:
-        self.assertEqual(
-            parse_tool_symbol_list_arguments(
-                '{"symbols":["AAPL","MSFT","NVDA","AMZN","GOOG","META","TSLA","AVGO","BRK.B","JPM","LLY"]}'
-            ),
-            ["AAPL", "MSFT", "NVDA", "AMZN", "GOOG", "META", "TSLA", "AVGO", "BRK.B", "JPM"],
-        )
-
-    def test_parse_price_history_arguments_parses_optional_fields(self) -> None:
-        payload = parse_price_history_arguments(
-            '{"symbol":"spy","mode":"extrema","interval":"1week","outputsize":8,"start_date":"2026-01-01","end_date":"2026-03-31"}'
-        )
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.symbol, "SPY")
-        self.assertEqual(payload.mode, "extrema")
-        self.assertEqual(payload.interval, "1week")
-        self.assertEqual(payload.outputsize, 8)
-        self.assertEqual(payload.start_date, "2026-01-01")
-        self.assertEqual(payload.end_date, "2026-03-31")
-
-    def test_parse_price_history_arguments_rejects_bad_outputsize(self) -> None:
-        self.assertIsNone(parse_price_history_arguments('{"symbol":"SPY","outputsize":99}'))
-
-    def test_parse_price_history_arguments_rejects_unknown_mode(self) -> None:
-        self.assertIsNone(parse_price_history_arguments('{"symbol":"SPY","mode":"raw"}'))
-
-    def test_parsers_treat_strict_null_options_as_omitted(self) -> None:
-        history = parse_price_history_arguments(
-            '{"symbol":"SPY","mode":null,"interval":null,"outputsize":null,"start_date":null,"end_date":null}'
-        )
-        extracted = parse_extract_url_arguments('{"url":"https://example.com","query":null}')
-
-        self.assertIsNotNone(history)
-        assert history is not None
-        self.assertEqual(history.mode, "recent")
-        self.assertEqual(history.interval, "1day")
-        self.assertEqual(history.outputsize, 5)
-        self.assertIsNone(history.start_date)
-        self.assertIsNone(history.end_date)
-        self.assertIsNotNone(extracted)
-        assert extracted is not None
-        self.assertIsNone(extracted.query)
-
-    def test_parse_channel_context_arguments_defaults_multiplier(self) -> None:
-        payload = parse_channel_context_arguments('{"mode":"summary"}')
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.mode, "summary")
-        self.assertEqual(payload.multiplier, 1)
-        self.assertFalse(payload.expand)
-
-    def test_parse_channel_context_arguments_accepts_expand(self) -> None:
-        payload = parse_channel_context_arguments('{"mode":"raw","multiplier":2,"expand":true}')
-        self.assertIsNotNone(payload)
-        assert payload is not None
-        self.assertEqual(payload.mode, "raw")
-        self.assertEqual(payload.multiplier, 2)
-        self.assertTrue(payload.expand)
-
-    def test_parse_channel_context_arguments_rejects_bad_values(self) -> None:
-        self.assertIsNone(parse_channel_context_arguments('{"mode":"all"}'))
-        self.assertIsNone(parse_channel_context_arguments('{"mode":"raw","multiplier":4}'))
-        self.assertIsNone(parse_channel_context_arguments('{"mode":"raw","expand":"maybe"}'))
-
-    def test_parse_python_exec_arguments_requires_code(self) -> None:
-        self.assertEqual(parse_python_exec_arguments('{"code":"result = 2 + 2"}'), "result = 2 + 2")
-        self.assertIsNone(parse_python_exec_arguments("{}"))
-        self.assertIsNone(parse_python_exec_arguments('{"code":"   "}'))
-
+# (case name, enabled filter or None for all, promoted names, expected order)
+SCHEMA_ORDER_CASES = (
+    (
+        "all_tools_default_order",
+        None,
+        (),
+        [
+            "watchlist",
+            MEMORY_SEARCH_TOOL_NAME,
+            WEB_SEARCH_TOOL_NAME,
+            STOCK_QUOTE_TOOL_NAME,
+            PRICE_HISTORY_TOOL_NAME,
+            ANNUAL_PERFORMANCE_TOOL_NAME,
+            GET_CHANNEL_CONTEXT_TOOL_NAME,
+            IMAGE_SEARCH_TOOL_NAME,
+            EXTRACT_URL_TOOL_NAME,
+            BROWSER_EXTRACT_TOOL_NAME,
+            YOUTUBE_TRANSCRIPT_TOOL_NAME,
+            PYTHON_EXEC_TOOL_NAME,
+            REPORT_RESPONSE_ISSUE_TOOL_NAME,
+            CREATE_REMINDER_TOOL_NAME,
+            SEND_CHANNEL_MESSAGE_TOOL_NAME,
+            "market_report",
+            DEEP_RESEARCH_TOOL_NAME,
+        ],
+    ),
+    (
+        "filter_exposed_tools",
+        {PYTHON_EXEC_TOOL_NAME, WEB_SEARCH_TOOL_NAME},
+        (),
+        [WEB_SEARCH_TOOL_NAME, PYTHON_EXEC_TOOL_NAME],
+    ),
+    (
+        "promotion_reorders_and_unpromoted_deep_is_last",
+        _PROMOTION_ENABLED,
+        (STOCK_QUOTE_TOOL_NAME,),
+        [STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME, PYTHON_EXEC_TOOL_NAME, DEEP_RESEARCH_TOOL_NAME],
+    ),
+    (
+        "promoted_deep_leads",
+        _PROMOTION_ENABLED,
+        (DEEP_RESEARCH_TOOL_NAME, STOCK_QUOTE_TOOL_NAME),
+        [DEEP_RESEARCH_TOOL_NAME, STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME, PYTHON_EXEC_TOOL_NAME],
+    ),
+)
 
 class ChatToolSchemaTests(unittest.TestCase):
-    def test_build_chat_tools_returns_expected_tool_names(self) -> None:
-        names = [
-            tool["function"]["name"]
-            for tool in build_chat_tools()
-            if isinstance(tool.get("function"), dict)
-        ]
-        self.assertEqual(
-            names,
-            [
-                "watchlist",
-                MEMORY_SEARCH_TOOL_NAME,
-                WEB_SEARCH_TOOL_NAME,
-                STOCK_QUOTE_TOOL_NAME,
-                PRICE_HISTORY_TOOL_NAME,
-                ANNUAL_PERFORMANCE_TOOL_NAME,
-                GET_CHANNEL_CONTEXT_TOOL_NAME,
-                IMAGE_SEARCH_TOOL_NAME,
-                EXTRACT_URL_TOOL_NAME,
-                BROWSER_EXTRACT_TOOL_NAME,
-                YOUTUBE_TRANSCRIPT_TOOL_NAME,
-                PYTHON_EXEC_TOOL_NAME,
-                REPORT_RESPONSE_ISSUE_TOOL_NAME,
-                CREATE_REMINDER_TOOL_NAME,
-                SEND_CHANNEL_MESSAGE_TOOL_NAME,
-                "market_report",
-                DEEP_RESEARCH_TOOL_NAME,
-            ],
-        )
+    def test_build_chat_tools_filters_and_orders_tools(self) -> None:
+        for name, enabled, promoted, expected in SCHEMA_ORDER_CASES:
+            with self.subTest(case=name):
+                if enabled is None:
+                    tools = build_chat_tools()
+                elif promoted:
+                    tools = build_chat_tools(set(enabled), promoted_tool_names=promoted)
+                else:
+                    tools = build_chat_tools(set(enabled))
+                names = _schema_names(tools)
+                self.assertEqual(expected, names)
+                if enabled is not None:
+                    self.assertEqual(set(enabled), set(names))
 
-    def test_build_chat_tools_can_filter_exposed_tools(self) -> None:
-        names = [
-            tool["function"]["name"]
-            for tool in build_chat_tools({PYTHON_EXEC_TOOL_NAME, WEB_SEARCH_TOOL_NAME})
-            if isinstance(tool.get("function"), dict)
-        ]
-
-        self.assertEqual(names, [WEB_SEARCH_TOOL_NAME, PYTHON_EXEC_TOOL_NAME])
-
-    def test_promotions_reorder_without_hiding_and_unpromoted_deep_is_last(self) -> None:
-        enabled = {
-            DEEP_RESEARCH_TOOL_NAME,
-            PYTHON_EXEC_TOOL_NAME,
-            STOCK_QUOTE_TOOL_NAME,
-            WEB_SEARCH_TOOL_NAME,
-        }
-
-        names = _schema_names(
-            build_chat_tools(enabled, promoted_tool_names=(STOCK_QUOTE_TOOL_NAME,))
-        )
-        deep_names = _schema_names(
-            build_chat_tools(
-                enabled,
-                promoted_tool_names=(DEEP_RESEARCH_TOOL_NAME, STOCK_QUOTE_TOOL_NAME),
-            )
-        )
-
-        self.assertEqual(
-            [STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME, PYTHON_EXEC_TOOL_NAME, DEEP_RESEARCH_TOOL_NAME],
-            names,
-        )
-        self.assertEqual(
-            [DEEP_RESEARCH_TOOL_NAME, STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME, PYTHON_EXEC_TOOL_NAME],
-            deep_names,
-        )
-        self.assertEqual(enabled, set(names))
-
-    def test_deep_research_schema_states_cost_and_dynamic_universe_boundary(self) -> None:
-        deep_tool = build_chat_tools({DEEP_RESEARCH_TOOL_NAME})[0]["function"]
-
-        assert isinstance(deep_tool, dict)
-        description = str(deep_tool["description"])
-        self.assertIn("slower than a direct lookup", description)
-        self.assertIn("call the matching tools directly", description)
-        self.assertIn("web evidence only", description)
-        self.assertEqual({"question", "focus"}, set(deep_tool["parameters"]["properties"]))
-
-    def test_memory_search_schema_excludes_public_reference_facts(self) -> None:
-        memory_tool = build_chat_tools({MEMORY_SEARCH_TOOL_NAME})[0]["function"]
-
-        assert isinstance(memory_tool, dict)
-        self.assertIn("Do not use memory as a fallback for public facts", memory_tool["description"])
-
-    def test_registered_tool_schemas_are_strict(self) -> None:
+    def test_registered_tool_contracts_are_strict_and_parseable(self) -> None:
         for tool in build_chat_tools():
             function = tool["function"]
             assert isinstance(function, dict)
-            self.assertIs(function["strict"], True)
-            parameters = function["parameters"]
-            assert isinstance(parameters, dict)
-            properties = parameters["properties"]
-            assert isinstance(properties, dict)
-            self.assertIs(parameters["additionalProperties"], False)
-            self.assertEqual(set(parameters["required"]), set(properties))
-
-    def test_registered_tool_contracts_include_argument_parsers(self) -> None:
+            with self.subTest(tool=function["name"]):
+                self.assertIs(function["strict"], True)
+                parameters = function["parameters"]
+                assert isinstance(parameters, dict)
+                properties = parameters["properties"]
+                assert isinstance(properties, dict)
+                self.assertIs(parameters["additionalProperties"], False)
+                self.assertEqual(set(parameters["required"]), set(properties))
         self.assertTrue(TOOL_SPECS)
         self.assertTrue(all(callable(spec.parse_arguments) for spec in TOOL_SPECS.values()))
 
-    def test_web_search_schema_uses_one_unambiguous_query_shape(self) -> None:
-        web_search_tool = build_chat_tools({WEB_SEARCH_TOOL_NAME})[0]
-        function = web_search_tool["function"]
-        assert isinstance(function, dict)
-        parameters = function["parameters"]
-        assert isinstance(parameters, dict)
-        properties = parameters["properties"]
-        assert isinstance(properties, dict)
-        self.assertNotIn("query", properties)
-        queries = properties["queries"]
-        assert isinstance(queries, dict)
-        self.assertEqual(queries["minItems"], 1)
-        self.assertEqual(queries["maxItems"], 4)
-        self.assertEqual(properties["topic"]["enum"], ["general", "news", "finance", None])
-        self.assertEqual(properties["time_range"]["enum"], ["day", "week", "month", "year", None])
-        self.assertIn("topic=general", str(properties["country"]["description"]))
-        self.assertIn("requested local language", str(properties["country"]["description"]))
+    def test_tool_descriptions_explain_scope(self) -> None:
+        for name, phrases in (
+            (DEEP_RESEARCH_TOOL_NAME, ("slower than a direct lookup", "call the matching tools directly", "web evidence only")),
+            (MEMORY_SEARCH_TOOL_NAME, ("Do not use memory as a fallback for public facts",)),
+            (STOCK_QUOTE_TOOL_NAME, ("FX pairs", "market cap and shares outstanding")),
+            (PRICE_HISTORY_TOOL_NAME, ("server pages through daily history",)),
+        ):
+            with self.subTest(tool=name):
+                function = build_chat_tools({name})[0]["function"]
+                for phrase in phrases:
+                    self.assertIn(phrase, function["description"])
 
-    def test_stock_quote_schema_uses_one_unambiguous_symbol_shape(self) -> None:
-        stock_quote_tool = build_chat_tools({STOCK_QUOTE_TOOL_NAME})[0]
-        function = stock_quote_tool["function"]
-        assert isinstance(function, dict)
-        parameters = function["parameters"]
-        assert isinstance(parameters, dict)
-        properties = parameters["properties"]
-        assert isinstance(properties, dict)
+    def test_web_search_schema(self) -> None:
+        props = build_chat_tools({WEB_SEARCH_TOOL_NAME})[0]["function"]["parameters"]["properties"]
+        self.assertNotIn("query", props)
+        self.assertEqual(props["queries"]["minItems"], 1)
+        self.assertEqual(props["queries"]["maxItems"], 4)
+        self.assertEqual(props["topic"]["enum"], ["general", "news", "finance", None])
+        self.assertEqual(props["time_range"]["enum"], ["day", "week", "month", "year", None])
+        self.assertIn("topic=general", props["country"]["description"])
+        self.assertIn("requested local language", props["country"]["description"])
 
-        self.assertEqual(set(properties), {"symbols"})
-        self.assertEqual(parameters["required"], ["symbols"])
-        self.assertIn("FX pairs", str(function["description"]))
-        self.assertIn("market cap and shares outstanding", str(function["description"]))
-        self.assertIn("market-cap comparison", str(properties["symbols"]["description"]))
-        self.assertIn("USD/JPY", str(properties["symbols"]["description"]))
+    def test_stock_schemas(self) -> None:
+        quote = build_chat_tools({STOCK_QUOTE_TOOL_NAME})[0]["function"]["parameters"]
+        self.assertEqual(set(quote["properties"]), {"symbols"})
+        self.assertEqual(quote["required"], ["symbols"])
+        description = quote["properties"]["symbols"]["description"]
+        self.assertIn("market-cap comparison", description)
+        self.assertIn("USD/JPY", description)
+        history = build_chat_tools({PRICE_HISTORY_TOOL_NAME})[0]["function"]["parameters"]
+        self.assertEqual(history["properties"]["mode"]["enum"], ["recent", "extrema", None])
 
-    def test_price_history_schema_exposes_compact_extrema_mode(self) -> None:
-        price_history_tool = build_chat_tools({PRICE_HISTORY_TOOL_NAME})[0]
-        function = price_history_tool["function"]
-        assert isinstance(function, dict)
-        parameters = function["parameters"]
-        assert isinstance(parameters, dict)
-        properties = parameters["properties"]
-        assert isinstance(properties, dict)
-
-        self.assertEqual(properties["mode"]["enum"], ["recent", "extrema", None])
-        self.assertIn("server pages through daily history", str(function["description"]))
+    def test_research_schema(self) -> None:
+        params = build_chat_tools({DEEP_RESEARCH_TOOL_NAME})[0]["function"]["parameters"]
+        self.assertEqual(set(params["properties"]), {"question", "focus"})
 
 
 class ChatToolExecutorPythonTests(unittest.IsolatedAsyncioTestCase):
-    def _build_executor(self, *, python_tool_enabled: bool = True) -> ChatToolExecutor:
-        return offline_executor(
-            settings=SimpleNamespace(
-                python_tool_enabled=python_tool_enabled,
-                python_tool_timeout_seconds=1.0,
-                python_tool_max_output_chars=1000,
-            ),
+    async def test_python_tool_respects_enabled_setting_for_non_admin(self) -> None:
+        cases = (
+            ("enabled", True, ("Python result", "result = 4"), None),
+            ("disabled", False, (), "Python execution failed because PYTHON_TOOL_ENABLED is false."),
         )
+        for name, enabled, fragments, exact in cases:
+            with self.subTest(case=name):
+                executor = offline_executor(
+                    settings=SimpleNamespace(
+                        python_tool_enabled=enabled,
+                        python_tool_timeout_seconds=1.0,
+                        python_tool_max_output_chars=1000,
+                    ),
+                )
 
-    async def test_python_tool_runs_for_non_admin_when_enabled(self) -> None:
-        executor = self._build_executor()
+                result = (await python(executor, PythonArguments(code="result = 2 + 2"), None)).content
 
-        result = (await python(executor, PythonArguments(code="result = 2 + 2"), None)).content
+                for fragment in fragments:
+                    self.assertIn(fragment, result)
+                if exact is not None:
+                    self.assertEqual(exact, result)
 
-        self.assertIn("Python result", result)
-        self.assertIn("result = 4", result)
 
-    async def test_python_tool_can_be_disabled(self) -> None:
-        executor = self._build_executor(python_tool_enabled=False)
+_DEFAULT_SEND_ARGUMENTS = '{"channel":"123","message":"deploy live"}'
 
-        result = (await python(executor, PythonArguments(code="result = 2 + 2"), None)).content
 
-        self.assertEqual(result, "Python execution failed because PYTHON_TOOL_ENABLED is false.")
+def _in_two_hours() -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+
+
+def _proposal_id(proposal: object) -> str:
+    return proposal.content.split("`")[1]  # type: ignore[attr-defined]
+
+
+# (case name, channel factory, send arguments, extra execute options, expected text, assert proposal metric)
+SEND_PROPOSAL_REFUSAL_CASES = (
+    (
+        "current_channel_directs_normal_reply",
+        lambda: _FakeSendChannel(guild_id=7),
+        '{"channel":"99","message":"<@123> the build is ready"}',
+        {},
+        ("target is the current channel", "Reply directly in the current response"),
+        True,
+    ),
+    (
+        "channel_from_another_guild",
+        lambda: _FakeSendChannel(guild_id=8),
+        _DEFAULT_SEND_ARGUMENTS,
+        {"run_id": "run-one", "step_index": 1},
+        ("unknown, outside this server",),
+        False,
+    ),
+    (
+        "requester_lacks_permission",
+        lambda: _FakeSendChannel(guild_id=7, requester_allowed=False, bot_allowed=True),
+        _DEFAULT_SEND_ARGUMENTS,
+        {},
+        ("unavailable to the requester/bot",),
+        False,
+    ),
+    (
+        "bot_lacks_permission",
+        lambda: _FakeSendChannel(guild_id=7, requester_allowed=True, bot_allowed=False),
+        _DEFAULT_SEND_ARGUMENTS,
+        {},
+        ("unavailable to the requester/bot",),
+        False,
+    ),
+    (
+        "private_thread_requester_not_member",
+        lambda: _FakeThreadChannel(guild_id=7, private=True, requester_member=False),
+        _DEFAULT_SEND_ARGUMENTS,
+        {},
+        ("unavailable to the requester/bot",),
+        False,
+    ),
+    (
+        "locked_thread_without_manage_threads",
+        lambda: _FakeThreadChannel(guild_id=7, private=False, locked=True, requester_manage_threads=False),
+        _DEFAULT_SEND_ARGUMENTS,
+        {},
+        ("unavailable to the requester/bot",),
+        False,
+    ),
+    (
+        "archived_thread_without_manage_threads",
+        lambda: _FakeThreadChannel(guild_id=7, private=False, archived=True, requester_manage_threads=False),
+        _DEFAULT_SEND_ARGUMENTS,
+        {},
+        ("unavailable to the requester/bot",),
+        False,
+    ),
+)
 
 
 class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
@@ -473,10 +484,18 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def _propose_send(self, executor, **options):
+    def _build_reminder_executor(self, channel, reminder_service) -> ChatToolExecutor:  # type: ignore[no-untyped-def]
+        return self._build_executor(
+            channel,
+            database=_FakeActionDatabase(),
+            memory_service=_FakeActionMemoryService(),
+            reminder_service=reminder_service,
+        )
+
+    async def _propose_send(self, executor, arguments=_DEFAULT_SEND_ARGUMENTS, **options):
         return await executor.execute(
             tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"123","message":"deploy live"}',
+            arguments=arguments,
             guild_id=7, channel_id=99, user_id=1, source_message_id=55, **options,
         )
 
@@ -490,16 +509,33 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def _confirm(self, executor, proposal_id, *, user_id=1):
         return await executor.actions.confirm_action(proposal_id, guild_id=7, channel_id=99, user_id=user_id)
 
-    async def test_send_message_tool_only_creates_a_confirmation_proposal(self) -> None:
+    async def test_send_proposal_has_no_side_effect_and_only_bound_user_confirms_once(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
 
-        execution = await self._propose_send(executor)
+        proposal = await self._propose_send(executor, run_id="run-one", step_index=1)
 
-        self.assertIn("Confirmation required", execution.content)
-        self.assertIn("Nothing has been executed", execution.content)
-        self.assertEqual(execution.metrics["action_proposal_count"], 1)
+        self.assertIn("Confirmation required", proposal.content)
+        self.assertIn("Nothing has been executed", proposal.content)
+        self.assertEqual(proposal.metrics["action_proposal_count"], 1)
         self.assertEqual(channel.messages, [])
+        proposal_id = _proposal_id(proposal)
+
+        with self.assertRaises(ActionConfirmationError):
+            await self._confirm(executor, proposal_id, user_id=2)
+        self.assertEqual(channel.messages, [])
+        confirmed = await self._confirm(executor, proposal_id)
+
+        self.assertIn("Sent confirmed message", confirmed)
+        self.assertEqual(channel.messages, ["deploy live"])
+        self.assertEqual(1, len(channel.send_kwargs))
+        allowed_mentions = channel.send_kwargs[0].get("allowed_mentions")
+        if allowed_mentions is not None:
+            self.assertFalse(allowed_mentions.everyone)
+            self.assertFalse(allowed_mentions.roles)
+            self.assertFalse(allowed_mentions.users)
+        with self.assertRaises(ActionConfirmationError):
+            await self._confirm(executor, proposal_id)
 
     async def test_report_issue_marks_current_message_for_correction_learning(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
@@ -523,112 +559,26 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("ok", execution.status)
         self.assertEqual(1, execution.metrics["response_issue_log_count"])
 
-    async def test_send_message_tool_rejects_current_channel_and_directs_normal_reply(self) -> None:
-        channel = _FakeSendChannel(guild_id=7)
-        executor = self._build_executor(channel)
-
-        execution = await executor.execute(
-            tool_name=SEND_CHANNEL_MESSAGE_TOOL_NAME,
-            arguments='{"channel":"99","message":"<@123> the build is ready"}',
-            guild_id=7,
-            channel_id=99,
-            user_id=1,
-            source_message_id=55,
-        )
-
-        self.assertNotIn("Confirmation required", execution.content)
-        self.assertIn("target is the current channel", execution.content)
-        self.assertIn("Reply directly in the current response", execution.content)
-        self.assertEqual(execution.metrics["action_proposal_count"], 0)
-
-    async def test_only_bound_user_confirmation_executes_exact_message_once(self) -> None:
-        channel = _FakeSendChannel(guild_id=7)
-        executor = self._build_executor(channel)
-        proposal = await self._propose_send(executor, run_id="run-one", step_index=1)
-        proposal_id = proposal.content.split("`")[1]
-
-        with self.assertRaises(ActionConfirmationError):
-            await self._confirm(executor, proposal_id, user_id=2)
-        confirmed = await self._confirm(executor, proposal_id)
-
-        self.assertIn("Sent confirmed message", confirmed)
-        self.assertEqual(channel.messages, ["deploy live"])
-        self.assertEqual(1, len(channel.send_kwargs))
-        allowed_mentions = channel.send_kwargs[0].get("allowed_mentions")
-        if allowed_mentions is not None:
-            self.assertFalse(allowed_mentions.everyone)
-            self.assertFalse(allowed_mentions.roles)
-            self.assertFalse(allowed_mentions.users)
-        with self.assertRaises(ActionConfirmationError):
-            await self._confirm(executor, proposal_id)
-
-    async def test_send_message_proposal_rejects_channel_from_another_guild(self) -> None:
-        channel = _FakeSendChannel(guild_id=8)
-        executor = self._build_executor(channel)
-
-        execution = await self._propose_send(executor, run_id="run-one", step_index=1)
-
-        self.assertIn("unknown, outside this server", execution.content)
-        self.assertEqual(channel.messages, [])
-
-    async def test_send_message_requires_requester_and_bot_permissions(self) -> None:
-        for requester_allowed, bot_allowed in ((False, True), (True, False)):
-            with self.subTest(
-                requester_allowed=requester_allowed,
-                bot_allowed=bot_allowed,
-            ):
-                channel = _FakeSendChannel(
-                    guild_id=7,
-                    requester_allowed=requester_allowed,
-                    bot_allowed=bot_allowed,
-                )
+    async def test_send_proposal_refusals_create_no_pending_action(self) -> None:
+        for name, make_channel, arguments, options, fragments, check_metric in SEND_PROPOSAL_REFUSAL_CASES:
+            with self.subTest(case=name):
+                channel = make_channel()
                 executor = self._build_executor(channel)
 
-                execution = await self._propose_send(executor)
+                execution = await self._propose_send(executor, arguments, **options)
 
-                self.assertIn("unavailable to the requester/bot", execution.content)
-                self.assertEqual(0, await executor.actions.action_confirmations.pending_count())
-                self.assertEqual([], channel.messages)
-
-    async def test_send_message_rejects_private_thread_nonmember_and_locked_thread(self) -> None:
-        channels = (
-            _FakeThreadChannel(
-                guild_id=7,
-                private=True,
-                requester_member=False,
-            ),
-            _FakeThreadChannel(
-                guild_id=7,
-                private=False,
-                locked=True,
-                requester_manage_threads=False,
-            ),
-            _FakeThreadChannel(
-                guild_id=7,
-                private=False,
-                archived=True,
-                requester_manage_threads=False,
-            ),
-        )
-        for channel in channels:
-            with self.subTest(
-                private=channel.is_private(),
-                locked=channel.locked,
-                archived=channel.archived,
-            ):
-                executor = self._build_executor(channel)
-
-                execution = await self._propose_send(executor)
-
-                self.assertIn("unavailable to the requester/bot", execution.content)
+                self.assertNotIn("Confirmation required", execution.content)
+                for fragment in fragments:
+                    self.assertIn(fragment, execution.content)
+                if check_metric:
+                    self.assertEqual(execution.metrics["action_proposal_count"], 0)
                 self.assertEqual(0, await executor.actions.action_confirmations.pending_count())
                 self.assertEqual([], channel.messages)
 
     async def test_revoked_permission_stops_confirmed_send(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
-        proposal = await self._propose_send(executor)
-        proposal_id = proposal.content.split("`")[1]
+        proposal_id = _proposal_id(await self._propose_send(executor))
         channel.requester_allowed = False
 
         result = await self._confirm(executor, proposal_id)
@@ -636,28 +586,34 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("can no longer view and send", result)
         self.assertEqual([], channel.messages)
 
-    async def test_concurrent_send_confirmation_executes_once(self) -> None:
-        channel = _FakeSendChannel(guild_id=7)
-        executor = self._build_executor(channel)
-        proposal = await self._propose_send(executor)
-        proposal_id = proposal.content.split("`")[1]
+    async def test_concurrent_confirmation_executes_once(self) -> None:
+        for action in ("send", "reminder"):
+            with self.subTest(action=action):
+                channel = _FakeSendChannel(guild_id=7)
+                reminder_service = _FakeReminderService()
+                if action == "send":
+                    executor = self._build_executor(channel)
+                    proposal = await self._propose_send(executor)
+                else:
+                    executor = self._build_reminder_executor(channel, reminder_service)
+                    proposal = await self._propose_reminder(executor, _in_two_hours())
+                proposal_id = _proposal_id(proposal)
 
-        results = await asyncio.gather(
-            *(
-                self._confirm(executor, proposal_id)
-                for _ in range(2)
-            ),
-            return_exceptions=True,
-        )
+                results = await asyncio.gather(
+                    *(self._confirm(executor, proposal_id) for _ in range(2)),
+                    return_exceptions=True,
+                )
 
-        self.assertEqual(1, sum(isinstance(result, ActionConfirmationError) for result in results))
-        self.assertEqual(["deploy live"], channel.messages)
+                self.assertEqual(1, sum(isinstance(result, ActionConfirmationError) for result in results))
+                if action == "send":
+                    self.assertEqual(["deploy live"], channel.messages)
+                else:
+                    self.assertEqual(1, len(reminder_service.created))
 
     async def test_send_error_reports_unknown_and_retains_at_most_once_claim(self) -> None:
         channel = _FakeSendChannel(guild_id=7, send_error=RuntimeError("lost ack"))
         executor = self._build_executor(channel)
-        proposal = await self._propose_send(executor)
-        proposal_id = proposal.content.split("`")[1]
+        proposal_id = _proposal_id(await self._propose_send(executor))
 
         result = await self._confirm(executor, proposal_id)
 
@@ -667,21 +623,14 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reminder_proposal_has_no_side_effect_then_confirms_exactly_once(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
-        database = _FakeActionDatabase()
         reminder_service = _FakeReminderService()
-        executor = self._build_executor(
-            channel,
-            database=database,
-            memory_service=_FakeActionMemoryService(),
-            reminder_service=reminder_service,
-        )
-        remind_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        executor = self._build_reminder_executor(channel, reminder_service)
 
-        proposal = await self._propose_reminder(executor, remind_at)
+        proposal = await self._propose_reminder(executor, _in_two_hours())
 
         self.assertIn("Action: create reminder", proposal.content)
         self.assertEqual([], reminder_service.created)
-        proposal_id = proposal.content.split("`")[1]
+        proposal_id = _proposal_id(proposal)
         result = await self._confirm(executor, proposal_id)
 
         self.assertIn("Reminder `1` created", result)
@@ -697,80 +646,28 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reminder_proposal_requires_requester_and_bot_permissions(self) -> None:
         for requester_allowed, bot_allowed in ((False, True), (True, False)):
-            with self.subTest(
-                requester_allowed=requester_allowed,
-                bot_allowed=bot_allowed,
-            ):
+            with self.subTest(requester_allowed=requester_allowed, bot_allowed=bot_allowed):
                 channel = _FakeSendChannel(
                     guild_id=7,
                     requester_allowed=requester_allowed,
                     bot_allowed=bot_allowed,
                 )
                 reminder_service = _FakeReminderService()
-                executor = self._build_executor(
-                    channel,
-                    database=_FakeActionDatabase(),
-                    memory_service=_FakeActionMemoryService(),
-                    reminder_service=reminder_service,
-                )
-                remind_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+                executor = self._build_reminder_executor(channel, reminder_service)
 
-                execution = await self._propose_reminder(executor, remind_at)
+                execution = await self._propose_reminder(executor, _in_two_hours())
 
                 self.assertIn("cannot view and send here", execution.content)
                 self.assertEqual(0, await executor.actions.action_confirmations.pending_count())
                 self.assertEqual([], reminder_service.created)
 
-    async def test_concurrent_reminder_confirmation_creates_once(self) -> None:
-        channel = _FakeSendChannel(guild_id=7)
-        reminder_service = _FakeReminderService()
-        executor = self._build_executor(
-            channel,
-            database=_FakeActionDatabase(),
-            memory_service=_FakeActionMemoryService(),
-            reminder_service=reminder_service,
-        )
-        remind_at = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
-        proposal = await self._propose_reminder(executor, remind_at)
-        proposal_id = proposal.content.split("`")[1]
-
-        results = await asyncio.gather(
-            *(
-                self._confirm(executor, proposal_id)
-                for _ in range(2)
-            ),
-            return_exceptions=True,
-        )
-
-        self.assertEqual(1, sum(isinstance(result, ActionConfirmationError) for result in results))
-        self.assertEqual(1, len(reminder_service.created))
-
     async def test_reminder_revalidates_time_and_channel_permissions(self) -> None:
         for expired, revoke_permission in ((True, False), (False, True)):
             with self.subTest(expired=expired, revoke_permission=revoke_permission):
                 channel = _FakeSendChannel(guild_id=7)
-                database = _FakeActionDatabase()
                 reminder_service = _FakeReminderService()
-                executor = self._build_executor(
-                    channel,
-                    database=database,
-                    memory_service=_FakeActionMemoryService(),
-                    reminder_service=reminder_service,
-                )
-                remind_at = datetime.now(timezone.utc) + timedelta(hours=2)
-                proposal = await executor.execute(
-                    tool_name=CREATE_REMINDER_TOOL_NAME,
-                    arguments=(
-                        '{"message":"check NVDA","remind_at":"'
-                        + remind_at.isoformat()
-                        + '"}'
-                    ),
-                    guild_id=7,
-                    channel_id=99,
-                    user_id=1,
-                    source_message_id=55,
-                )
-                proposal_id = proposal.content.split("`")[1]
+                executor = self._build_reminder_executor(channel, reminder_service)
+                proposal_id = _proposal_id(await self._propose_reminder(executor, _in_two_hours()))
                 stored = executor.actions.action_confirmations._proposals[proposal_id]
                 if expired:
                     executor.actions.action_confirmations._proposals[proposal_id] = replace(
@@ -961,6 +858,57 @@ class _FakeTavilyClient:
         )
 
 
+_FRESH_FINANCE = {"depths": ["basic"], "topics": ["finance"], "time_ranges": ["week"]}
+
+# (case name, arguments, expected recorded Tavily call attributes, expected execution metrics)
+WEB_SEARCH_ROUTING_CASES = (
+    (
+        "ordinary_query_keeps_client_default_depth",
+        '{"query":"best mechanical keyboard switches"}',
+        {"depths": [None]},
+        {},
+    ),
+    (
+        "local_language_country_boost",
+        '{"queries":["沈阳 暴雨 内涝"],"topic":"general","time_range":"week","country":"china"}',
+        {"countries": ["china"], "topics": ["general"]},
+        {"web_search_country": "china"},
+    ),
+    ("ticker_uses_fresh_finance", '{"query":"SPCX ticker SpaceX stock"}', _FRESH_FINANCE, {}),
+    (
+        "valuation_uses_fresh_finance",
+        '{"query":"SpaceX and Tesla combined valuation market cap"}',
+        _FRESH_FINANCE,
+        {},
+    ),
+    (
+        "historical_market_year_has_no_freshness",
+        '{"queries":["Tesla market cap in 2020"],"topic":null,"time_range":null}',
+        {"depths": ["basic"], "topics": ["finance"], "time_ranges": [None]},
+        {},
+    ),
+    (
+        "historical_intent_has_no_freshness",
+        '{"queries":["historical SpaceX stock valuation"],"topic":null,"time_range":null}',
+        {"topics": ["finance"], "time_ranges": [None]},
+        {},
+    ),
+    (
+        "relative_history_has_no_freshness",
+        '{"queries":["Tesla stock valuation five years ago versus the past 3 years"],'
+        '"topic":null,"time_range":null}',
+        {"topics": ["finance"], "time_ranges": [None]},
+        {},
+    ),
+    (
+        "model_selected_freshness_is_honored",
+        '{"query":"Palworld 1.0 status July 2026","topic":"news","time_range":"month"}',
+        {"depths": ["basic"], "topics": ["news"], "time_ranges": ["month"]},
+        {"web_search_topic": "news", "web_search_time_range": "month"},
+    ),
+)
+
+
 class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
     async def _search(self, executor, arguments):
         return await executor.execute(
@@ -990,98 +938,18 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Tavily web results for: NVDA earnings", execution.content)
         self.assertIn("Tavily web results for: AMD earnings", execution.content)
 
-    async def test_execute_web_search_keeps_ordinary_queries_ultra_fast(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
+    async def test_execute_web_search_routes_depth_topic_freshness_and_country(self) -> None:
+        for name, arguments, expected_calls, expected_metrics in WEB_SEARCH_ROUTING_CASES:
+            with self.subTest(case=name):
+                tavily_client = _FakeTavilyClient()
+                executor = self._build_executor(tavily_client)
 
-        await self._search(executor, '{"query":"best mechanical keyboard switches"}')
+                execution = await self._search(executor, arguments)
 
-        self.assertEqual(tavily_client.depths, [None])
-
-    async def test_execute_web_search_passes_country_boost_for_local_language_query(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        execution = await self._search(executor, (
-                '{"queries":["沈阳 暴雨 内涝"],"topic":"general",'
-                '"time_range":"week","country":"china"}'
-            ))
-
-        self.assertEqual(tavily_client.countries, ["china"])
-        self.assertEqual(tavily_client.topics, ["general"])
-        self.assertEqual(execution.metrics["web_search_country"], "china")
-
-    async def test_execute_web_search_uses_fresh_finance_search_for_tickers(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        await self._search(executor, '{"query":"SPCX ticker SpaceX stock"}')
-
-        self.assertEqual(tavily_client.depths, ["basic"])
-        self.assertEqual(tavily_client.topics, ["finance"])
-        self.assertEqual(tavily_client.time_ranges, ["week"])
-
-    async def test_execute_web_search_uses_fresh_finance_search_for_valuation_queries(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        await self._search(executor, '{"query":"SpaceX and Tesla combined valuation market cap"}')
-
-        self.assertEqual(tavily_client.depths, ["basic"])
-        self.assertEqual(tavily_client.topics, ["finance"])
-        self.assertEqual(tavily_client.time_ranges, ["week"])
-
-    async def test_execute_web_search_does_not_apply_freshness_to_historical_market_query(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        await self._search(executor, (
-                '{"queries":["Tesla market cap in 2020"],'
-                '"topic":null,"time_range":null}'
-            ))
-
-        self.assertEqual(tavily_client.depths, ["basic"])
-        self.assertEqual(tavily_client.topics, ["finance"])
-        self.assertEqual(tavily_client.time_ranges, [None])
-
-    async def test_execute_web_search_does_not_apply_freshness_to_historical_intent(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        await self._search(executor, (
-                '{"queries":["historical SpaceX stock valuation"],'
-                '"topic":null,"time_range":null}'
-            ))
-
-        self.assertEqual(tavily_client.topics, ["finance"])
-        self.assertEqual(tavily_client.time_ranges, [None])
-
-    async def test_execute_web_search_does_not_apply_freshness_to_relative_history(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        await self._search(executor, (
-                '{"queries":["Tesla stock valuation five years ago versus the past 3 years"],'
-                '"topic":null,"time_range":null}'
-            ))
-
-        self.assertEqual(tavily_client.topics, ["finance"])
-        self.assertEqual(tavily_client.time_ranges, [None])
-
-    async def test_execute_web_search_honors_model_selected_freshness(self) -> None:
-        tavily_client = _FakeTavilyClient()
-        executor = self._build_executor(tavily_client)
-
-        execution = await self._search(executor, (
-                '{"query":"Palworld 1.0 status July 2026",'
-                '"topic":"news","time_range":"month"}'
-            ))
-
-        self.assertEqual(tavily_client.depths, ["basic"])
-        self.assertEqual(tavily_client.topics, ["news"])
-        self.assertEqual(tavily_client.time_ranges, ["month"])
-        self.assertEqual(execution.metrics["web_search_topic"], "news")
-        self.assertEqual(execution.metrics["web_search_time_range"], "month")
+                for attribute, expected in expected_calls.items():
+                    self.assertEqual(expected, getattr(tavily_client, attribute), attribute)
+                for metric, expected in expected_metrics.items():
+                    self.assertEqual(expected, execution.metrics[metric], metric)
 
     async def test_execute_web_search_runs_batch_queries_concurrently(self) -> None:
         tavily_client = _FakeTavilyClient(delay_seconds=0.05)

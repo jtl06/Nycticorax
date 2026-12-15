@@ -24,12 +24,11 @@ class MaintenanceModeTests(unittest.IsolatedAsyncioTestCase):
 
 class MainStartupRetryTests(unittest.TestCase):
     def test_compute_backoff_grows_then_caps(self) -> None:
-        self.assertEqual(compute_discord_start_backoff_seconds(1), 15)
-        self.assertEqual(compute_discord_start_backoff_seconds(2), 30)
-        self.assertEqual(compute_discord_start_backoff_seconds(3), 60)
-        self.assertEqual(compute_discord_start_backoff_seconds(10), 300)
+        for attempt, expected in ((1, 15), (2, 30), (3, 60), (10, 300)):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(compute_discord_start_backoff_seconds(attempt), expected)
 
-    def test_retryable_discord_start_error_detects_cloudflare_1015(self) -> None:
+    def test_retryable_discord_start_error_classification(self) -> None:
         class FakeDiscordHTTPException(Exception):
             def __init__(self) -> None:
                 self.status = 429
@@ -37,11 +36,13 @@ class MainStartupRetryTests(unittest.TestCase):
             def __str__(self) -> str:
                 return "Access denied | discord.com used Cloudflare to restrict access | Error 1015"
 
-        exc = FakeDiscordHTTPException()
-        self.assertTrue(is_retryable_discord_start_error(exc))
-
-    def test_retryable_discord_start_error_rejects_non_http_exception(self) -> None:
-        self.assertFalse(is_retryable_discord_start_error(RuntimeError("boom")))
+        cases: tuple[tuple[str, Exception, bool], ...] = (
+            ("cloudflare 1015 is retryable", FakeDiscordHTTPException(), True),
+            ("non-http exception is not retryable", RuntimeError("boom"), False),
+        )
+        for name, exc, expected in cases:
+            with self.subTest(case=name):
+                self.assertIs(is_retryable_discord_start_error(exc), expected)
 
 
 if __name__ == "__main__":

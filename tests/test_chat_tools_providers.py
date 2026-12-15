@@ -152,6 +152,13 @@ class _FakeTranscriptSummaryLLM:
         )
 
 
+async def _execute_direct(executor: ChatToolExecutor, tool_name: str, arguments: str):  # type: ignore[no-untyped-def]
+    return await executor.execute(
+        tool_name=tool_name, arguments=arguments,
+        guild_id=None, channel_id=None, user_id=1, source_message_id=None,
+    )
+
+
 class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
     def _build_executor(
         self,
@@ -164,10 +171,9 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_single_stock_quote_surfaces_provider_error_without_symbol_lookup_retry(self) -> None:
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_error = Exception("placeholder")
         from nycti.twelvedata.models import TwelveDataHTTPError
 
+        market_data_client = _FakeMarketDataClient()
         market_data_client.quote_error = TwelveDataHTTPError("API key is invalid.")
         executor = self._build_executor(market_data_client)
 
@@ -196,14 +202,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = self._build_executor(market_data_client, yahoo_finance_client)
 
-        execution = await executor.execute(
-            tool_name=STOCK_QUOTE_TOOL_NAME,
-            arguments='{"symbols":["NVDA"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["NVDA"]}')
 
         self.assertEqual(ToolStatus.OK, execution.status)
         self.assertEqual(1, execution.metrics["stock_quote_success_symbol_count"])
@@ -233,14 +232,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = self._build_executor(market_data_client, yahoo_finance_client)
 
-        execution = await executor.execute(
-            tool_name=STOCK_QUOTE_TOOL_NAME,
-            arguments='{"symbols":["NVDA"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["NVDA"]}')
 
         self.assertEqual(ToolStatus.OK, execution.status)
         self.assertEqual(1, execution.metrics["stock_quote_success_symbol_count"])
@@ -288,17 +280,11 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
             previous_close=5200.00,
             change=34.12,
             percent_change=0.66,
+            is_market_open=False,
         )
         executor = self._build_executor(market_data_client)
 
-        execution = await executor.execute(
-            tool_name=STOCK_QUOTE_TOOL_NAME,
-            arguments='{"symbols":["SPX","ES"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-        )
+        execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["SPX","ES"]}')
 
         self.assertEqual(execution.metrics["stock_quote_count"], 1)
         self.assertEqual(execution.metrics["stock_quote_symbol_count"], 2)
@@ -519,13 +505,8 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = self._build_executor(market_data_client)
 
-        execution = await executor.execute(
-            tool_name=PRICE_HISTORY_TOOL_NAME,
-            arguments='{"symbol":"SPY","interval":"1day","outputsize":5}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
+        execution = await _execute_direct(
+            executor, PRICE_HISTORY_TOOL_NAME, '{"symbol":"SPY","interval":"1day","outputsize":5}'
         )
 
         self.assertEqual(execution.metrics["price_history_count"], 1)
@@ -556,13 +537,10 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = self._build_executor(market_data_client)
 
-        execution = await executor.execute(
-            tool_name=PRICE_HISTORY_TOOL_NAME,
-            arguments='{"symbol":"INTC","mode":"extrema","interval":null,"outputsize":null,"start_date":null,"end_date":null}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
+        execution = await _execute_direct(
+            executor,
+            PRICE_HISTORY_TOOL_NAME,
+            '{"symbol":"INTC","mode":"extrema","interval":null,"outputsize":null,"start_date":null,"end_date":null}',
         )
 
         self.assertEqual(execution.status, ToolStatus.OK)

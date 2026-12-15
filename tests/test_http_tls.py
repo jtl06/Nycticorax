@@ -27,12 +27,16 @@ class PortableTLSOpenerTests(unittest.TestCase):
             barrier.wait(timeout=2)
             return http_tls.http_ssl_context()
 
-        with patch.object(http_tls.ssl, "create_default_context", side_effect=create) as factory:
+        with (
+            patch.object(http_tls.ssl, "create_default_context", side_effect=create) as factory,
+            patch.object(http_tls.certifi, "where", return_value="/certifi/ca.pem"),
+        ):
             with ThreadPoolExecutor(max_workers=12) as executor:
                 contexts = list(executor.map(acquire, range(12)))
         factory.assert_called_once_with()
         self.assertTrue(all(context is contexts[0] for context in contexts))
-        contexts[0].load_verify_locations.assert_called_once()
+        # The single platform trust store is augmented with certifi exactly once.
+        contexts[0].load_verify_locations.assert_called_once_with(cafile="/certifi/ca.pem")
 
     def test_failed_initialization_releases_lock_and_can_retry(self) -> None:
         context = Mock()
@@ -40,18 +44,6 @@ class PortableTLSOpenerTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 http_tls.http_ssl_context()
             self.assertIs(context, http_tls.http_ssl_context())
-
-    def test_augments_platform_trust_with_certifi(self) -> None:
-        context = Mock()
-        with (
-            patch.object(http_tls.ssl, "create_default_context", return_value=context) as create,
-            patch.object(http_tls.certifi, "where", return_value="/certifi/ca.pem"),
-        ):
-            result = http_tls.http_ssl_context()
-
-        self.assertIs(context, result)
-        create.assert_called_once_with()
-        context.load_verify_locations.assert_called_once_with(cafile="/certifi/ca.pem")
 
     def test_urlopen_uses_cached_merged_context(self) -> None:
         context = Mock()

@@ -39,9 +39,13 @@ class ProfileCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_cannot_enable_or_share_another_members_memory(self):
         self.bot.settings.discord_admin_user_id = self.interaction.user.id
-        for action in ({"enable": True}, {"memory_id": 1, "visibility": "guild_shared"}):
-            await self.commands["memory"](self.interaction, userid="2", **action)
-            self.assertTrue(self.interaction.response.send_message.await_args.kwargs["ephemeral"])
+        for name, action in (
+            ("enable", {"enable": True}),
+            ("share", {"memory_id": 1, "visibility": "guild_shared"}),
+        ):
+            with self.subTest(name):
+                await self.commands["memory"](self.interaction, userid="2", **action)
+                self.assertTrue(self.interaction.response.send_message.await_args.kwargs["ephemeral"])
         self.session.commit.assert_not_awaited()
 
     async def test_non_owner_cannot_edit_someone_elses_profile(self):

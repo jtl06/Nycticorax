@@ -106,32 +106,24 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertTrue(GUILD_TOOL_NAMES.issubset(ordinary))
         self.assertTrue(GUILD_TOOL_NAMES.isdisjoint(direct_message))
 
-    def test_ambiguous_callback_does_not_regex_route_from_recent_context(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="finish",
-            context_text="MemberB: stocks\nNycti: Which stocks should I check?",
-            guild_id=1,
+    def test_answer_plan_does_not_promote_from_context_or_irrelevant_cues(self) -> None:
+        # (case name, request text, context text or None when omitted)
+        cases = (
+            (
+                "ambiguous_callback_not_regex_routed_from_context",
+                "finish",
+                "MemberB: stocks\nNycti: Which stocks should I check?",
+            ),
+            ("quick_social_reply_ignores_old_grounding_hints", "thanks", "Nycti: NVDA stock is up today."),
+            ("empty_context_sentinel_does_not_promote_web", "Give him one playful line.", "(no recent context)"),
+            ("explicit_ticker_stock_now_omits_url_promotion", "ACME stock now?", None),
         )
+        for name, request_text, context_text in cases:
+            with self.subTest(case=name):
+                options = {} if context_text is None else {"context_text": context_text}
+                plan, _ = select_answer_plan(request_text=request_text, guild_id=1, **options)
 
-        self.assertEqual((), plan.promoted_tool_names)
-
-    def test_quick_social_reply_does_not_inherit_old_grounding_hints(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="thanks",
-            context_text="Nycti: NVDA stock is up today.",
-            guild_id=1,
-        )
-
-        self.assertEqual((), plan.promoted_tool_names)
-
-    def test_empty_recent_context_sentinel_does_not_promote_web(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="Give him one playful line.",
-            context_text="(no recent context)",
-            guild_id=1,
-        )
-
-        self.assertEqual((), plan.promoted_tool_names)
+                self.assertEqual((), plan.promoted_tool_names)
 
     def test_tool_guidance_allows_natural_response_feedback(self) -> None:
         guidance = format_available_tool_guidance(available_tool_names={"report_issue"})
@@ -262,14 +254,6 @@ class ToolRegistryTests(unittest.TestCase):
             used_tool_names={"web"},
         )
         self.assertIsNone(earnings)
-
-    def test_explicit_ticker_stock_now_omits_irrelevant_url_promotion(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="ACME stock now?",
-            guild_id=1,
-        )
-
-        self.assertEqual((), plan.promoted_tool_names)
 
     def test_quote_recovery_resolves_company_name_before_guessing_ticker(self) -> None:
         prompt = quote_verification_prompt_for_price_answer(

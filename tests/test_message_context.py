@@ -119,6 +119,10 @@ class _FakeBot:
         return self.channels.get(channel_id)
 
 
+def _author(name: str = "MemberC") -> SimpleNamespace:
+    return SimpleNamespace(display_name=name)
+
+
 class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
     def test_public_report_symbols_survive_truncation_only_for_own_bot(self):
         report = SimpleNamespace(content="Quotes (overnight):\n" + "\n".join(
@@ -151,149 +155,68 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([MemberA, MemberC], collect_message_members(messages))
 
-    def test_clean_trigger_content_removes_bot_mentions(self) -> None:
-        message = SimpleNamespace(content="<@123> hey <@!123> can you check this", mentions=[])
-        self.assertEqual(
-            clean_trigger_content(message, bot_user_id=123),
-            "hey can you check this",
-        )
+    def test_clean_trigger_content(self) -> None:
+        cases = [
+            ("removes_bot_mentions", "<@123> hey <@!123> can you check this", [], {"bot_user_id": 123},
+             "hey can you check this"),
+            ("removes_named_trigger_word", "nycti, can you check this", [], {"bot_user_id": None},
+             "can you check this"),
+            ("preserves_name_when_subject", "What does Nycti mean?", [],
+             {"bot_user_id": None, "strip_invocation_name": False}, "What does Nycti mean?"),
+            ("only_removes_leading_named_invocation", "Hey Nycti, what does Nycti mean?", [],
+             {"bot_user_id": None}, "what does Nycti mean?"),
+            ("handles_punctuated_bot_mentions", "<@123>, what does Nycti mean?", [],
+             {"bot_user_id": 123, "strip_invocation_name": False}, "what does Nycti mean?"),
+            ("expands_other_user_mentions", "<@123> what about <@456>",
+             [SimpleNamespace(id=123, display_name="Nycti"), SimpleNamespace(id=456, display_name="MemberB")],
+             {"bot_user_id": 123}, "what about @MemberB (user_id=456)"),
+        ]
+        for name, content, mentions, options, expected in cases:
+            with self.subTest(name):
+                message = SimpleNamespace(content=content, mentions=mentions)
+                self.assertEqual(clean_trigger_content(message, **options), expected)
 
-    def test_clean_trigger_content_removes_named_trigger_word(self) -> None:
-        message = SimpleNamespace(content="nycti, can you check this", mentions=[])
-        self.assertEqual(
-            clean_trigger_content(message, bot_user_id=None),
-            "can you check this",
-        )
+    def test_message_has_visible_content_accepts_non_text_messages(self) -> None:
+        cases = [
+            ("attachment_only", SimpleNamespace(content="   ", attachments=[SimpleNamespace()])),
+            ("embed_only", SimpleNamespace(
+                content="   ", attachments=[],
+                embeds=[SimpleNamespace(title="NVDA Earnings", description="Beat and raise")])),
+        ]
+        for name, message in cases:
+            with self.subTest(name):
+                self.assertTrue(message_has_visible_content(message))
 
-    def test_clean_trigger_content_preserves_name_when_it_is_the_subject(self) -> None:
-        message = SimpleNamespace(content="What does Nycti mean?", mentions=[])
-
-        self.assertEqual(
-            clean_trigger_content(
-                message,
-                bot_user_id=None,
-                strip_invocation_name=False,
-            ),
-            "What does Nycti mean?",
-        )
-
-    def test_clean_trigger_content_only_removes_leading_named_invocation(self) -> None:
-        message = SimpleNamespace(
-            content="Hey Nycti, what does Nycti mean?",
-            mentions=[],
-        )
-
-        self.assertEqual(
-            clean_trigger_content(message, bot_user_id=None),
-            "what does Nycti mean?",
-        )
-
-    def test_clean_trigger_content_handles_punctuated_bot_mentions(self) -> None:
-        message = SimpleNamespace(content="<@123>, what does Nycti mean?", mentions=[])
-
-        self.assertEqual(
-            clean_trigger_content(
-                message,
-                bot_user_id=123,
-                strip_invocation_name=False,
-            ),
-            "what does Nycti mean?",
-        )
-
-    def test_clean_trigger_content_expands_other_user_mentions(self) -> None:
-        message = SimpleNamespace(
-            content="<@123> what about <@456>",
-            mentions=[
-                SimpleNamespace(id=123, display_name="Nycti"),
-                SimpleNamespace(id=456, display_name="MemberB"),
-            ],
-        )
-        self.assertEqual(
-            clean_trigger_content(message, bot_user_id=123),
-            "what about @MemberB (user_id=456)",
-        )
-
-    def test_message_has_visible_content_accepts_attachment_only_messages(self) -> None:
-        message = SimpleNamespace(content="   ", attachments=[SimpleNamespace()])
-        self.assertTrue(message_has_visible_content(message))
-
-    def test_message_has_visible_content_accepts_embed_only_messages(self) -> None:
-        message = SimpleNamespace(
-            content="   ",
-            attachments=[],
-            embeds=[SimpleNamespace(title="NVDA Earnings", description="Beat and raise")],
-        )
-        self.assertTrue(message_has_visible_content(message))
-
-    def test_format_message_line_uses_attachment_placeholder_when_text_is_empty(self) -> None:
-        message = SimpleNamespace(
-            content="",
-            attachments=[SimpleNamespace(), SimpleNamespace()],
-            author=SimpleNamespace(display_name="MemberC"),
-        )
-        self.assertEqual(format_message_line(message), "MemberC: [2 attachment(s)]")
-
-    def test_format_message_line_uses_embed_preview_when_text_is_empty(self) -> None:
-        message = SimpleNamespace(
-            content="",
-            attachments=[],
-            embeds=[
-                SimpleNamespace(
-                    title="SPX Update",
-                    description="Index closes higher",
-                    provider=SimpleNamespace(name="Bloomberg"),
-                )
-            ],
-            author=SimpleNamespace(display_name="MemberC"),
-        )
-        self.assertEqual(
-            format_message_line(message),
-            "MemberC: [embed: Bloomberg: SPX Update — Index closes higher]",
-        )
-
-    def test_format_message_line_appends_embed_preview_to_text(self) -> None:
-        message = SimpleNamespace(
-            content="check this link",
-            attachments=[],
-            embeds=[SimpleNamespace(title="Cartier Tank", description="Product page")],
-            author=SimpleNamespace(display_name="MemberC"),
-        )
-        self.assertEqual(
-            format_message_line(message),
-            "MemberC: check this link [embed: Cartier Tank — Product page]",
-        )
-
-    def test_format_message_line_can_include_timestamp(self) -> None:
-        message = SimpleNamespace(
-            content="check this",
-            attachments=[],
-            author=SimpleNamespace(display_name="MemberC"),
-            created_at=datetime(2026, 4, 12, 21, 5, tzinfo=timezone.utc),
-        )
-        self.assertEqual(
-            format_message_line(message, include_timestamp=True),
-            "[2026-04-12 21:05 UTC] MemberC: check this",
-        )
-
-    def test_format_message_line_expands_user_mentions(self) -> None:
-        message = SimpleNamespace(
-            content="replying to <@!456>",
-            attachments=[],
-            mentions=[SimpleNamespace(id=456, display_name="MemberB")],
-            author=SimpleNamespace(display_name="MemberC"),
-        )
-        self.assertEqual(
-            format_message_line(message),
-            "MemberC: replying to @MemberB (user_id=456)",
-        )
+    def test_format_message_line_rendering(self) -> None:
+        cases = [
+            ("attachment_placeholder_when_text_empty",
+             lambda: SimpleNamespace(content="", attachments=[SimpleNamespace(), SimpleNamespace()],
+                                     author=_author()),
+             {}, "MemberC: [2 attachment(s)]"),
+            ("embed_preview_when_text_empty",
+             lambda: SimpleNamespace(content="", attachments=[], author=_author(), embeds=[SimpleNamespace(
+                 title="SPX Update", description="Index closes higher",
+                 provider=SimpleNamespace(name="Bloomberg"))]),
+             {}, "MemberC: [embed: Bloomberg: SPX Update — Index closes higher]"),
+            ("appends_embed_preview_to_text",
+             lambda: SimpleNamespace(content="check this link", attachments=[], author=_author(),
+                                     embeds=[SimpleNamespace(title="Cartier Tank", description="Product page")]),
+             {}, "MemberC: check this link [embed: Cartier Tank — Product page]"),
+            ("includes_timestamp",
+             lambda: SimpleNamespace(content="check this", attachments=[], author=_author(),
+                                     created_at=datetime(2026, 4, 12, 21, 5, tzinfo=timezone.utc)),
+             {"include_timestamp": True}, "[2026-04-12 21:05 UTC] MemberC: check this"),
+            ("expands_user_mentions",
+             lambda: SimpleNamespace(content="replying to <@!456>", attachments=[], author=_author(),
+                                     mentions=[SimpleNamespace(id=456, display_name="MemberB")]),
+             {}, "MemberC: replying to @MemberB (user_id=456)"),
+        ]
+        for name, build, options, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(format_message_line(build(), **options), expected)
 
     def test_format_message_line_caps_content_text_to_280_chars_by_default(self) -> None:
-        message = SimpleNamespace(
-            content="x" * 320,
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="MemberC"),
-        )
+        message = SimpleNamespace(content="x" * 320, attachments=[], mentions=[], author=_author())
         rendered = format_message_line(message)
         self.assertTrue(rendered.startswith("MemberC: "))
         content = rendered.split("MemberC: ", 1)[1]
@@ -308,21 +231,13 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rendered, "cc @Garrett (user_id=456)")
 
     def test_dedupe_lines_preserves_order(self) -> None:
-        self.assertEqual(
-            dedupe_lines(["a", "b", "a", "c", "b"]),
-            ["a", "b", "c"],
-        )
+        self.assertEqual(dedupe_lines(["a", "b", "a", "c", "b"]), ["a", "b", "c"])
 
     def test_image_refs_for_message_labels_sources(self) -> None:
         message = SimpleNamespace(
-            attachments=[
-                SimpleNamespace(
-                    content_type="image/png",
-                    filename="chart.png",
-                    url="https://cdn.example.com/chart.png",
-                )
-            ],
-            author=SimpleNamespace(display_name="MemberC"),
+            attachments=[SimpleNamespace(content_type="image/png", filename="chart.png",
+                                         url="https://cdn.example.com/chart.png")],
+            author=_author(),
         )
         self.assertEqual(
             image_refs_for_message(message, label="current message", image_limit=3),
@@ -368,43 +283,21 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
     async def test_build_message_context_keeps_reply_chain_within_limit(self) -> None:
         base_time = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
         history_messages = [
-            SimpleNamespace(
-                id=index,
-                content=f"history {index}",
-                attachments=[],
-                mentions=[],
-                author=SimpleNamespace(display_name=f"user{index}"),
-                created_at=base_time,
-            )
+            SimpleNamespace(id=index, content=f"history {index}", attachments=[], mentions=[],
+                            author=_author(f"user{index}"), created_at=base_time)
             for index in range(10, 16)
         ]
-        replied_to = SimpleNamespace(
-            id=1,
-            content="important older point",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="MemberB"),
-            created_at=base_time,
-            reference=None,
-        )
+        replied_to = SimpleNamespace(id=1, content="important older point", attachments=[], mentions=[],
+                                     author=_author("MemberB"), created_at=base_time, reference=None)
         current_message = SimpleNamespace(
-            id=99,
-            content="<@123> reply here",
-            attachments=[],
-            mentions=[SimpleNamespace(id=123, display_name="Nycti")],
-            author=SimpleNamespace(display_name="MemberC"),
-            created_at=base_time,
-            reference=SimpleNamespace(message_id=1, resolved=replied_to),
-            guild=None,
+            id=99, content="<@123> reply here", attachments=[],
+            mentions=[SimpleNamespace(id=123, display_name="Nycti")], author=_author(), created_at=base_time,
+            reference=SimpleNamespace(message_id=1, resolved=replied_to), guild=None,
         )
         current_message.channel = _FakeHistoryChannel(history_messages, resolved_messages={1: replied_to})
         collector = MessageContextCollector(
-            bot=SimpleNamespace(),
-            channel_context_limit=4,
-            max_reply_chain_depth=1,
-            max_linked_message_count=0,
-            max_context_image_count=0,
-            anchor_context_per_side=1,
+            bot=SimpleNamespace(), channel_context_limit=4, max_reply_chain_depth=1,
+            max_linked_message_count=0, max_context_image_count=0, anchor_context_per_side=1,
         )
 
         context_lines, image_urls, image_context_lines = await collector.build_message_context(current_message)
@@ -416,68 +309,37 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image_context_lines, [])
 
     async def test_build_message_context_records_non_overlapping_stage_timings(self) -> None:
-        current_time = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
         current_message = SimpleNamespace(
-            id=99,
-            content="<@123> profile this request",
-            attachments=[],
-            embeds=[],
-            mentions=[],
+            id=99, content="<@123> profile this request", attachments=[], embeds=[], mentions=[],
             author=SimpleNamespace(id=7, display_name="MemberC"),
-            created_at=current_time,
-            reference=None,
-            guild=None,
+            created_at=datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc), reference=None, guild=None,
         )
         current_message.channel = _FakeHistoryChannel([])
         collector = MessageContextCollector(
-            bot=SimpleNamespace(cached_messages=[]),
-            channel_context_limit=4,
-            max_reply_chain_depth=1,
-            max_linked_message_count=1,
-            max_context_image_count=1,
-            anchor_context_per_side=1,
+            bot=SimpleNamespace(cached_messages=[]), channel_context_limit=4, max_reply_chain_depth=1,
+            max_linked_message_count=1, max_context_image_count=1, anchor_context_per_side=1,
         )
         timings: dict[str, int] = {}
 
-        await collector.build_message_context_with_members(
-            current_message,
-            timing_metrics=timings,
-        )
+        await collector.build_message_context_with_members(current_message, timing_metrics=timings)
 
-        expected = {
-            "ctx_recent_ms",
-            "ctx_reply_ms",
-            "ctx_links_ms",
-            "ctx_anchor_ms",
-            "ctx_msg_format_ms",
-            "ctx_discord_ms",
-        }
+        expected = {"ctx_recent_ms", "ctx_reply_ms", "ctx_links_ms", "ctx_anchor_ms",
+                    "ctx_msg_format_ms", "ctx_discord_ms"}
         self.assertTrue(expected <= timings.keys())
         self.assertTrue(all(timings[key] >= 0 for key in expected))
 
     async def test_recent_history_and_reply_chain_start_concurrently(self) -> None:
         history_started = asyncio.Event()
         reply_started = asyncio.Event()
-        current_time = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
         current_message = SimpleNamespace(
-            id=99,
-            content="current ask",
-            attachments=[],
-            embeds=[],
-            mentions=[],
+            id=99, content="current ask", attachments=[], embeds=[], mentions=[],
             author=SimpleNamespace(id=7, display_name="MemberC"),
-            created_at=current_time,
-            reference=None,
-            guild=None,
-            channel=SimpleNamespace(),
+            created_at=datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc),
+            reference=None, guild=None, channel=SimpleNamespace(),
         )
         collector = MessageContextCollector(
-            bot=SimpleNamespace(cached_messages=[]),
-            channel_context_limit=4,
-            max_reply_chain_depth=1,
-            max_linked_message_count=0,
-            max_context_image_count=0,
-            anchor_context_per_side=0,
+            bot=SimpleNamespace(cached_messages=[]), channel_context_limit=4, max_reply_chain_depth=1,
+            max_linked_message_count=0, max_context_image_count=0, anchor_context_per_side=0,
         )
 
         async def fetch_history(_channel, *, before):  # type: ignore[no-untyped-def]
@@ -494,8 +356,7 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         collector._collect_reply_chain_messages = fetch_reply_chain  # type: ignore[method-assign]
 
         context_lines, _, _, _ = await asyncio.wait_for(
-            collector.build_message_context_with_members(current_message),
-            timeout=2,
+            collector.build_message_context_with_members(current_message), timeout=2,
         )
 
         self.assertTrue(history_started.is_set())
@@ -503,41 +364,21 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("current ask" in line for line in context_lines))
 
     async def test_build_message_context_omits_recent_timestamps_and_skips_older_than_24h(self) -> None:
-        current_time = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        old_message = SimpleNamespace(
-            id=1,
-            content="old context",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="old"),
-            created_at=datetime(2026, 4, 10, 19, 59, tzinfo=timezone.utc),
-        )
-        recent_message = SimpleNamespace(
-            id=2,
-            content="recent context",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="recent"),
-            created_at=datetime(2026, 4, 12, 19, 30, tzinfo=timezone.utc),
-        )
+        old_message = SimpleNamespace(id=1, content="old context", attachments=[], mentions=[],
+                                      author=_author("old"),
+                                      created_at=datetime(2026, 4, 10, 19, 59, tzinfo=timezone.utc))
+        recent_message = SimpleNamespace(id=2, content="recent context", attachments=[], mentions=[],
+                                         author=_author("recent"),
+                                         created_at=datetime(2026, 4, 12, 19, 30, tzinfo=timezone.utc))
         current_message = SimpleNamespace(
-            id=3,
-            content="<@123> current ask",
-            attachments=[],
-            mentions=[SimpleNamespace(id=123, display_name="Nycti")],
-            author=SimpleNamespace(display_name="MemberC"),
-            created_at=current_time,
-            reference=None,
-            guild=None,
+            id=3, content="<@123> current ask", attachments=[],
+            mentions=[SimpleNamespace(id=123, display_name="Nycti")], author=_author(),
+            created_at=datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc), reference=None, guild=None,
         )
         current_message.channel = _FakeHistoryChannel([old_message, recent_message])
         collector = MessageContextCollector(
-            bot=SimpleNamespace(),
-            channel_context_limit=5,
-            max_reply_chain_depth=0,
-            max_linked_message_count=0,
-            max_context_image_count=0,
-            anchor_context_per_side=0,
+            bot=SimpleNamespace(), channel_context_limit=5, max_reply_chain_depth=0,
+            max_linked_message_count=0, max_context_image_count=0, anchor_context_per_side=0,
         )
 
         context_lines, _, _ = await collector.build_message_context(current_message)
@@ -548,66 +389,24 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_build_message_context_includes_anchor_neighbor_lines(self) -> None:
         base_time = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        anchor_before = SimpleNamespace(
-            id=40,
-            content="context before anchor",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="MemberA"),
-            created_at=base_time,
-        )
-        anchor = SimpleNamespace(
-            id=41,
-            content="main anchor message",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="MemberB"),
-            created_at=base_time,
-            reference=None,
-        )
-        anchor_after = SimpleNamespace(
-            id=42,
-            content="context after anchor",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="MemberC"),
-            created_at=base_time,
-        )
-        recent_1 = SimpleNamespace(
-            id=90,
-            content="recent one",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="joe"),
-            created_at=base_time,
-        )
-        recent_2 = SimpleNamespace(
-            id=91,
-            content="recent two",
-            attachments=[],
-            mentions=[],
-            author=SimpleNamespace(display_name="joe"),
-            created_at=base_time,
-        )
-        channel = _FakeHistoryChannel([anchor_before, anchor, anchor_after, recent_1, recent_2], resolved_messages={41: anchor})
+
+        def plain(message_id, content, name, **extra):
+            return SimpleNamespace(id=message_id, content=content, attachments=[], mentions=[],
+                                   author=_author(name), created_at=base_time, **extra)
+
+        anchor = plain(41, "main anchor message", "MemberB", reference=None)
+        channel = _FakeHistoryChannel([
+            plain(40, "context before anchor", "MemberA"), anchor, plain(42, "context after anchor", "MemberC"),
+            plain(90, "recent one", "joe"), plain(91, "recent two", "joe"),
+        ], resolved_messages={41: anchor})
         current_message = SimpleNamespace(
-            id=99,
-            content="<@123> thoughts?",
-            attachments=[],
-            mentions=[SimpleNamespace(id=123, display_name="Nycti")],
-            author=SimpleNamespace(display_name="MemberC"),
-            created_at=base_time,
-            reference=SimpleNamespace(message_id=41, resolved=anchor),
-            channel=channel,
-            guild=None,
+            id=99, content="<@123> thoughts?", attachments=[],
+            mentions=[SimpleNamespace(id=123, display_name="Nycti")], author=_author(), created_at=base_time,
+            reference=SimpleNamespace(message_id=41, resolved=anchor), channel=channel, guild=None,
         )
         collector = MessageContextCollector(
-            bot=SimpleNamespace(),
-            channel_context_limit=5,
-            max_reply_chain_depth=1,
-            max_linked_message_count=0,
-            max_context_image_count=0,
-            anchor_context_per_side=1,
+            bot=SimpleNamespace(), channel_context_limit=5, max_reply_chain_depth=1,
+            max_linked_message_count=0, max_context_image_count=0, anchor_context_per_side=1,
         )
 
         context_lines, _, _ = await collector.build_message_context(current_message)
@@ -617,191 +416,123 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("anchor context" in line and "context after anchor" in line for line in context_lines))
         self.assertTrue(any("recent two" in line for line in context_lines))
 
-    async def test_recent_context_uses_full_same_channel_cache_without_history_request(self) -> None:
-        guild = SimpleNamespace(id=1)
-        other_guild = SimpleNamespace(id=2)
+    async def test_recent_context_cache_and_history_selection(self) -> None:
         now = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        channel = _FakeHistoryChannel([], channel_id=10, guild=guild)
-        other_channel = _FakeHistoryChannel([], channel_id=11, guild=guild)
-        wrong_guild_channel = _FakeHistoryChannel([], channel_id=10, guild=other_guild)
-        cached = [
-            _message(3, "third", now, channel),
-            _message(1, "first", now, channel),
-            _message(2, "second", now, channel),
-            _message(4, "too old", datetime(2026, 4, 10, 18, 0, tzinfo=timezone.utc), channel),
-            _message(5, "other channel", now, other_channel),
-            _message(6, "wrong guild", now, wrong_guild_channel),
-            _message(101, "after current", now, channel),
+
+        def full_same_channel_cache(guild):
+            channel = _FakeHistoryChannel([], channel_id=10, guild=guild)
+            other_channel = _FakeHistoryChannel([], channel_id=11, guild=guild)
+            wrong_guild_channel = _FakeHistoryChannel([], channel_id=10, guild=SimpleNamespace(id=2))
+            cached = [
+                _message(3, "third", now, channel),
+                _message(1, "first", now, channel),
+                _message(2, "second", now, channel),
+                _message(4, "too old", datetime(2026, 4, 10, 18, 0, tzinfo=timezone.utc), channel),
+                _message(5, "other channel", now, other_channel),
+                _message(6, "wrong guild", now, wrong_guild_channel),
+                _message(101, "after current", now, channel),
+            ]
+            return channel, cached
+
+        def partial_cache(guild):
+            history: list[object] = []
+            channel = _FakeHistoryChannel(history, channel_id=10, guild=guild)
+            history.extend(_message(i, name, now, channel, guild=guild)
+                           for i, name in enumerate(("first", "second", "third", "fourth"), 1))
+            return channel, [_message(5, "fifth", now, channel, guild=guild)]
+
+        def cache_overlaps_history(guild):
+            history: list[object] = []
+            channel = _FakeHistoryChannel(history, channel_id=10, guild=guild)
+            history.extend(_message(i, f"history {i}", now, channel, guild=guild) for i in range(1, 6))
+            return channel, [_message(4, "cached fourth", now, channel, guild=guild),
+                             _message(5, "cached fifth", now, channel, guild=guild)]
+
+        def history_fetch_fails(guild):
+            channel = _FakeHistoryChannel([], channel_id=10, guild=guild,
+                history_error=message_context_module.discord.HTTPException(
+                    SimpleNamespace(status=503, reason="Unavailable", headers={}), "history unavailable"))
+            return channel, [_message(5, "cached fifth", now, channel, guild=guild)]
+
+        def cache_has_no_useful_message(guild):
+            history: list[object] = []
+            channel = _FakeHistoryChannel(history, channel_id=10, guild=guild)
+            history.extend([_message(1, "first", now, channel), _message(2, "second", now, channel)])
+            other_channel = _FakeHistoryChannel([], channel_id=11, guild=guild)
+            return channel, [_message(3, "not this channel", now, other_channel)]
+
+        cases = [
+            ("full_same_channel_cache_skips_history", full_same_channel_cache, 2, [2, 3], 0, None),
+            ("partial_cache_fetches_and_merges", partial_cache, 5, [1, 2, 3, 4, 5], 1, None),
+            ("cache_overlap_deduplicated_with_history", cache_overlaps_history, 5, [1, 2, 3, 4, 5], 1,
+             ["cached fourth", "cached fifth"]),
+            ("history_failure_keeps_partial_cache", history_fetch_fails, 5, [5], 1, None),
+            ("useless_cache_falls_back_to_history", cache_has_no_useful_message, 5, [1, 2], 1, None),
         ]
-        current = _message(100, "current", now, channel, guild=guild)
-        collector = _collector(_FakeBot(cached_messages=cached), context_limit=2)
+        for name, build, limit, expected_ids, expected_history_calls, expected_tail in cases:
+            with self.subTest(name):
+                guild = SimpleNamespace(id=1)
+                channel, cached = build(guild)
+                current = _message(100, "current", now, channel, guild=guild)
+                collector = _collector(_FakeBot(cached_messages=cached), context_limit=limit)
 
-        messages = await collector._fetch_context_messages(channel, before=current)
+                messages = await collector._fetch_context_messages(channel, before=current)
 
-        self.assertEqual([2, 3], [item.id for item in messages])
-        self.assertEqual(0, channel.history_calls)
+                self.assertEqual(expected_ids, [item.id for item in messages])
+                self.assertEqual(expected_history_calls, channel.history_calls)
+                if expected_tail is not None:
+                    self.assertEqual(expected_tail, [item.content for item in messages[-len(expected_tail):]])
 
-    async def test_recent_context_fetches_and_merges_when_cache_is_partial(self) -> None:
-        guild = SimpleNamespace(id=1)
-        now = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        history_messages: list[object] = []
-        channel = _FakeHistoryChannel(history_messages, channel_id=10, guild=guild)
-        history_messages.extend([
-            _message(1, "first", now, channel, guild=guild),
-            _message(2, "second", now, channel, guild=guild),
-            _message(3, "third", now, channel, guild=guild),
-            _message(4, "fourth", now, channel, guild=guild),
-        ])
-        cached = [_message(5, "fifth", now, channel, guild=guild)]
-        current = _message(100, "current", now, channel, guild=guild)
-        collector = _collector(_FakeBot(cached_messages=cached), context_limit=5)
+    async def test_reply_resolution_prefers_client_cache_then_fetches(self) -> None:
+        for cached in (True, False):
+            with self.subTest("client_cache_hit" if cached else "cache_miss_fetches"):
+                guild = SimpleNamespace(id=1)
+                now = datetime.now(timezone.utc)
+                referenced = _message(40, "cached reply" if cached else "fetched reply", now, None, guild=guild)
+                channel = _FakeHistoryChannel([], resolved_messages={} if cached else {40: referenced},
+                                              channel_id=10, guild=guild)
+                referenced.channel = channel
+                bot = _FakeBot(cached_messages=[referenced] if cached else None)
+                current = _message(50, "reply", now, channel, guild=guild)
+                current.reference = SimpleNamespace(message_id=40, resolved=None, cached_message=None)
 
-        messages = await collector._fetch_context_messages(channel, before=current)
+                resolved = await _collector(bot)._resolve_referenced_message(current)
 
-        self.assertEqual([1, 2, 3, 4, 5], [item.id for item in messages])
-        self.assertEqual(1, channel.history_calls)
+                self.assertIs(referenced, resolved)
+                self.assertEqual(0 if cached else 1, channel.fetch_message_calls)
+                if cached:
+                    self.assertEqual([40], bot.get_message_calls)
 
-    async def test_recent_context_deduplicates_cache_overlap_with_history(self) -> None:
-        guild = SimpleNamespace(id=1)
-        now = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        history_messages: list[object] = []
-        channel = _FakeHistoryChannel(history_messages, channel_id=10, guild=guild)
-        history_messages.extend([
-            _message(message_id, f"history {message_id}", now, channel, guild=guild)
-            for message_id in range(1, 6)
-        ])
-        cached = [
-            _message(4, "cached fourth", now, channel, guild=guild),
-            _message(5, "cached fifth", now, channel, guild=guild),
+    async def test_link_resolution_checks_acl_before_cache_or_fetch(self) -> None:
+        cases = [
+            # name, view_allowed, cached, expect_resolved, expected_fetch_calls
+            ("acl_checked_then_cache_hit", True, True, True, 0),
+            ("cache_miss_fetches_message", True, False, True, 1),
+            ("requester_without_access_denied", False, True, False, 0),
         ]
-        current = _message(100, "current", now, channel, guild=guild)
-        collector = _collector(_FakeBot(cached_messages=cached), context_limit=5)
+        for name, view_allowed, cached, expect_resolved, expected_fetch_calls in cases:
+            with self.subTest(name):
+                guild = SimpleNamespace(id=1)
+                fallback = _FakeHistoryChannel([], channel_id=10, guild=guild)
+                linked = _message(80, "linked", datetime.now(timezone.utc), None, guild=guild)
+                linked_channel = _FakeHistoryChannel(
+                    [], resolved_messages={} if cached else {80: linked},
+                    channel_id=20, guild=guild, view_allowed=view_allowed,
+                )
+                linked.channel = linked_channel
+                bot = _FakeBot(cached_messages=[linked] if cached else None, channels={20: linked_channel})
 
-        messages = await collector._fetch_context_messages(channel, before=current)
+                resolved = await _collector(bot)._fetch_linked_message(
+                    guild=guild, fallback_channel=fallback, requester=SimpleNamespace(id=7),
+                    channel_id=20, message_id=80,
+                )
 
-        self.assertEqual([1, 2, 3, 4, 5], [item.id for item in messages])
-        self.assertEqual(["cached fourth", "cached fifth"], [item.content for item in messages[-2:]])
-        self.assertEqual(1, channel.history_calls)
-
-    async def test_recent_context_keeps_partial_cache_when_history_fetch_fails(self) -> None:
-        guild = SimpleNamespace(id=1)
-        now = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        channel = _FakeHistoryChannel(
-            [],
-            channel_id=10,
-            guild=guild,
-            history_error=message_context_module.discord.HTTPException(
-                SimpleNamespace(status=503, reason="Unavailable", headers={}),
-                "history unavailable",
-            ),
-        )
-        cached = [_message(5, "cached fifth", now, channel, guild=guild)]
-        current = _message(100, "current", now, channel, guild=guild)
-        collector = _collector(_FakeBot(cached_messages=cached), context_limit=5)
-
-        messages = await collector._fetch_context_messages(channel, before=current)
-
-        self.assertEqual([5], [item.id for item in messages])
-        self.assertEqual(1, channel.history_calls)
-
-    async def test_recent_context_falls_back_to_history_when_cache_has_no_useful_message(self) -> None:
-        guild = SimpleNamespace(id=1)
-        now = datetime(2026, 4, 12, 20, 0, tzinfo=timezone.utc)
-        history_messages: list[object] = []
-        channel = _FakeHistoryChannel(history_messages, channel_id=10, guild=guild)
-        history_messages.extend([
-            _message(1, "first", now, channel),
-            _message(2, "second", now, channel),
-        ])
-        other_channel = _FakeHistoryChannel([], channel_id=11, guild=guild)
-        cached = [_message(3, "not this channel", now, other_channel)]
-        current = _message(100, "current", now, channel, guild=guild)
-        collector = _collector(_FakeBot(cached_messages=cached), context_limit=5)
-
-        messages = await collector._fetch_context_messages(channel, before=current)
-
-        self.assertEqual([1, 2], [item.id for item in messages])
-        self.assertEqual(1, channel.history_calls)
-
-    async def test_reply_resolution_uses_client_message_cache_before_fetch(self) -> None:
-        guild = SimpleNamespace(id=1)
-        channel = _FakeHistoryChannel([], channel_id=10, guild=guild)
-        referenced = _message(40, "cached reply", datetime.now(timezone.utc), channel, guild=guild)
-        bot = _FakeBot(cached_messages=[referenced])
-        collector = _collector(bot)
-        current = _message(50, "reply", datetime.now(timezone.utc), channel, guild=guild)
-        current.reference = SimpleNamespace(message_id=40, resolved=None, cached_message=None)
-
-        resolved = await collector._resolve_referenced_message(current)
-
-        self.assertIs(referenced, resolved)
-        self.assertEqual([40], bot.get_message_calls)
-        self.assertEqual(0, channel.fetch_message_calls)
-
-    async def test_reply_resolution_fetches_message_on_cache_miss(self) -> None:
-        guild = SimpleNamespace(id=1)
-        referenced = _message(40, "fetched reply", datetime.now(timezone.utc), None, guild=guild)
-        channel = _FakeHistoryChannel(
-            [],
-            resolved_messages={40: referenced},
-            channel_id=10,
-            guild=guild,
-        )
-        referenced.channel = channel
-        collector = _collector(_FakeBot())
-        current = _message(50, "reply", datetime.now(timezone.utc), channel, guild=guild)
-        current.reference = SimpleNamespace(message_id=40, resolved=None, cached_message=None)
-
-        resolved = await collector._resolve_referenced_message(current)
-
-        self.assertIs(referenced, resolved)
-        self.assertEqual(1, channel.fetch_message_calls)
-
-    async def test_link_resolution_checks_channel_acl_before_using_message_cache(self) -> None:
-        guild = SimpleNamespace(id=1)
-        fallback = _FakeHistoryChannel([], channel_id=10, guild=guild)
-        linked_channel = _FakeHistoryChannel([], channel_id=20, guild=guild)
-        linked = _message(80, "cached link", datetime.now(timezone.utc), linked_channel, guild=guild)
-        bot = _FakeBot(cached_messages=[linked], channels={20: linked_channel})
-        collector = _collector(bot)
-
-        resolved = await collector._fetch_linked_message(
-            guild=guild,
-            fallback_channel=fallback,
-            requester=SimpleNamespace(id=7),
-            channel_id=20,
-            message_id=80,
-        )
-
-        self.assertIs(linked, resolved)
-        self.assertEqual([20], bot.get_channel_calls)
-        self.assertEqual(0, linked_channel.fetch_message_calls)
-
-    async def test_link_resolution_fetches_message_on_cache_miss(self) -> None:
-        guild = SimpleNamespace(id=1)
-        fallback = _FakeHistoryChannel([], channel_id=10, guild=guild)
-        linked = _message(80, "fetched link", datetime.now(timezone.utc), None, guild=guild)
-        linked_channel = _FakeHistoryChannel(
-            [],
-            resolved_messages={80: linked},
-            channel_id=20,
-            guild=guild,
-        )
-        linked.channel = linked_channel
-        bot = _FakeBot(channels={20: linked_channel})
-        collector = _collector(bot)
-
-        resolved = await collector._fetch_linked_message(
-            guild=guild,
-            fallback_channel=fallback,
-            requester=SimpleNamespace(id=7),
-            channel_id=20,
-            message_id=80,
-        )
-
-        self.assertIs(linked, resolved)
-        self.assertEqual([20], bot.get_channel_calls)
-        self.assertEqual(1, linked_channel.fetch_message_calls)
+                if expect_resolved:
+                    self.assertIs(linked, resolved)
+                else:
+                    self.assertIsNone(resolved)
+                self.assertEqual([20], bot.get_channel_calls)
+                self.assertEqual(expected_fetch_calls, linked_channel.fetch_message_calls)
 
     async def test_retry_checks_clicker_not_original_author_for_private_link(self) -> None:
         guild = SimpleNamespace(id=1)
@@ -817,31 +548,6 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         guest, _, _ = await collector.build_message_context(original, requester=SimpleNamespace(id=8))
         self.assertIn("restricted context", "\n".join(owner))
         self.assertNotIn("restricted context", "\n".join(guest))
-
-    async def test_link_resolution_denies_requester_without_target_channel_access(self) -> None:
-        guild = SimpleNamespace(id=1)
-        fallback = _FakeHistoryChannel([], channel_id=10, guild=guild)
-        linked_channel = _FakeHistoryChannel(
-            [],
-            channel_id=20,
-            guild=guild,
-            view_allowed=False,
-        )
-        linked = _message(80, "private cached link", datetime.now(timezone.utc), linked_channel, guild=guild)
-        bot = _FakeBot(cached_messages=[linked], channels={20: linked_channel})
-        collector = _collector(bot)
-
-        resolved = await collector._fetch_linked_message(
-            guild=guild,
-            fallback_channel=fallback,
-            requester=SimpleNamespace(id=7),
-            channel_id=20,
-            message_id=80,
-        )
-
-        self.assertIsNone(resolved)
-        self.assertEqual([20], bot.get_channel_calls)
-        self.assertEqual(0, linked_channel.fetch_message_calls)
 
 
 def _collector(bot: object, *, context_limit: int = 5) -> MessageContextCollector:

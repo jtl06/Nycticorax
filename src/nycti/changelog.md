@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-15 - Shared market refresh
+- Refresh posts the updated basket to the channel. Other buttons, failures and cooldown notices stay private.
+
+## 2026-12-14 - Regression suite consolidation
+- Group repeated input variants into named cases and use pytest 9 to report subtest failures independently.
+
 ## 2026-12-14 - Runtime rewrite
 - Dispatch typed inputs directly to domain functions. Keep write approvals and send-once state in an action service.
 - Run research as a bounded pipeline with shared timeout handling and parallel search and reduction.

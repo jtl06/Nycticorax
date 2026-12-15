@@ -9,17 +9,21 @@ import textwrap
 from types import SimpleNamespace
 import unittest
 
+from llm_fakes import FakeSDK
 from nycti.llm.client import OpenAIClient, _decode_embedding
 
 
 class EmbeddingDecodingTests(unittest.TestCase):
-    def test_decodes_little_endian_float32_without_changing_dimensions(self):
+    def test_decodes_valid_embedding_formats(self):
         values = [0.25, -0.5, 0.0, 1.5] * 768
-        payload = base64.b64encode(struct.pack(f"<{len(values)}f", *values)).decode()
-        self.assertEqual(values, _decode_embedding(payload))
-
-    def test_accepts_compatible_numeric_arrays(self):
-        self.assertEqual([0.25, -0.5, 1.0], _decode_embedding([0.25, -0.5, 1]))
+        cases = (
+            ("little-endian float32 keeps dimensions",
+             base64.b64encode(struct.pack(f"<{len(values)}f", *values)).decode(), values),
+            ("compatible numeric array", [0.25, -0.5, 1], [0.25, -0.5, 1.0]),
+        )
+        for name, payload, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(expected, _decode_embedding(payload))
 
     def test_rejects_malformed_empty_or_nonfinite_vectors(self):
         invalid = [None, {}, [], "", "not base64!", "non-ascii \u00e9", [True], ["0.5"],
@@ -55,14 +59,28 @@ class EmbeddingDecodingTests(unittest.TestCase):
 
         asyncio.run(check())
 
-    def test_empty_provider_data_is_an_explicit_error(self):
-        async def create(**kwargs):
-            return SimpleNamespace(data=[], usage=None)
+    def test_create_embedding_rejects_blank_text_and_empty_provider_data(self):
+        with self.subTest("blank text never reaches the provider"):
+            settings = SimpleNamespace(openai_api_key="chat-key", openai_embedding_api_key="embed-key",
+                                       openai_embedding_base_url=None, openai_base_url="https://api.sambanova.ai/v1")
+            client = OpenAIClient(settings, client_factory=FakeSDK)
 
-        client = object.__new__(OpenAIClient)
-        client.embedding_client = SimpleNamespace(embeddings=SimpleNamespace(create=create))
-        with self.assertRaisesRegex(ValueError, "No embedding data"):
-            asyncio.run(client.create_embedding(model="test", feature="test", text="hello"))
+            async def fail_if_used(**kwargs):
+                raise AssertionError(f"embedding client should not be called: {kwargs}")
+
+            client.embedding_client.embeddings.create = fail_if_used
+            with self.assertRaises(ValueError):
+                asyncio.run(client.create_embedding(
+                    model="text-embedding-3-large", feature="memory_retrieve_embed", text="   \n\t  ",
+                ))
+        with self.subTest("empty provider data is an explicit error"):
+            async def create(**kwargs):
+                return SimpleNamespace(data=[], usage=None)
+
+            client = object.__new__(OpenAIClient)
+            client.embedding_client = SimpleNamespace(embeddings=SimpleNamespace(create=create))
+            with self.assertRaisesRegex(ValueError, "No embedding data"):
+                asyncio.run(client.create_embedding(model="test", feature="test", text="hello"))
 
     def test_real_sdk_mocked_response_does_not_import_numpy(self):
         # A fresh interpreter avoids suite-wide SDK shims and pre-imported NumPy masking this regression.

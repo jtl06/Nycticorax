@@ -31,36 +31,41 @@ class DiscordProgressRenderingTests(unittest.TestCase):
             emojis={"fatfrognote": "<:fatfrognote:123>"}, elapsed_seconds=6, symbol_count=8,
         ), "<:fatfrognote:123> Checking 8 prices · 6s")
 
-    def test_tool_names_are_collapsed_and_slow_requests_show_cancel(self) -> None:
-        rendered = render_response_progress(
-            ResponseProgressPhase.TOOLS,
-            tool_names=("web", "web", "quote"),
-            elapsed_seconds=17,
+    def test_tool_labels_collapse_and_fall_back_to_call_count(self) -> None:
+        cases = (
+            ("collapsed names and slow cancel hint", ("web", "web", "quote"), dict(elapsed_seconds=17),
+             ("Searching the web x2, Checking prices", "17s", "/cancel")),
+            ("long list falls back to count",
+             ("browser_extract", "channel_ctx", "deep_research", "memory_search"), {}, ("4 tool calls",)),
         )
-
-        self.assertIn("Searching the web x2, Checking prices", rendered)
-        self.assertIn("17s", rendered)
-        self.assertIn("/cancel", rendered)
-
-    def test_long_tool_list_falls_back_to_call_count(self) -> None:
-        rendered = render_response_progress(
-            ResponseProgressPhase.TOOLS,
-            tool_names=("browser_extract", "channel_ctx", "deep_research", "memory_search"),
-        )
-
-        self.assertIn("4 tool calls", rendered)
+        for name, tool_names, kwargs, expected in cases:
+            with self.subTest(name):
+                rendered = render_response_progress(ResponseProgressPhase.TOOLS, tool_names=tool_names, **kwargs)
+                for fragment in expected:
+                    self.assertIn(fragment, rendered)
 
 
 class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
-    async def test_fast_request_posts_nothing(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(source, delay_seconds=60).start()
+    async def test_claim_returns_nothing_when_no_progress_message_was_posted(self) -> None:
+        cases = (
+            ("fast request posts nothing", {}, 60, False),
+            ("reply failure is fail open", dict(fail_reply=True), 0, False),
+            ("reply 429 opens shared cooldown", dict(reply_error=_FakeDiscordRateLimit()), 0, True),
+        )
+        for name, source_kwargs, delay, rate_limited in cases:
+            with self.subTest(name):
+                source = _FakeSourceMessage(**source_kwargs)
+                breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60)
+                extra = dict(circuit_breaker=breaker) if rate_limited else {}
+                progress = DiscordResponseProgress(source, delay_seconds=delay, **extra).start()
+                if delay == 0:
+                    await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
 
-        message = await progress.claim()
-
-        self.assertIsNone(message)
-        self.assertEqual([], source.replies)
-        self.assertFalse(progress.is_running)
+                self.assertIsNone(await progress.claim())
+                self.assertEqual([], source.replies)
+                self.assertFalse(progress.is_running)
+                if rate_limited:
+                    self.assertTrue(breaker.is_open)
 
     async def test_delayed_message_uses_latest_phase_and_can_return_to_model(self) -> None:
         source = _FakeSourceMessage()
@@ -129,16 +134,6 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("Reviewing results", source.progress_message.edits[-1])
 
-    async def test_reply_failure_is_fail_open(self) -> None:
-        source = _FakeSourceMessage(fail_reply=True)
-        progress = DiscordResponseProgress(source, delay_seconds=0).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
-
-        message = await progress.claim()
-
-        self.assertIsNone(message)
-        self.assertFalse(progress.is_running)
-
     async def test_edit_failure_is_fail_open(self) -> None:
         source = _FakeSourceMessage(fail_edit=True)
         progress = DiscordResponseProgress(
@@ -173,19 +168,6 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         await progress.claim()
 
         self.assertEqual([], source.progress_message.edits)
-
-    async def test_progress_reply_429_opens_shared_cooldown(self) -> None:
-        breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60)
-        source = _FakeSourceMessage(reply_error=_FakeDiscordRateLimit())
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            circuit_breaker=breaker,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
-
-        self.assertIsNone(await progress.claim())
-        self.assertTrue(breaker.is_open)
 
     async def test_stale_progress_cleanup_waits_for_cooldown(self) -> None:
         now = 100.0
@@ -224,36 +206,26 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(progress.wait_for_deferred_cleanup(), timeout=1)
         self.assertTrue(source.progress_message.deleted)
 
-    async def test_discard_stops_worker_and_deletes_posted_message(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(source, delay_seconds=0).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+    async def test_discard_deletes_posted_message_unless_final_reply_replaced_it(self) -> None:
+        cases = (
+            ("unclaimed message is deleted and worker stops", False, False, True),
+            ("claimed message is deleted until replaced", True, False, True),
+            ("replaced message is retained", True, True, False),
+        )
+        for name, claim, resolved, deleted in cases:
+            with self.subTest(name):
+                source = _FakeSourceMessage()
+                progress = DiscordResponseProgress(source, delay_seconds=0).start()
+                await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+                if claim:
+                    self.assertIs(source.progress_message, await progress.claim())
+                if resolved:
+                    progress.mark_resolved()
 
-        await progress.discard()
+                await progress.discard()
 
-        self.assertTrue(source.progress_message.deleted)
-        self.assertFalse(progress.is_running)
-
-    async def test_claimed_message_is_deleted_until_final_reply_replaces_it(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(source, delay_seconds=0).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
-
-        self.assertIs(source.progress_message, await progress.claim())
-        await progress.discard()
-
-        self.assertTrue(source.progress_message.deleted)
-
-    async def test_replaced_message_is_retained_during_cleanup(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(source, delay_seconds=0).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
-
-        self.assertIs(source.progress_message, await progress.claim())
-        progress.mark_resolved()
-        await progress.discard()
-
-        self.assertFalse(source.progress_message.deleted)
+                self.assertEqual(deleted, source.progress_message.deleted)
+                self.assertFalse(progress.is_running)
 
     async def test_cancelled_claim_does_not_leave_worker_running(self) -> None:
         edit_release = asyncio.Event()

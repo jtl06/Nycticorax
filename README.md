@@ -355,7 +355,8 @@ See [maintenance access](docs/maintenance.md) for live SQLite access and private
 After two seconds Nycti shows a one-line status with an available server emoji, activity and elapsed time.
 It becomes the final reply, including attachments. Vision uses current, replied-to and linked images;
 an explicit visual callback can select the most recent image otherwise.
-Anyone who can see a reply can use its buttons until the snapshot expires. Results are private to whoever clicks.
+Anyone who can see a reply can use its buttons until the snapshot expires. Refresh posts the updated report
+to the channel. Other results, errors, and cooldown notices are private to whoever clicks.
 Retries check linked-channel access as the clicker. Each market button has its own per-person repeat cooldown.
 Refresh reuses the exact market basket; Performance and Drawdown default to one month. Research can show
 sources or dig deeper. Long answers can be summarized, and retries cannot repeat writes.
@@ -513,8 +514,12 @@ reminders, aliases, usage events, tool calls, agent steps, message timing sample
 ## Tests
 
 ```bash
+python3 -m pip install -e '.[dev]'
 PYTHONPATH=src python3 -m pytest tests/
 ```
+
+Use pytest 9 for individual subtest failure reports. Related input variants share a test and use
+named `subTest` cases. Keep independent behaviors and stateful workflows separately runnable.
 
 The suite covers the control loop, provider policies, tool parsing and execution, context assembly, memory,
 market/search integrations, Discord formatting, and benchmark scoring.

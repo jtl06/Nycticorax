@@ -283,12 +283,14 @@ class LiveBenchmarkStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(count, 1)
 
     def test_invalid_status_attempt_index_and_nonfinite_scores_are_rejected(self) -> None:
-        with self.assertRaisesRegex(ValueError, "status"):
-            build_live_benchmark_attempt_record(_attempt(status="maybe"))
-        with self.assertRaisesRegex(ValueError, "attempt_index"):
-            build_live_benchmark_attempt_record(_attempt(attempt_index=0))
-        with self.assertRaisesRegex(ValueError, "finite"):
-            build_live_benchmark_attempt_record(_attempt(score=float("nan")))
+        for overrides, error in (
+            ({"status": "maybe"}, "status"),
+            ({"attempt_index": 0}, "attempt_index"),
+            ({"score": float("nan")}, "finite"),
+        ):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    build_live_benchmark_attempt_record(_attempt(**overrides))
 
     def test_table_has_idempotency_constraint_and_query_indexes(self) -> None:
         table = cast(Table, LiveBenchmarkAttemptRecord.__table__)

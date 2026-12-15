@@ -14,15 +14,27 @@ from nycti.member_aliases import (
 )
 
 
-class MemberAliasTests(unittest.TestCase):
-    def test_normalize_member_alias_accepts_short_aliases(self) -> None:
-        self.assertEqual(normalize_member_alias("  MemberB  "), "MemberB")
-        self.assertEqual(normalize_member_alias("great top scorer"), "great top scorer")
+def _observed_member() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=123,
+        bot=False,
+        name="MemberA_user",
+        global_name="MemberA.global",
+        display_name="MemberA",
+    )
 
-    def test_normalize_member_alias_rejects_bad_values(self) -> None:
-        self.assertIsNone(normalize_member_alias(""))
-        self.assertIsNone(normalize_member_alias("bad/alias"))
-        self.assertIsNone(normalize_member_alias("x" * 41))
+
+class MemberAliasTests(unittest.TestCase):
+    def test_normalize_member_alias(self) -> None:
+        for name, raw, expected in (
+            ("trims_whitespace", "  MemberB  ", "MemberB"),
+            ("accepts_multiword", "great top scorer", "great top scorer"),
+            ("rejects_empty", "", None),
+            ("rejects_slash", "bad/alias", None),
+            ("rejects_over_40_chars", "x" * 41, None),
+        ):
+            with self.subTest(name):
+                self.assertEqual(expected, normalize_member_alias(raw))
 
     def test_normalize_member_note_collapses_and_caps(self) -> None:
         note = normalize_member_note("  plays   ranked\nusually  ")
@@ -69,25 +81,18 @@ class MemberIdentityPersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.engine.dispose()
 
+    async def _remember(self, service: MemberAliasService, member: SimpleNamespace, *, commit: bool) -> int:
+        async with self.sessions() as session:
+            changed = await service.remember_observed_members(session, guild_id=456, members=[member])
+            if commit:
+                await session.commit()
+        return changed
+
     async def test_observed_identity_is_retained_and_matches_names(self) -> None:
         service = MemberAliasService()
-        member = SimpleNamespace(
-            id=123,
-            bot=False,
-            name="MemberA_user",
-            global_name="MemberA.global",
-            display_name="MemberA",
-        )
+        member = _observed_member()
 
-        async with self.sessions() as session:
-            changed = await service.remember_observed_members(
-                session,
-                guild_id=456,
-                members=[member],
-            )
-            await session.commit()
-
-        self.assertEqual(1, changed)
+        self.assertEqual(1, await self._remember(service, member, commit=True))
         self.assertFalse(service.needs_identity_update(guild_id=456, member=member))
 
         async with self.sessions() as session:
@@ -105,45 +110,12 @@ class MemberIdentityPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_observed_identity_updates_only_after_name_change(self) -> None:
         service = MemberAliasService()
-        member = SimpleNamespace(
-            id=123,
-            bot=False,
-            name="MemberA_user",
-            global_name="MemberA.global",
-            display_name="MemberA",
-        )
-        async with self.sessions() as session:
-            self.assertEqual(
-                1,
-                await service.remember_observed_members(
-                    session,
-                    guild_id=456,
-                    members=[member],
-                ),
-            )
-            await session.commit()
-
-        async with self.sessions() as session:
-            self.assertEqual(
-                0,
-                await service.remember_observed_members(
-                    session,
-                    guild_id=456,
-                    members=[member],
-                ),
-            )
+        member = _observed_member()
+        self.assertEqual(1, await self._remember(service, member, commit=True))
+        self.assertEqual(0, await self._remember(service, member, commit=False))
 
         member.display_name = "MemberA Prime"
-        async with self.sessions() as session:
-            self.assertEqual(
-                1,
-                await service.remember_observed_members(
-                    session,
-                    guild_id=456,
-                    members=[member],
-                ),
-            )
-            await session.commit()
+        self.assertEqual(1, await self._remember(service, member, commit=True))
 
         async with self.sessions() as session:
             matches = await service.list_matching_identities(
@@ -155,13 +127,7 @@ class MemberIdentityPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_matching_references_batches_aliases_and_identities(self) -> None:
         service = MemberAliasService()
-        member = SimpleNamespace(
-            id=123,
-            bot=False,
-            name="MemberA_user",
-            global_name="MemberA.global",
-            display_name="MemberA",
-        )
+        member = _observed_member()
         async with self.sessions() as session:
             await service.set_alias(
                 session,

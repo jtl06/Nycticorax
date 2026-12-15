@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from operator import attrgetter
 import time
 from types import SimpleNamespace
 import unittest
@@ -44,25 +45,40 @@ class ToolFallbackTests(unittest.TestCase):
                 self.assertLess(len(answer), 150)
                 self.assertNotIn("unverified", answer)
 
-    def test_channel_context_is_not_dumped(self) -> None:
-        result = fallback_tool_result(
-            "Older Discord channel context (raw, oldest to newest):\n"
-            "[2026-04-13 04:00 UTC] MemberC: one\n"
-            "[2026-04-13 04:01 UTC] MemberA: two"
+    def test_fallback_tool_result_sanitizes_raw_dumps(self) -> None:
+        tavily = "Tavily web results for: nvda earnings\n\n1. Headline\nhttps://example.com\nsnippet"
+        memory_stock = (
+            "Tavily web results for: Samsung Electronics stock drop January 2025 earnings results\n\n"
+            "1. Chip Stocks Tumble Again, Jobs Cool and Rivian Rallies - WSJ\n"
+            "https://www.wsj.com/finance/investing/chip-stocks-tumble-again-fb8cb62e\n"
+            "Memory stocks were particularly hard hit, with Sandisk falling 14.1% and Samsung "
+            "Electronics declining 9.1% overnight. Other big tech companies fell as well."
         )
-        self.assertIn("couldn't produce a clean final reply", result)
-        self.assertNotIn("MemberC: one", result)
-
-    def test_tavily_dump_is_sanitized(self) -> None:
-        raw = "Tavily web results for: nvda earnings\n\n1. Headline\nhttps://example.com\nsnippet"
-        result = fallback_tool_result(raw)
-        cited = fallback_tool_result(raw, include_sources=True)
-        self.assertIn("couldn't finish the normal synthesis", result)
-        self.assertIn("Headline: snippet", result)
-        self.assertNotIn("https://example.com", result)
-        self.assertIn("[Headline](https://example.com)", cited)
-        self.assertNotIn("Tavily web results for:", result)
-        self.assertNotIn("Unsynthesized snippets", result)
+        dump_markers = ("Tavily web results for:", "Unsynthesized snippets")
+        # (name, raw tool output, include_sources, required phrases, forbidden phrases)
+        cases = (
+            ("channel_context_not_dumped",
+             "Older Discord channel context (raw, oldest to newest):\n"
+             "[2026-04-13 04:00 UTC] MemberC: one\n"
+             "[2026-04-13 04:01 UTC] MemberA: two",
+             False, ("couldn't produce a clean final reply",), ("MemberC: one",)),
+            ("tavily_dump_sanitized", tavily, False,
+             ("couldn't finish the normal synthesis", "Headline: snippet"),
+             ("https://example.com", *dump_markers)),
+            ("tavily_dump_cited_keeps_source_link", tavily, True, ("[Headline](https://example.com)",), ()),
+            ("memory_stock_answers_from_source_signal", memory_stock, False,
+             ("Memory stocks were particularly hard hit",), ("wsj.com", *dump_markers)),
+        )
+        for name, raw, include_sources, present, absent in cases:
+            with self.subTest(name):
+                result = (
+                    fallback_tool_result(raw, include_sources=True) if include_sources
+                    else fallback_tool_result(raw)
+                )
+                for phrase in present:
+                    self.assertIn(phrase, result)
+                for phrase in absent:
+                    self.assertNotIn(phrase, result)
 
     def test_custom_emoji_suffix_is_not_an_incomplete_colon(self) -> None:
         self.assertFalse(
@@ -74,19 +90,6 @@ class ToolFallbackTests(unittest.TestCase):
             )
         )
         self.assertTrue(looks_structurally_incomplete_answer("Here are the reasons:"))
-
-    def test_tavily_memory_stock_fallback_answers_from_source_signal(self) -> None:
-        result = fallback_tool_result(
-            "Tavily web results for: Samsung Electronics stock drop January 2025 earnings results\n\n"
-            "1. Chip Stocks Tumble Again, Jobs Cool and Rivian Rallies - WSJ\n"
-            "https://www.wsj.com/finance/investing/chip-stocks-tumble-again-fb8cb62e\n"
-            "Memory stocks were particularly hard hit, with Sandisk falling 14.1% and Samsung "
-            "Electronics declining 9.1% overnight. Other big tech companies fell as well."
-        )
-        self.assertIn("Memory stocks were particularly hard hit", result)
-        self.assertNotIn("wsj.com", result)
-        self.assertNotIn("Tavily web results for:", result)
-        self.assertNotIn("Unsynthesized snippets", result)
 
     def test_run_fallback_prefers_structured_quote_over_later_web_dump(self) -> None:
         run = AgentRun(messages=[])
@@ -123,12 +126,47 @@ class ToolFallbackTests(unittest.TestCase):
 class AgentRunTests(unittest.TestCase):
     GUILD_TOOL_NAMES = READ_ONLY_TOOL_NAMES | {"reminder", "report_issue", "send_msg", "watchlist"}
 
-    def test_unprefixed_requests_use_one_default_regardless_of_wording(self) -> None:
-        for prompt in ("Tell me a joke", "What is the latest release?", "Do rigorous research", "NVDA quote"):
-            with self.subTest(prompt=prompt):
-                plan, _ = select_answer_plan(request_text=prompt, guild_id=1)
-                self.assertEqual(AnswerProfile.GROUNDED, plan.profile)
-                self.assertIsNone(plan.reasoning_effort_override)
+    def test_answer_plan_selection_cases(self) -> None:
+        guild_tools = self.GUILD_TOOL_NAMES
+        grounded_default = {"profile": AnswerProfile.GROUNDED, "reasoning_effort_override": None}
+        # (name, request, extra select_answer_plan kwargs, expected plan fields by attribute path)
+        cases = (
+            *(
+                (f"unprefixed_default:{prompt}", prompt, {}, grounded_default)
+                for prompt in ("Tell me a joke", "What is the latest release?", "Do rigorous research", "NVDA quote")
+            ),
+            ("comparison_stays_grounded_without_explicit_deep",
+             "Compare the latest NVIDIA and AMD earnings and verify the guidance with source links.", {},
+             {**grounded_default, "eligible_tool_names": guild_tools,
+              "budget.total_timeout_seconds": AgentBudget().total_timeout_seconds}),
+            ("colon_depth_shorthand_promotes_meta_tool", "Deep: compare the supplied evidence", {},
+             {"profile": AnswerProfile.DEEP, "explicit_override": True,
+              "promoted_tool_names[0]": "deep_research"}),
+            ("simple_current_comparison_stays_grounded", "Compare the current prices of AAPL and MSFT.", {},
+             grounded_default),
+            ("explicit_depth_changes_budget_not_proposal_reachability",
+             "depth: quick remind me tomorrow to file the report", {},
+             {"profile": AnswerProfile.QUICK, "explicit_override": True, "eligible_tool_names": guild_tools}),
+            ("explicit_auto_uses_conservative_detection", "/depth auto tell me a joke", {},
+             {"profile": AnswerProfile.GROUNDED, "explicit_override": True, "selection_reason": "default"}),
+            ("textual_depth_override_wins_over_runtime_preference", "depth: quick tell me a joke",
+             {"depth_override": AnswerProfile.DEEP},
+             {"profile": AnswerProfile.QUICK, "explicit_override": True}),
+            ("annual_dividend_comparison_keeps_all_tools_unpromoted",
+             "Give me dividend and underlying change percentage by year for JEPI. Compare it with SPX.", {},
+             {"eligible_tool_names": guild_tools, "promoted_tool_names": ()}),
+        )
+        for name, request, kwargs, expected in cases:
+            with self.subTest(name):
+                plan, _ = select_answer_plan(request_text=request, guild_id=1, **kwargs)
+                for path, value in expected.items():
+                    actual = _plan_value(plan, path)
+                    if value is True:
+                        self.assertTrue(actual, path)
+                    elif value is None:
+                        self.assertIsNone(actual, path)
+                    else:
+                        self.assertEqual(value, actual, path)
 
     def test_state_and_budget_are_typed(self) -> None:
         run = AgentRun(messages=[], budget=AgentBudget(max_model_turns=2, max_tool_calls=1))
@@ -197,8 +235,8 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(AgentBudget().max_corrections, plan.budget.max_corrections)
         self.assertEqual((3, 0), (plan.budget.max_model_turns, plan.budget.max_continuations))
 
-    def test_prior_freshness_failures_keep_every_safe_read_tool_reachable(self) -> None:
-        requests = (
+    def test_freshness_stable_and_numeric_requests_keep_every_read_tool_reachable(self) -> None:
+        prior_freshness_failures = (
             "What is OpenAI's newest model?",
             "Explain the July 2026 tariff changes.",
             "How does Python 3.15 differ from 3.14?",
@@ -224,14 +262,7 @@ class AgentRunTests(unittest.TestCase):
             "Say what OpenAI's newest model is",
             "Do you think this new iPhone is worth it?",
         )
-
-        for request in requests:
-            with self.subTest(request=request):
-                plan, _ = select_answer_plan(request_text=request, guild_id=1)
-                self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
-
-    def test_stable_explanations_keep_read_tools_under_any_budget(self) -> None:
-        requests = (
+        stable_explanations = (
             "Explain recursion.",
             "What is stock based compensation?",
             "Explain the 2008 financial crisis.",
@@ -250,111 +281,28 @@ class AgentRunTests(unittest.TestCase):
             "depth: auto What is OpenAI o4?",
             "/depth auto Explain the tariff changes.",
         )
+        number_fragments = ("3.14", "section 2.3", "semantic version 1.0")
 
-        for request in requests:
+        for category, requests in (
+            ("prior_freshness_failure", prior_freshness_failures),
+            ("stable_explanation", stable_explanations),
+            ("number_fragment", number_fragments),
+        ):
+            for request in requests:
+                with self.subTest(category=category, request=request):
+                    plan, _ = select_answer_plan(request_text=request, guild_id=1)
+                    self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
+
+    def test_search_and_market_requests_keep_every_tool_without_promotion(self) -> None:
+        for request in ("Find the latest earnings", "How is SpaceX stock doing?"):
             with self.subTest(request=request):
+                selected, _ = select_eligible_tools(request_text=request, guild_id=1)
                 plan, _ = select_answer_plan(request_text=request, guild_id=1)
-                self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
 
-    def test_number_fragments_do_not_remove_tools(self) -> None:
-        requests = (
-            "3.14",
-            "section 2.3",
-            "semantic version 1.0",
-        )
-
-        for request in requests:
-            with self.subTest(request=request):
-                plan, _ = select_answer_plan(request_text=request, guild_id=1)
-                self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
-
-    def test_comparison_stays_grounded_without_an_explicit_deep_request(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text=(
-                "Compare the latest NVIDIA and AMD earnings and verify the guidance with source links."
-            ),
-            guild_id=1,
-        )
-
-        self.assertEqual(AnswerProfile.GROUNDED, plan.profile)
-        self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
-        self.assertIsNone(plan.reasoning_effort_override)
-        self.assertEqual(AgentBudget().total_timeout_seconds, plan.budget.total_timeout_seconds)
-
-    def test_colon_depth_shorthand_promotes_the_meta_tool(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="Deep: compare the supplied evidence",
-            guild_id=1,
-        )
-
-        self.assertEqual(AnswerProfile.DEEP, plan.profile)
-        self.assertTrue(plan.explicit_override)
-        self.assertEqual("deep_research", plan.promoted_tool_names[0])
-
-    def test_simple_current_comparison_stays_grounded(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="Compare the current prices of AAPL and MSFT.",
-            guild_id=1,
-        )
-
-        self.assertEqual(AnswerProfile.GROUNDED, plan.profile)
-        self.assertIsNone(plan.reasoning_effort_override)
-
-    def test_explicit_depth_override_changes_budget_not_proposal_reachability(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="depth: quick remind me tomorrow to file the report",
-            guild_id=1,
-        )
-
-        self.assertEqual(AnswerProfile.QUICK, plan.profile)
-        self.assertTrue(plan.explicit_override)
-        self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
-
-    def test_explicit_auto_uses_conservative_detection(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="/depth auto tell me a joke",
-            guild_id=1,
-        )
-
-        self.assertEqual(AnswerProfile.GROUNDED, plan.profile)
-        self.assertTrue(plan.explicit_override)
-        self.assertEqual("default", plan.selection_reason)
-
-    def test_textual_depth_override_wins_over_runtime_preference(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="depth: quick tell me a joke",
-            guild_id=1,
-            depth_override=AnswerProfile.DEEP,
-        )
-
-        self.assertEqual(AnswerProfile.QUICK, plan.profile)
-        self.assertTrue(plan.explicit_override)
-
-    def test_grounded_search_promotes_relevant_tools_without_hiding_others(self) -> None:
-        selected, _ = select_eligible_tools(
-            request_text="Find the latest earnings",
-            guild_id=1,
-        )
-        plan, _ = select_answer_plan(
-            request_text="Find the latest earnings",
-            guild_id=1,
-        )
-
-        self.assertEqual(set(self.GUILD_TOOL_NAMES), selected)
-        self.assertEqual((), plan.promoted_tool_names)
-        self.assertIn("url_extract", selected)
-        self.assertIn("browser_extract", selected)
-
-    def test_current_market_request_promotes_tools_without_forcing(self) -> None:
-        selected, _ = select_eligible_tools(
-            request_text="How is SpaceX stock doing?",
-            guild_id=1,
-        )
-
-        plan, _ = select_answer_plan(request_text="How is SpaceX stock doing?", guild_id=1)
-
-        self.assertEqual(set(self.GUILD_TOOL_NAMES), selected)
-        self.assertEqual((), plan.promoted_tool_names)
+                self.assertEqual(set(self.GUILD_TOOL_NAMES), selected)
+                self.assertEqual((), plan.promoted_tool_names)
+                self.assertIn("url_extract", selected)
+                self.assertIn("browser_extract", selected)
 
     def test_request_phrasing_produces_nonbinding_promotion_hints(self) -> None:
         requests = {
@@ -373,17 +321,6 @@ class AgentRunTests(unittest.TestCase):
                 plan, _ = select_answer_plan(request_text=request, guild_id=1)
                 self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
                 self.assertEqual(expected, set(plan.promoted_tool_names))
-
-    def test_annual_dividend_comparison_promotes_focused_tools(self) -> None:
-        request = "Give me dividend and underlying change percentage by year for JEPI. Compare it with SPX."
-
-        plan, _ = select_answer_plan(
-            request_text=request,
-            guild_id=1,
-        )
-
-        self.assertEqual(self.GUILD_TOOL_NAMES, plan.eligible_tool_names)
-        self.assertEqual((), plan.promoted_tool_names)
 
 
 class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
@@ -444,27 +381,33 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Server-validated pending action", text)
         self.assertIn(card, text)
 
-    async def test_quick_profile_keeps_read_tools_and_uses_configured_reasoning_effort(self) -> None:
-        orchestrator, llm, tools = _build_orchestrator([_turn(text="A short joke.")])
-        metrics: dict[str, int | str] = {}
-
-        text, _ = await _run(
-            orchestrator,
-            request_text="quick: Tell me a joke",
-            metrics=metrics,
+    async def test_explicit_profiles_set_reasoning_effort_and_profile_metrics(self) -> None:
+        # (name, request, model answer, reasoning effort, expected metrics, expect read-only exposure)
+        cases = (
+            ("quick_keeps_read_tools", "quick: Tell me a joke", "A short joke.", "low",
+             {"answer_profile": "quick", "exposed_tool_count": len(READ_ONLY_TOOL_NAMES)}, True),
+            ("deep_expands_budget", "deep: Compare multiple independent sources.", "Deep answer.", "high",
+             {"answer_profile": "deep", "answer_timeout_seconds": "60.0"}, False),
         )
+        for name, request, answer, effort, expected_metrics, read_only_exposure in cases:
+            with self.subTest(name):
+                orchestrator, llm, tools = _build_orchestrator([_turn(text=answer)])
+                metrics: dict[str, int | str] = {}
 
-        self.assertEqual("A short joke.", text)
-        exposed = {
-            tool["function"]["name"]
-            for tool in llm.calls[0]["tools"]
-            if isinstance(tool.get("function"), dict)
-        }
-        self.assertEqual(set(READ_ONLY_TOOL_NAMES), exposed)
-        self.assertEqual("low", llm.calls[0]["reasoning_effort_override"])
-        self.assertEqual([], tools.calls)
-        self.assertEqual("quick", metrics["answer_profile"])
-        self.assertEqual(len(READ_ONLY_TOOL_NAMES), metrics["exposed_tool_count"])
+                text, _ = await _run(orchestrator, request_text=request, metrics=metrics)
+
+                self.assertEqual(answer, text)
+                self.assertEqual(effort, llm.calls[0]["reasoning_effort_override"])
+                for key, value in expected_metrics.items():
+                    self.assertEqual(value, metrics[key], key)
+                if read_only_exposure:
+                    exposed = {
+                        tool["function"]["name"]
+                        for tool in llm.calls[0]["tools"]
+                        if isinstance(tool.get("function"), dict)
+                    }
+                    self.assertEqual(set(READ_ONLY_TOOL_NAMES), exposed)
+                    self.assertEqual([], tools.calls)
 
     async def test_answer_profiles_can_route_to_dedicated_models(self) -> None:
         quick, quick_llm, _ = _build_orchestrator([_turn(text="Fast answer.")])
@@ -481,47 +424,51 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("fast-model", quick_llm.calls[0]["model"])
         self.assertEqual("rigorous-model", deep_llm.calls[0]["model"])
 
-    async def test_deep_profile_overrides_reasoning_and_expands_budget(self) -> None:
-        orchestrator, llm, _ = _build_orchestrator([_turn(text="Deep answer.")])
-        metrics: dict[str, int | str] = {}
-
-        text, _ = await _run(
-            orchestrator,
-            request_text="deep: Compare multiple independent sources.",
-            metrics=metrics,
+    async def test_model_chosen_tool_results_return_to_main_loop(self) -> None:
+        # (name, turn factory, request_text or None for default, final text,
+        #  expected tool names or None, expected web queries or None, expected temperatures or None)
+        cases = (
+            ("web_result_returns_to_same_loop",
+             lambda: [_turn(tool_calls=[_call("call_1", "web", '{"query":"latest earnings"}')]),
+                      _turn(text="Grounded answer.")],
+             None, "Grounded answer.", None, ["latest earnings"], [0.7, 0.4]),
+            ("explicit_ticker_uses_quote",
+             lambda: [_turn(tool_calls=[_call("call_1", "quote", '{"symbol":"SPCX"}')]),
+                      _turn(text="SPCX is the current SpaceX listing.")],
+             "Check $SPCX ticker", "SPCX is the current SpaceX listing.", ["quote"], None, None),
+            ("dividend_history_uses_annual_performance",
+             lambda: [_turn(tool_calls=[_call("call_1", "annual_perf",
+                                              '{"symbols":["JEPI","SPX"],"start_year":2020}')]),
+                      _turn(text="Grounded JEPI comparison.")],
+             "Give me divident and underlying change percentage by year for JEPI. Compare it with SPX.",
+             "Grounded JEPI comparison.", ["annual_perf"], None, None),
+            ("materially_different_followup_search_allowed",
+             lambda: [_turn(tool_calls=[_call("call_1", "web", '{"query":"NVIDIA earnings"}')]),
+                      _turn(tool_calls=[_call("call_2", "web", '{"query":"AMD earnings"}')]),
+                      _turn(text="Comparison.")],
+             None, "Comparison.", None, ["NVIDIA earnings", "AMD earnings"], None),
+            ("multiple_tools_in_one_turn_execute_together",
+             lambda: [_turn(tool_calls=[_call("call_1", "web", '{"query":"latest NVDA news"}'),
+                                        _call("call_2", "quote", '{"symbol":"NVDA"}')]),
+                      _turn(text="Combined answer.")],
+             "latest NVDA stock price and news", "Combined answer.", ["web", "quote"], None, None),
         )
+        for name, make_turns, request_text, expected_text, names, queries, temperatures in cases:
+            with self.subTest(name):
+                turns = make_turns()
+                orchestrator, llm, tools = _build_orchestrator(turns)
+                kwargs = {} if request_text is None else {"request_text": request_text}
 
-        self.assertEqual("Deep answer.", text)
-        self.assertEqual("high", llm.calls[0]["reasoning_effort_override"])
-        self.assertEqual("deep", metrics["answer_profile"])
-        self.assertEqual("60.0", metrics["answer_timeout_seconds"])
+                text, _ = await _run(orchestrator, **kwargs)
 
-    async def test_deep_responses_profile_reserves_space_for_hidden_reasoning(self) -> None:
-        orchestrator, llm, _ = _build_orchestrator([_turn(text="Deep answer.")])
-        llm.provider_capabilities = SimpleNamespace(name="openai")
-
-        await _run(
-            orchestrator,
-            request_text="deep: Compare multiple independent sources.",
-            chat_model="gpt-5.6-luna",
-        )
-
-        self.assertEqual(4096, llm.calls[0]["max_tokens"])
-
-    async def test_tool_result_returns_to_same_main_loop(self) -> None:
-        orchestrator, llm, tools = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "web", '{"query":"latest earnings"}')]),
-                _turn(text="Grounded answer."),
-            ]
-        )
-
-        text, _ = await _run(orchestrator)
-
-        self.assertEqual("Grounded answer.", text)
-        self.assertEqual(["chat_reply", "chat_reply"], _features(llm))
-        self.assertEqual(["latest earnings"], tools.queries())
-        self.assertEqual([0.7, 0.4], [call["temperature"] for call in llm.calls])
+                self.assertEqual(expected_text, text)
+                self.assertEqual(["chat_reply"] * len(turns), _features(llm))
+                if names is not None:
+                    self.assertEqual(names, [call.name for call in tools.calls])
+                if queries is not None:
+                    self.assertEqual(queries, tools.queries())
+                if temperatures is not None:
+                    self.assertEqual(temperatures, [call["temperature"] for call in llm.calls])
 
     async def test_per_run_tool_runner_override_is_used(self) -> None:
         orchestrator, _, default_tools = _build_orchestrator(
@@ -542,20 +489,6 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Context summary.", text)
         self.assertEqual([], default_tools.calls)
         self.assertEqual(["channel_ctx"], [call.name for call in benchmark_tools.calls])
-
-    async def test_explicit_ticker_can_use_quote_when_model_chooses_it(self) -> None:
-        orchestrator, llm, tools = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "quote", '{"symbol":"SPCX"}')]),
-                _turn(text="SPCX is the current SpaceX listing."),
-            ]
-        )
-
-        text, _ = await _run(orchestrator, request_text="Check $SPCX ticker")
-
-        self.assertEqual("SPCX is the current SpaceX listing.", text)
-        self.assertEqual(["chat_reply", "chat_reply"], _features(llm))
-        self.assertEqual(["quote"], [call.name for call in tools.calls])
 
     async def test_current_price_answer_with_discovered_ticker_requires_quote_before_final(self) -> None:
         orchestrator, llm, tools = _build_orchestrator(
@@ -620,31 +553,6 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
             writer.runs[0].step_records[-1].details["correction_categories"],
         )
 
-    async def test_dividend_history_can_use_annual_performance(self) -> None:
-        orchestrator, llm, tools = _build_orchestrator(
-            [
-                _turn(
-                    tool_calls=[
-                        _call(
-                            "call_1",
-                            "annual_perf",
-                            '{"symbols":["JEPI","SPX"],"start_year":2020}',
-                        )
-                    ]
-                ),
-                _turn(text="Grounded JEPI comparison."),
-            ]
-        )
-
-        text, _ = await _run(
-            orchestrator,
-            request_text="Give me divident and underlying change percentage by year for JEPI. Compare it with SPX.",
-        )
-
-        self.assertEqual("Grounded JEPI comparison.", text)
-        self.assertEqual(["chat_reply", "chat_reply"], _features(llm))
-        self.assertEqual(["annual_perf"], [call.name for call in tools.calls])
-
     async def test_dividend_history_extracts_source_before_final_answer(self) -> None:
         orchestrator, llm, _ = _build_orchestrator(
             [
@@ -682,21 +590,6 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["annual_perf", "web", "url_extract"], [call.name for call in tools.calls])
         self.assertEqual(["chat_reply", "chat_reply", "chat_reply", "chat_reply"], _features(llm))
 
-    async def test_materially_different_followup_search_is_allowed(self) -> None:
-        orchestrator, llm, tools = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "web", '{"query":"NVIDIA earnings"}')]),
-                _turn(tool_calls=[_call("call_2", "web", '{"query":"AMD earnings"}')]),
-                _turn(text="Comparison."),
-            ]
-        )
-
-        text, _ = await _run(orchestrator)
-
-        self.assertEqual("Comparison.", text)
-        self.assertEqual(["NVIDIA earnings", "AMD earnings"], tools.queries())
-        self.assertEqual(["chat_reply", "chat_reply", "chat_reply"], _features(llm))
-
     async def test_researched_answer_repairs_citations_and_lists_observed_source(self) -> None:
         tool_runner = _EvidenceToolRunner()
         evidence_id = build_evidence_ledger([tool_runner.outcome]).items[0].evidence_id
@@ -723,28 +616,6 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://example.com/report", text)
         self.assertEqual(1, metrics["evidence_repair_count"])
         self.assertEqual(["chat_reply", "chat_reply", "chat_reply"], _features(llm))
-
-    async def test_multiple_tools_from_one_turn_execute_together(self) -> None:
-        orchestrator, llm, tools = _build_orchestrator(
-            [
-                _turn(
-                    tool_calls=[
-                        _call("call_1", "web", '{"query":"latest NVDA news"}'),
-                        _call("call_2", "quote", '{"symbol":"NVDA"}'),
-                    ]
-                ),
-                _turn(text="Combined answer."),
-            ]
-        )
-
-        text, _ = await _run(
-            orchestrator,
-            request_text="latest NVDA stock price and news",
-        )
-
-        self.assertEqual("Combined answer.", text)
-        self.assertEqual(["web", "quote"], [call.name for call in tools.calls])
-        self.assertEqual(["chat_reply", "chat_reply"], _features(llm))
 
     async def test_exact_duplicate_is_skipped_then_model_answers(self) -> None:
         repeated = '{"query":"NVIDIA earnings"}'
@@ -932,41 +803,32 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, metrics["tool_call_count"])
         self.assertEqual(1, metrics["missing_tool_outcome_count"])
 
-    async def test_empty_final_pass_records_failure_reason(self) -> None:
-        orchestrator, llm, _tools = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "web", '{"query":"one"}')]),
-                _turn(),
-            ],
-            budget=AgentBudget(max_model_turns=1, max_tool_calls=4),
+    async def test_failed_final_pass_records_failure_reason(self) -> None:
+        # (name, final-pass turn factory, expected metrics, expected error substring or None)
+        cases = (
+            ("empty_final", lambda: _turn(),
+             {"chat_empty_final_count": 1, "chat_final_failure_count": 1, "chat_final_failure_reason": "empty"},
+             None),
+            ("provider_error_final", lambda: RuntimeError("provider unavailable"),
+             {"chat_final_failure_count": 1, "chat_final_failure_reason": "provider_error"},
+             "RuntimeError: provider unavailable"),
         )
-        metrics: dict[str, int | str] = {}
+        for name, make_final, expected_metrics, error_text in cases:
+            with self.subTest(name):
+                orchestrator, llm, _tools = _build_orchestrator(
+                    [_turn(tool_calls=[_call("call_1", "web", '{"query":"one"}')]), make_final()],
+                    budget=AgentBudget(max_model_turns=1, max_tool_calls=4),
+                )
+                metrics: dict[str, int | str] = {}
 
-        text, _ = await _run(orchestrator, metrics=metrics)
+                text, _ = await _run(orchestrator, metrics=metrics)
 
-        self.assertIn("Result for", text)
-        self.assertEqual(["chat_reply", "chat_reply_final"], _features(llm))
-        self.assertEqual(1, metrics["chat_empty_final_count"])
-        self.assertEqual(1, metrics["chat_final_failure_count"])
-        self.assertEqual("empty", metrics["chat_final_failure_reason"])
-
-    async def test_provider_error_final_pass_records_failure_reason(self) -> None:
-        orchestrator, llm, _tools = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "web", '{"query":"one"}')]),
-                RuntimeError("provider unavailable"),
-            ],
-            budget=AgentBudget(max_model_turns=1, max_tool_calls=4),
-        )
-        metrics: dict[str, int | str] = {}
-
-        text, _ = await _run(orchestrator, metrics=metrics)
-
-        self.assertIn("Result for", text)
-        self.assertEqual(["chat_reply", "chat_reply_final"], _features(llm))
-        self.assertEqual(1, metrics["chat_final_failure_count"])
-        self.assertEqual("provider_error", metrics["chat_final_failure_reason"])
-        self.assertIn("RuntimeError: provider unavailable", str(metrics["chat_final_failure_error"]))
+                self.assertIn("Result for", text)
+                self.assertEqual(["chat_reply", "chat_reply_final"], _features(llm))
+                for key, value in expected_metrics.items():
+                    self.assertEqual(value, metrics[key], key)
+                if error_text is not None:
+                    self.assertIn(error_text, str(metrics["chat_final_failure_error"]))
 
     async def test_length_limited_answer_continues_at_most_once(self) -> None:
         initial_turn = _turn(text="First half:", finish_reason="length")
@@ -999,18 +861,43 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, metrics["chat_continuation_failure_count"])
         self.assertEqual(["chat_reply", "chat_reply_continuation"], _features(llm))
 
-    async def test_reply_final_and_continuation_use_separate_output_budgets(self) -> None:
-        orchestrator, llm, _ = _build_orchestrator(
-            [
-                _turn(text="First half:", finish_reason="length"),
-                _turn(text="second half"),
-            ]
+    async def test_output_token_budgets_per_turn_kind(self) -> None:
+        deep_request = "deep: Compare multiple independent sources."
+        # (name, turn factory, max_completion_tokens override, provider name, _run kwargs,
+        #  expected max_tokens per call, only check first call, expected metrics)
+        cases = (
+            ("reply_and_continuation_use_separate_budgets",
+             lambda: [_turn(text="First half:", finish_reason="length"), _turn(text="second half")],
+             1200, None, {}, [1200, 700], False, {}),
+            ("post_tool_answer_has_more_headroom",
+             lambda: [_turn(tool_calls=[_call("call_1", "web", '{"query":"latest earnings"}')]),
+                      _turn(text="Grounded answer.")],
+             None, None, {}, [700, 1400], False, {}),
+            ("quick_profile_caps_each_budget",
+             lambda: [_turn(tool_calls=[_call("call_1", "web", '{"query":"joke origin"}')]),
+                      _turn(text="A short answer.")],
+             4096, None, {"request_text": "quick: Tell me a joke"}, [700, 1200], False,
+             {"answer_reply_token_budget": 700, "answer_tool_followup_token_budget": 1200,
+              "answer_final_token_budget": 1400, "answer_continuation_token_budget": 500}),
+            ("deep_responses_reserve_hidden_reasoning",
+             lambda: [_turn(text="Deep answer.")],
+             None, "openai", {"request_text": deep_request, "chat_model": "gpt-5.6-luna"}, [4096], True, {}),
         )
-        orchestrator.settings.max_completion_tokens = 1200
+        for name, make_turns, max_tokens, provider, kwargs, expected, first_only, expected_metrics in cases:
+            with self.subTest(name):
+                orchestrator, llm, _ = _build_orchestrator(make_turns())
+                if max_tokens is not None:
+                    orchestrator.settings.max_completion_tokens = max_tokens
+                if provider is not None:
+                    llm.provider_capabilities = SimpleNamespace(name=provider)
+                metrics: dict[str, int | str] = {}
 
-        await _run(orchestrator)
+                await _run(orchestrator, metrics=metrics if expected_metrics else None, **kwargs)
 
-        self.assertEqual([1200, 700], [call["max_tokens"] for call in llm.calls])
+                budgets = [call["max_tokens"] for call in llm.calls]
+                self.assertEqual(expected, budgets[:1] if first_only else budgets)
+                for key, value in expected_metrics.items():
+                    self.assertEqual(value, metrics[key], key)
 
     async def test_spurious_length_status_does_not_continue_complete_short_answer(self) -> None:
         orchestrator, llm, _ = _build_orchestrator(
@@ -1021,36 +908,6 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual("A complete short answer.", text)
         self.assertEqual(["chat_reply"], _features(llm))
-
-    async def test_post_tool_answer_turn_has_more_output_headroom(self) -> None:
-        orchestrator, llm, _ = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "web", '{"query":"latest earnings"}')]),
-                _turn(text="Grounded answer."),
-            ]
-        )
-
-        await _run(orchestrator)
-
-        self.assertEqual([700, 1400], [call["max_tokens"] for call in llm.calls])
-
-    async def test_quick_profile_caps_each_output_token_budget(self) -> None:
-        orchestrator, llm, _ = _build_orchestrator(
-            [
-                _turn(tool_calls=[_call("call_1", "web", '{"query":"joke origin"}')]),
-                _turn(text="A short answer."),
-            ]
-        )
-        orchestrator.settings.max_completion_tokens = 4096
-        metrics: dict[str, int | str] = {}
-
-        await _run(orchestrator, request_text="quick: Tell me a joke", metrics=metrics)
-
-        self.assertEqual([700, 1200], [call["max_tokens"] for call in llm.calls])
-        self.assertEqual(700, metrics["answer_reply_token_budget"])
-        self.assertEqual(1200, metrics["answer_tool_followup_token_budget"])
-        self.assertEqual(1400, metrics["answer_final_token_budget"])
-        self.assertEqual(500, metrics["answer_continuation_token_budget"])
 
     async def test_run_telemetry_is_correlated_and_flushed_once(self) -> None:
         orchestrator, _llm, _tools = _build_orchestrator(
@@ -1115,27 +972,29 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("couldn't generate a clean reply", text)
         self.assertEqual("deadline", writer.runs[0].step_records[-1].stop_reason)
 
-    async def test_model_request_timeout_preserves_provider_limit_within_work_budget(self) -> None:
-        orchestrator, llm, _tools = _build_orchestrator(
-            [_turn(text="simple answer")],
-            budget=AgentBudget(total_timeout_seconds=45, finalization_reserve_seconds=8),
+    async def test_model_request_timeout_is_bounded_by_provider_limit_and_work_budget(self) -> None:
+        # (name, total timeout, finalization reserve, exact timeout or None, exclusive min, inclusive max)
+        cases = (
+            ("long_budget_keeps_provider_limit", 45, 8, 30.0, None, None),
+            ("short_budget_does_not_expand_to_provider_limit", 10, 8, None, 0, 2.0),
         )
+        for name, total, reserve, exact, lower, upper in cases:
+            with self.subTest(name):
+                orchestrator, llm, _tools = _build_orchestrator(
+                    [_turn(text="simple answer")],
+                    budget=AgentBudget(total_timeout_seconds=total, finalization_reserve_seconds=reserve),
+                )
 
-        text, _ = await _run(orchestrator)
+                text, _ = await _run(orchestrator)
 
-        self.assertEqual("simple answer", text)
-        request_timeout = float(llm.calls[0]["request_timeout_seconds"])
-        self.assertEqual(30.0, request_timeout)
-        self.assertEqual(0, llm.calls[0]["request_max_retries"])
-
-    async def test_short_remaining_budget_does_not_expand_to_provider_limit(self) -> None:
-        orchestrator, llm, _tools = _build_orchestrator(
-            [_turn(text="simple answer")],
-            budget=AgentBudget(total_timeout_seconds=10, finalization_reserve_seconds=8),
-        )
-        await _run(orchestrator)
-        self.assertGreater(float(llm.calls[0]["request_timeout_seconds"]), 0)
-        self.assertLessEqual(float(llm.calls[0]["request_timeout_seconds"]), 2.0)
+                request_timeout = float(llm.calls[0]["request_timeout_seconds"])
+                if exact is not None:
+                    self.assertEqual("simple answer", text)
+                    self.assertEqual(exact, request_timeout)
+                    self.assertEqual(0, llm.calls[0]["request_max_retries"])
+                else:
+                    self.assertGreater(request_timeout, lower)
+                    self.assertLessEqual(request_timeout, upper)
 
 
 class _FakeLLM:
@@ -1371,6 +1230,12 @@ def _turn(
 
 def _features(llm: _FakeLLM) -> list[str]:
     return [str(call["feature"]) for call in llm.calls]
+
+
+def _plan_value(plan: object, path: str) -> object:
+    if path.endswith("[0]"):
+        return attrgetter(path[:-3])(plan)[0]
+    return attrgetter(path)(plan)
 
 
 if __name__ == "__main__":

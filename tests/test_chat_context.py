@@ -24,9 +24,29 @@ from nycti.chat.context import (
 from nycti.procedures.service import ProcedureMatch
 
 
+def _prompt_kwargs(**overrides):
+    kwargs = dict(
+        user_name="MemberC", user_id=123, user_global_name="matthew", owner_context="",
+        current_datetime_text="2026-03-19 19:00:00 PDT", prompt="", context_block="",
+        extended_context_block="", image_context_block="", vision_context_block="",
+        personal_profile_block="", memories_block="", channel_alias_block="",
+        member_alias_block="", mentioned_user_memories_block="",
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
 class ChatContextTests(unittest.TestCase):
-    def test_format_memories_block_uses_placeholder_when_empty(self) -> None:
-        self.assertEqual(format_memories_block([]), "(none)")
+    def test_empty_blocks_use_placeholders(self) -> None:
+        cases = [
+            ("memories", lambda: format_memories_block([]), "(none)"),
+            ("channel_aliases", lambda: format_channel_alias_block([]), "(none configured)"),
+            ("member_aliases", lambda: format_member_alias_block([]), "(none matched)"),
+            ("whitespace_personal_profile", lambda: format_personal_profile_block("  "), "(none)"),
+        ]
+        for name, render, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(render(), expected)
 
     def test_format_memories_block_labels_private_and_guild_ownership(self) -> None:
         rendered = format_memories_block(
@@ -57,15 +77,6 @@ class ChatContextTests(unittest.TestCase):
         self.assertIn("[private; fact; preference] Prefers short answers", rendered)
         self.assertIn("[lore; owner_user_id=2; fact; lore]", rendered)
 
-    def test_format_channel_alias_block_uses_placeholder_when_empty(self) -> None:
-        self.assertEqual(format_channel_alias_block([]), "(none configured)")
-
-    def test_format_member_alias_block_uses_placeholder_when_empty(self) -> None:
-        self.assertEqual(format_member_alias_block([]), "(none matched)")
-
-    def test_format_personal_profile_block_uses_placeholder_when_empty(self) -> None:
-        self.assertEqual(format_personal_profile_block("  "), "(none)")
-
     def test_format_related_memories_block_groups_by_user_id(self) -> None:
         rendered = format_related_memories_block(
             {
@@ -80,23 +91,18 @@ class ChatContextTests(unittest.TestCase):
         self.assertIn("user_id=456 [fact; plan] Is working on a build.", rendered)
         self.assertIn("user_id=456 [fact; extra] Should be capped.", rendered)
 
-    def test_select_related_memory_user_ids_uses_mentions_and_aliases(self) -> None:
-        selected = select_related_memory_user_ids(
-            current_user_id=123,
-            mentioned_user_ids=[789],
-            member_aliases=[type("Alias", (), {"user_id": 456})()],
-            member_identities=[type("Identity", (), {"user_id": 654})()],
-        )
-        self.assertEqual(selected, [789, 456, 654])
-
-    def test_select_related_memory_user_ids_ignores_unstructured_text(self) -> None:
-        selected = select_related_memory_user_ids(
-            current_user_id=123,
-            mentioned_user_ids=[],
-            member_aliases=[],
-        )
-
-        self.assertEqual([], selected)
+    def test_select_related_memory_user_ids(self) -> None:
+        cases = [
+            ("uses_mentions_aliases_and_identities", lambda: dict(
+                mentioned_user_ids=[789],
+                member_aliases=[type("Alias", (), {"user_id": 456})()],
+                member_identities=[type("Identity", (), {"user_id": 654})()],
+            ), [789, 456, 654]),
+            ("ignores_unstructured_text", lambda: dict(mentioned_user_ids=[], member_aliases=[]), []),
+        ]
+        for name, build, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(expected, select_related_memory_user_ids(current_user_id=123, **build()))
 
     def test_build_related_memory_query_includes_alias_user_id_mapping(self) -> None:
         rendered = build_related_memory_query(
@@ -106,36 +112,17 @@ class ChatContextTests(unittest.TestCase):
         self.assertIn("MemberB=user_id=456", rendered)
 
     def test_should_include_channel_aliases_only_for_cross_channel_send_requests(self) -> None:
-        self.assertTrue(
-            should_include_channel_aliases_for_prompt(
-                prompt="post this in alerts: deploy is live",
-                context_text="",
-            )
-        )
-        self.assertTrue(
-            should_include_channel_aliases_for_prompt(
-                prompt="can you send a note to the channel?",
-                context_text="",
-            )
-        )
-        self.assertFalse(
-            should_include_channel_aliases_for_prompt(
-                prompt="remind me tomorrow to check alerts",
-                context_text="",
-            )
-        )
-        self.assertFalse(
-            should_include_channel_aliases_for_prompt(
-                prompt="what happened in chat earlier?",
-                context_text="",
-            )
-        )
-        self.assertFalse(
-            should_include_channel_aliases_for_prompt(
-                prompt="tell him the truth and say hello to MemberC",
-                context_text="",
-            )
-        )
+        for prompt, expected in [
+            ("post this in alerts: deploy is live", True),
+            ("can you send a note to the channel?", True),
+            ("remind me tomorrow to check alerts", False),
+            ("what happened in chat earlier?", False),
+            ("tell him the truth and say hello to MemberC", False),
+        ]:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(
+                    expected, bool(should_include_channel_aliases_for_prompt(prompt=prompt, context_text=""))
+                )
 
     def test_build_user_prompt_keeps_context_but_not_duplicate_tool_instructions(self) -> None:
         rendered = build_user_prompt(
@@ -205,35 +192,22 @@ class ChatContextTests(unittest.TestCase):
         self.assertNotIn("Prefer one strong search/query first", rendered)
 
     def test_build_user_prompt_preserves_context_url_and_speaker_perspective(self) -> None:
-        rendered = build_user_prompt(
+        rendered = build_user_prompt(**_prompt_kwargs(
             user_name="MemberA",
-            user_id=123,
             user_global_name="MemberA",
-            owner_context="",
             current_datetime_text="Friday, July 24, 2026",
             prompt="tell MemberC that i knew",
             context_block="MemberC: summarize https://example.com/live-event",
-            extended_context_block="",
-            image_context_block="",
-            vision_context_block="",
-            personal_profile_block="",
-            memories_block="",
-            channel_alias_block="",
             member_alias_block="- MemberC: <@456> (user_id=456)",
-            mentioned_user_memories_block="",
-        )
+        ))
 
         self.assertIn("treat that URL as a supplied input", rendered)
         self.assertIn("rewrite ambiguous first-person pronouns", rendered)
         self.assertIn("caller's displayed name", rendered)
 
     def test_build_user_prompt_omits_empty_placeholder_sections(self) -> None:
-        rendered = build_user_prompt(
-            user_name="MemberC",
-            user_id=123,
-            user_global_name="matthew",
+        rendered = build_user_prompt(**_prompt_kwargs(
             owner_context="Current user is not the configured bot owner/admin.",
-            current_datetime_text="2026-03-19 19:00:00 PDT",
             prompt="what do you think?",
             context_block="(no recent context)",
             extended_context_block="(not requested yet; use `channel_ctx` if older Discord context is needed)",
@@ -244,7 +218,7 @@ class ChatContextTests(unittest.TestCase):
             channel_alias_block="(none configured)",
             member_alias_block="(none matched)",
             mentioned_user_memories_block="(none)",
-        )
+        ))
 
         self.assertIn("Current request:\nwhat do you think?", rendered)
         self.assertNotIn("Recent channel context:", rendered)
@@ -285,35 +259,23 @@ class ChatContextTests(unittest.TestCase):
         )
 
     def test_datetime_context_is_gated_by_request_relevance(self) -> None:
-        self.assertFalse(should_include_datetime_for_prompt("tell me a joke"))
-        self.assertTrue(should_include_datetime_for_prompt("what is NVDA trading at now?"))
-        self.assertTrue(should_include_datetime_for_prompt("remind me tomorrow"))
+        for prompt, expected in [
+            ("tell me a joke", False),
+            ("what is NVDA trading at now?", True),
+            ("remind me tomorrow", True),
+        ]:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(expected, bool(should_include_datetime_for_prompt(prompt)))
 
     def test_memory_retrieval_is_gated_by_personal_relevance(self) -> None:
-        self.assertFalse(
-            should_retrieve_memories_for_prompt(
-                prompt="what is the capital of France?",
-                context_text="",
-            )
-        )
-        self.assertTrue(
-            should_retrieve_memories_for_prompt(
-                prompt="what keyboard should I get for my setup?",
-                context_text="",
-            )
-        )
-        self.assertTrue(
-            should_retrieve_memories_for_prompt(
-                prompt="How are NVDA earnings looking?",
-                context_text="",
-            )
-        )
-        self.assertTrue(
-            should_retrieve_memories_for_prompt(
-                prompt="check $amd",
-                context_text="",
-            )
-        )
+        for prompt, expected in [
+            ("what is the capital of France?", False),
+            ("what keyboard should I get for my setup?", True),
+            ("How are NVDA earnings looking?", True),
+            ("check $amd", True),
+        ]:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(expected, bool(should_retrieve_memories_for_prompt(prompt=prompt, context_text="")))
 
 
 class _FakeMemoryService:
@@ -493,17 +455,9 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         await self._prepare(_TrackingMemoryService(), "what should I get for my setup?", timing_metrics=timings)
 
         expected = {
-            "ctx_tz_ms",
-            "ctx_mem_flag_ms",
-            "ctx_profile_ms",
-            "ctx_snapshot_ms",
-            "ctx_watchlist_ms",
-            "ctx_member_alias_ms",
-            "ctx_member_ids_ms",
-            "ctx_embed_ms",
-            "ctx_mem_query_ms",
-            "ctx_prepare_format_ms",
-            "ctx_prepare_ms",
+            "ctx_tz_ms", "ctx_mem_flag_ms", "ctx_profile_ms", "ctx_snapshot_ms", "ctx_watchlist_ms",
+            "ctx_member_alias_ms", "ctx_member_ids_ms", "ctx_embed_ms", "ctx_mem_query_ms",
+            "ctx_prepare_format_ms", "ctx_prepare_ms",
         }
         self.assertTrue(expected <= timings.keys())
         self.assertTrue(all(timings[key] >= 0 for key in expected))
@@ -519,29 +473,24 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("- MemberA: <@987> (user_id=987", prepared.member_alias_block)
         self.assertIn("also MemberA.global, MemberA_user", prepared.member_alias_block)
 
-    async def test_prepare_skips_channel_alias_lookup_without_send_hint(self) -> None:
-        channel_alias_service = _FakeChannelAliasService()
-        prepared = await self._prepare(
-            _FakeMemoryService(),
-            "remind me tomorrow to check deploy",
-            channel_alias_service=channel_alias_service,
-            include_memories=False,
-        )
+    async def test_prepare_channel_alias_lookup_follows_send_hint(self) -> None:
+        cases = [
+            ("no_send_hint_skips_lookup", "remind me tomorrow to check deploy", 0, "(none configured)"),
+            ("send_hint_includes_aliases", "post deploy is live in alerts", 1, "alerts: channel_id=123"),
+        ]
+        for name, prompt, expected_calls, expected_block in cases:
+            with self.subTest(name):
+                channel_alias_service = _FakeChannelAliasService()
+                prepared = await self._prepare(
+                    _FakeMemoryService(), prompt,
+                    channel_alias_service=channel_alias_service, include_memories=False,
+                )
 
-        self.assertEqual(channel_alias_service.list_calls, 0)
-        self.assertEqual(prepared.channel_alias_block, "(none configured)")
-
-    async def test_prepare_includes_channel_aliases_for_send_hint(self) -> None:
-        channel_alias_service = _FakeChannelAliasService()
-        prepared = await self._prepare(
-            _FakeMemoryService(),
-            "post deploy is live in alerts",
-            channel_alias_service=channel_alias_service,
-            include_memories=False,
-        )
-
-        self.assertEqual(channel_alias_service.list_calls, 1)
-        self.assertIn("alerts: channel_id=123", prepared.channel_alias_block)
+                self.assertEqual(channel_alias_service.list_calls, expected_calls)
+                if expected_calls:
+                    self.assertIn(expected_block, prepared.channel_alias_block)
+                else:
+                    self.assertEqual(prepared.channel_alias_block, expected_block)
 
     async def test_prepare_includes_profile_and_cheap_lexical_memory_on_every_enabled_turn(
         self,
@@ -565,32 +514,50 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(("NVDA", "AMD", "MU"), prepared.market_watchlist_symbols)
         self.assertIn("Personal: NVDA, AMD", prepared.market_watchlist_block)
 
-    async def test_prepare_prefetches_ticker_memory_without_embedding_call(self) -> None:
-        memory_service = _TrackingMemoryService()
-        await self._prepare(memory_service, "How are NVDA earnings looking?")
+    async def test_prepare_own_memory_embedding_and_budget(self) -> None:
+        keyboard = "what keyboard should I get for my setup?"
+        cases = [
+            # name, service class, prompt, embedding calls, own embeddings ("emb" = hybrid), limits, memories_block
+            ("ticker_prefetch_skips_embedding", _TrackingMemoryService, "How are NVDA earnings looking?",
+             0, [None], None, None),
+            ("explicit_recall_expands_budget", _TrackingMemoryService, "What do you remember about my projects?",
+             None, None, [8], None),
+            ("lexical_hit_still_uses_hybrid_embedding", _LexicalHitMemoryService, keyboard,
+             1, ["emb"], None, "likes keyboards"),
+            ("unavailable_embedding_falls_back_to_lexical", _UnavailableEmbeddingMemoryService, keyboard,
+             1, [None], None, "likes keyboards"),
+        ]
+        for name, service_cls, prompt, calls, own_embeddings, limits, memories in cases:
+            with self.subTest(name):
+                memory_service = service_cls()
+                prepared = await self._prepare(memory_service, prompt)
 
-        self.assertEqual(0, memory_service.embedding_calls)
-        self.assertEqual([None], memory_service.own_embeddings)
+                if calls is not None:
+                    self.assertEqual(calls, memory_service.embedding_calls)
+                if own_embeddings is not None:
+                    expected = [memory_service.embedding if e == "emb" else e for e in own_embeddings]
+                    self.assertEqual(expected, memory_service.own_embeddings)
+                if limits is not None:
+                    self.assertEqual(limits, memory_service.own_limits)
+                if memories is not None:
+                    self.assertIn(memories, prepared.memories_block)
 
-    async def test_prepare_skips_related_embedding_when_memories_are_excluded(self) -> None:
-        memory_service = _TrackingMemoryService()
-        await self._prepare(
-            memory_service,
-            "what should user_id=789 get?",
-            include_memories=False,
-            mentioned_user_ids=[789],
-        )
+    async def test_prepare_skips_related_embedding_when_not_needed(self) -> None:
+        cases = [
+            ("memories_excluded", _TrackingMemoryService, "what should user_id=789 get?",
+             {"include_memories": False, "mentioned_user_ids": [789]}, None),
+            ("related_users_disabled", _DisabledRelatedMemoryService, "explain photosynthesis",
+             {"mentioned_user_ids": [999]}, [(999,), (999,)]),
+        ]
+        for name, service_cls, prompt, options, lookups in cases:
+            with self.subTest(name):
+                memory_service = service_cls()
+                await self._prepare(memory_service, prompt, **options)
 
-        self.assertEqual(0, memory_service.embedding_calls)
-        self.assertEqual([], memory_service.related_embeddings)
-
-    async def test_prepare_skips_embedding_for_disabled_related_users(self) -> None:
-        memory_service = _DisabledRelatedMemoryService()
-        await self._prepare(memory_service, "explain photosynthesis", mentioned_user_ids=[999])
-
-        self.assertEqual([(999,), (999,)], memory_service.enabled_user_lookups)
-        self.assertEqual(0, memory_service.embedding_calls)
-        self.assertEqual([], memory_service.related_embeddings)
+                if lookups is not None:
+                    self.assertEqual(lookups, memory_service.enabled_user_lookups)
+                self.assertEqual(0, memory_service.embedding_calls)
+                self.assertEqual([], memory_service.related_embeddings)
 
     async def test_prepare_reuses_one_hybrid_embedding_for_caller_and_related_users(self) -> None:
         memory_service = _TrackingMemoryService()
@@ -629,28 +596,6 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((17,), prepared.procedure_memory_ids)
         self.assertIn("Fetch official reports", prepared.procedure_memory_block)
         self.assertIn("ctx_procedure_ms", timings)
-
-    async def test_prepare_expands_memory_budget_for_explicit_recall(self) -> None:
-        memory_service = _TrackingMemoryService()
-        await self._prepare(memory_service, "What do you remember about my projects?")
-
-        self.assertEqual([8], memory_service.own_limits)
-
-    async def test_prepare_uses_hybrid_embedding_when_lexical_memory_matches(self) -> None:
-        memory_service = _LexicalHitMemoryService()
-        prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?")
-
-        self.assertEqual(1, memory_service.embedding_calls)
-        self.assertEqual([memory_service.embedding], memory_service.own_embeddings)
-        self.assertIn("likes keyboards", prepared.memories_block)
-
-    async def test_prepare_falls_back_to_lexical_when_embedding_is_unavailable(self) -> None:
-        memory_service = _UnavailableEmbeddingMemoryService()
-        prepared = await self._prepare(memory_service, "what keyboard should I get for my setup?")
-
-        self.assertEqual(1, memory_service.embedding_calls)
-        self.assertEqual([None], memory_service.own_embeddings)
-        self.assertIn("likes keyboards", prepared.memories_block)
 
     async def test_related_lexical_hit_does_not_block_another_users_semantic_match(self) -> None:
         memory_service = _RelatedHybridMemoryService()

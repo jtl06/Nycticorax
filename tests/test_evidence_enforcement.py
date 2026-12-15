@@ -116,275 +116,87 @@ class EvidenceEnforcementTests(unittest.TestCase):
         append_evidence_guidance(run, metrics=None)
         self.assertEqual(original_message_count, len(run.messages))
 
-    def test_guidance_marks_composite_and_annual_results_as_self_contained(self) -> None:
-        run = _run()
-        run.outcomes = [
-            ToolOutcome(
-                call_id="deep",
-                tool_name="deep_research",
-                arguments='{"question":"compare"}',
-                status=ToolStatus.OK,
-                content="Deep evidence.",
-            ),
-            ToolOutcome(
-                call_id="annual",
-                tool_name="annual_perf",
-                arguments='{"symbols":["ALFA"]}',
-                status=ToolStatus.OK,
-                content="Annual evidence.",
-            ),
-        ]
-
-        append_evidence_guidance(run, metrics=None)
-
-        guidance = str(run.messages[-1]["content"])
-        self.assertIn("answer immediately from that result", guidance)
-        self.assertIn("Do not call web or url_extract merely to recheck", guidance)
-        self.assertIn("specific user-requested fact is absent", guidance)
-        self.assertIn("annual_perf is sufficient", guidance)
-
-    def test_current_price_web_result_routes_straight_to_quote(self) -> None:
-        run = _run(eligible_tool_names=frozenset({"quote"}))
-        run.successful_tools.add("web")
-
-        append_evidence_guidance(
-            run,
-            metrics=None,
-            request_text="What's the current price of SpaceX?",
+    def test_routing_guidance_cases(self) -> None:
+        # (name, fresh-run factory, request_text or None, required phrases, forbidden phrases)
+        price_request = "What's the current price of SpaceX?"
+        cases = (
+            ("composite_and_annual_results_self_contained", _composite_annual_run, None,
+             ("answer immediately from that result", "Do not call web or url_extract merely to recheck",
+              "specific user-requested fact is absent", "annual_perf is sufficient"), ()),
+            ("current_price_web_result_routes_to_quote", _web_run_with_quote_eligible, price_request,
+             ("call quote next", "Do not call url_extract", "For a remaining price or valuation requirement",
+              "search-result URL is not a user-supplied page request"), ()),
+            ("current_price_does_not_name_unavailable_quote", _web_run_without_quote, price_request,
+             (), ("call quote next", "quote is the authoritative next step")),
+            ("company_move_accepts_no_specific_catalyst", _company_move_run,
+             "Why did Snowflake stock move today?",
+             ("no specific event is itself useful evidence", "do not call web again just to manufacture",
+              "wrong company/date"), ()),
+            ("broad_quote_batch_prompts_synthesis", _broad_quote_batch_run, "Semiconductor sector today?",
+             ("data for 8 instruments", "lead with the latest supported session",
+              "Preserve an explicit historical/closing request", "neither is a rolling 24h return",
+              "synthesize the snapshot now", "Do not call calc merely to rank"),
+             ("returned live data",)),
+            ("valuation_batch_blocks_headline_replacement", _valuation_batch_run,
+             "What AAPL price would match NVDA's market cap?",
+             ("market caps/share counts", "Availability does not imply identical timestamps",
+              "answer now", "not intraday ranking headlines"), ()),
+            ("overlapping_small_batches_do_not_inflate_coverage", _overlapping_batches_run, None,
+             (), ("synthesize the snapshot now",)),
         )
+        for name, make_run, request_text, present, absent in cases:
+            with self.subTest(name):
+                run = make_run()
+                kwargs = {} if request_text is None else {"request_text": request_text}
+                append_evidence_guidance(run, metrics=None, **kwargs)
+                guidance = str(run.messages[-1]["content"])
+                for phrase in present:
+                    self.assertIn(phrase, guidance)
+                for phrase in absent:
+                    self.assertNotIn(phrase, guidance)
 
-        guidance = str(run.messages[-1]["content"])
-        self.assertIn("call quote next", guidance)
-        self.assertIn("Do not call url_extract", guidance)
-        self.assertIn("For a remaining price or valuation requirement", guidance)
-        self.assertIn("search-result URL is not a user-supplied page request", guidance)
-
-    def test_current_price_guidance_does_not_name_an_unavailable_quote_tool(self) -> None:
-        run = _run()
-        run.successful_tools.add("web")
-
-        append_evidence_guidance(
-            run,
-            metrics=None,
-            request_text="What's the current price of SpaceX?",
+    def test_quote_coverage_repair_cases(self) -> None:
+        required = ("NVDA", "AMD", "MU")
+        complete = {"stock_quote_status": "ok"}
+        # (name, outcomes or None to keep default, answer, repair kwargs, expected repaired,
+        #  guidance phrases, expected metrics or None for metrics=None, expected correction kinds)
+        cases = (
+            ("complete_batch_requires_every_symbol",
+             [_quote("quotes", '["NVDA","MU","AMD"]', "Three complete quotes.", complete)],
+             "NVDA is up while AMD is down.", {"request_text": "Compare NVDA, MU, and AMD."}, True,
+             ("MU", "Use the existing quote evidence"), {"quote_coverage_correction_count": 1}, None),
+            ("watchlist_forces_missing_quote_calls", None, "AMD is up today.",
+             {"required_quote_symbols": required, "available_tool_names": {"quote", "web"}}, True,
+             ("NVDA, AMD, MU", "Quote only the missing required symbols"),
+             {"watchlist_quote_correction_count": 1}, {CorrectionKind.ANSWER_REPAIR}),
+            ("watchlist_coverage_uses_typed_required_symbols",
+             [_quote("quotes", '["NVDA","AMD","MU"]', "Three complete quotes.", complete)],
+             "AMD and MU are up.",
+             {"request_text": "hows stock i care", "required_quote_symbols": required}, True,
+             ("NVDA",), None, None),
+            ("partial_batch_does_not_claim_missing_results",
+             [_quote("quotes", '["NVDA","UNKNOWN"]', "One quote and one failure.",
+                     {"stock_quote_status": "mixed"})],
+             "NVDA is up.", {"request_text": "Compare NVDA and UNKNOWN."}, False, (), None, None),
+            ("dynamic_universe_does_not_require_every_candidate",
+             [_quote("quotes", '["NVDA","MU","MCHP"]', "Three complete quotes.", complete)],
+             "NVDA and MU are the large-cap names in this result.",
+             {"request_text": "Report on semiconductor companies over $100B."}, False, (), None, None),
         )
-
-        guidance = str(run.messages[-1]["content"])
-        self.assertNotIn("call quote next", guidance)
-        self.assertNotIn("quote is the authoritative next step", guidance)
-
-    def test_company_move_guidance_accepts_no_specific_catalyst_after_web_and_quote(self) -> None:
-        run = _run(external=True)
-        run.outcomes.append(
-            ToolOutcome(
-                call_id="quote",
-                tool_name="quote",
-                arguments='{"symbols":["SNOW"]}',
-                status=ToolStatus.OK,
-                content="SNOW closed down 3.5% in a broad risk-off session.",
-                metrics={"stock_quote_success_symbol_count": 1},
-            )
-        )
-
-        append_evidence_guidance(
-            run,
-            metrics=None,
-            request_text="Why did Snowflake stock move today?",
-        )
-
-        guidance = str(run.messages[-1]["content"])
-        self.assertIn("no specific event is itself useful evidence", guidance)
-        self.assertIn("do not call web again just to manufacture", guidance)
-        self.assertIn("wrong company/date", guidance)
-
-    def test_broad_successful_quote_batch_prompts_immediate_synthesis(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id="quotes",
-                tool_name="quote",
-                arguments='{"symbols":["NVDA","TSM","AVGO","AMD","QCOM","TXN","MU","INTC"]}',
-                status=ToolStatus.OK,
-                content="Eight current semiconductor quotes.",
-                metrics={"stock_quote_success_symbol_count": 8},
-            )
-        ]
-        run.successful_tools.add("quote")
-
-        append_evidence_guidance(run, metrics=None, request_text="Semiconductor sector today?")
-
-        guidance = str(run.messages[-1]["content"])
-        self.assertIn("data for 8 instruments", guidance)
-        self.assertNotIn("returned live data", guidance)
-        self.assertIn("lead with the latest supported session", guidance)
-        self.assertIn("Preserve an explicit historical/closing request", guidance)
-        self.assertIn("neither is a rolling 24h return", guidance)
-        self.assertIn("synthesize the snapshot now", guidance)
-        self.assertIn("Do not call calc merely to rank", guidance)
-
-    def test_public_valuation_quote_batch_blocks_headline_replacement(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id="valuation-quotes",
-                tool_name="quote",
-                arguments='{"symbols":["AAPL","NVDA"]}',
-                status=ToolStatus.OK,
-                content="Two current quotes with market caps and share counts.",
-                metrics={
-                    "stock_quote_success_symbol_count": 2,
-                    "stock_quote_valuation_symbol_count": 2,
-                },
-            )
-        ]
-        run.successful_tools.add("quote")
-
-        append_evidence_guidance(
-            run,
-            metrics=None,
-            request_text="What AAPL price would match NVDA's market cap?",
-        )
-
-        guidance = str(run.messages[-1]["content"])
-        self.assertIn("market caps/share counts", guidance)
-        self.assertIn("Availability does not imply identical timestamps", guidance)
-        self.assertIn("answer now", guidance)
-        self.assertIn("not intraday ranking headlines", guidance)
-
-    def test_complete_quote_batch_requires_every_symbol_in_compact_answer(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id="quotes",
-                tool_name="quote",
-                arguments='{"symbols":["NVDA","MU","AMD"]}',
-                status=ToolStatus.OK,
-                content="Three complete quotes.",
-                metrics={"stock_quote_status": "ok"},
-            )
-        ]
-        metrics: dict[str, int | str] = {}
-
-        repaired = request_answer_repair(
-            run,
-            _turn("NVDA is up while AMD is down."),
-            request_text="Compare NVDA, MU, and AMD.",
-            metrics=metrics,
-        )
-
-        self.assertTrue(repaired)
-        self.assertIn("MU", str(run.messages[-1]["content"]))
-        self.assertIn("Use the existing quote evidence", str(run.messages[-1]["content"]))
-        self.assertEqual(1, metrics["quote_coverage_correction_count"])
-
-    def test_complete_watchlist_forces_missing_quote_calls_before_answer(self) -> None:
-        run = _run(external=False)
-        metrics: dict[str, int | str] = {}
-
-        repaired = request_answer_repair(
-            run,
-            _turn("AMD is up today."),
-            required_quote_symbols=("NVDA", "AMD", "MU"),
-            available_tool_names={"quote", "web"},
-            metrics=metrics,
-        )
-
-        self.assertTrue(repaired)
-        self.assertIn("NVDA, AMD, MU", str(run.messages[-1]["content"]))
-        self.assertIn("Quote only the missing required symbols", str(run.messages[-1]["content"]))
-        self.assertEqual(
-            {CorrectionKind.ANSWER_REPAIR},
-            run.correction_kinds,
-        )
-        self.assertEqual(1, metrics["watchlist_quote_correction_count"])
-
-    def test_watchlist_answer_coverage_uses_typed_required_symbols(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id="quotes",
-                tool_name="quote",
-                arguments='{"symbols":["NVDA","AMD","MU"]}',
-                status=ToolStatus.OK,
-                content="Three complete quotes.",
-                metrics={"stock_quote_status": "ok"},
-            )
-        ]
-
-        repaired = request_answer_repair(
-            run,
-            _turn("AMD and MU are up."),
-            request_text="hows stock i care",
-            required_quote_symbols=("NVDA", "AMD", "MU"),
-            metrics=None,
-        )
-
-        self.assertTrue(repaired)
-        self.assertIn("NVDA", str(run.messages[-1]["content"]))
-
-    def test_partial_quote_batch_does_not_claim_missing_provider_results(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id="quotes",
-                tool_name="quote",
-                arguments='{"symbols":["NVDA","UNKNOWN"]}',
-                status=ToolStatus.OK,
-                content="One quote and one failure.",
-                metrics={"stock_quote_status": "mixed"},
-            )
-        ]
-
-        self.assertFalse(
-            request_answer_repair(
-                run,
-                _turn("NVDA is up."),
-                request_text="Compare NVDA and UNKNOWN.",
-                metrics=None,
-            )
-        )
-
-    def test_dynamic_universe_does_not_require_every_screened_candidate(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id="quotes",
-                tool_name="quote",
-                arguments='{"symbols":["NVDA","MU","MCHP"]}',
-                status=ToolStatus.OK,
-                content="Three complete quotes.",
-                metrics={"stock_quote_status": "ok"},
-            )
-        ]
-
-        repaired = request_answer_repair(
-            run,
-            _turn("NVDA and MU are the large-cap names in this result."),
-            request_text="Report on semiconductor companies over $100B.",
-            metrics=None,
-        )
-
-        self.assertFalse(repaired)
-
-    def test_overlapping_small_quote_batches_do_not_inflate_coverage(self) -> None:
-        run = _run(external=False)
-        run.outcomes = [
-            ToolOutcome(
-                call_id=f"quotes-{index}",
-                tool_name="quote",
-                arguments='{"symbols":["NVDA","TSM","AVGO","AMD","MU"]}',
-                status=ToolStatus.OK,
-                content=f"Quote batch {index}.",
-                metrics={"stock_quote_success_symbol_count": 5},
-            )
-            for index in range(2)
-        ]
-        run.successful_tools.add("quote")
-
-        append_evidence_guidance(run, metrics=None)
-
-        guidance = str(run.messages[-1]["content"])
-        self.assertNotIn("synthesize the snapshot now", guidance)
+        for name, outcomes, answer, kwargs, expected, phrases, expected_metrics, kinds in cases:
+            with self.subTest(name):
+                run = _run(external=False)
+                if outcomes is not None:
+                    run.outcomes = outcomes
+                metrics: dict[str, int | str] | None = None if expected_metrics is None else {}
+                repaired = request_answer_repair(run, _turn(answer), metrics=metrics, **kwargs)
+                self.assertEqual(expected, bool(repaired))
+                for phrase in phrases:
+                    self.assertIn(phrase, str(run.messages[-1]["content"]))
+                if kinds is not None:
+                    self.assertEqual(kinds, run.correction_kinds)
+                for key, value in (expected_metrics or {}).items():
+                    self.assertEqual(value, metrics[key])  # type: ignore[index]
 
     def test_invalid_candidate_gets_one_bounded_repair(self) -> None:
         run = _run()
@@ -524,6 +336,75 @@ def _run(
             provenance=source,
         )
     )
+    return run
+
+
+def _quote(call_id: str, symbols: str, content: str, metrics: dict[str, int | str]) -> ToolOutcome:
+    return ToolOutcome(
+        call_id=call_id,
+        tool_name="quote",
+        arguments=f'{{"symbols":{symbols}}}',
+        status=ToolStatus.OK,
+        content=content,
+        metrics=dict(metrics),
+    )
+
+
+def _composite_annual_run() -> AgentRun:
+    run = _run()
+    run.outcomes = [
+        ToolOutcome(call_id="deep", tool_name="deep_research", arguments='{"question":"compare"}',
+                    status=ToolStatus.OK, content="Deep evidence."),
+        ToolOutcome(call_id="annual", tool_name="annual_perf", arguments='{"symbols":["ALFA"]}',
+                    status=ToolStatus.OK, content="Annual evidence."),
+    ]
+    return run
+
+
+def _web_run_with_quote_eligible() -> AgentRun:
+    run = _run(eligible_tool_names=frozenset({"quote"}))
+    run.successful_tools.add("web")
+    return run
+
+
+def _web_run_without_quote() -> AgentRun:
+    run = _run()
+    run.successful_tools.add("web")
+    return run
+
+
+def _company_move_run() -> AgentRun:
+    run = _run(external=True)
+    run.outcomes.append(_quote("quote", '["SNOW"]', "SNOW closed down 3.5% in a broad risk-off session.",
+                               {"stock_quote_success_symbol_count": 1}))
+    return run
+
+
+def _broad_quote_batch_run() -> AgentRun:
+    run = _run(external=False)
+    run.outcomes = [_quote("quotes", '["NVDA","TSM","AVGO","AMD","QCOM","TXN","MU","INTC"]',
+                           "Eight current semiconductor quotes.", {"stock_quote_success_symbol_count": 8})]
+    run.successful_tools.add("quote")
+    return run
+
+
+def _valuation_batch_run() -> AgentRun:
+    run = _run(external=False)
+    run.outcomes = [_quote("valuation-quotes", '["AAPL","NVDA"]',
+                           "Two current quotes with market caps and share counts.",
+                           {"stock_quote_success_symbol_count": 2, "stock_quote_valuation_symbol_count": 2})]
+    run.successful_tools.add("quote")
+    return run
+
+
+def _overlapping_batches_run() -> AgentRun:
+    run = _run(external=False)
+    run.outcomes = [
+        _quote(f"quotes-{index}", '["NVDA","TSM","AVGO","AMD","MU"]', f"Quote batch {index}.",
+               {"stock_quote_success_symbol_count": 5})
+        for index in range(2)
+    ]
+    run.successful_tools.add("quote")
     return run
 
 

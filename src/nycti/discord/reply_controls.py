@@ -1,7 +1,8 @@
-"""Private, read-only follow-ups bound to the exact delivered Discord message."""
+"""Read-only follow-ups bound to the delivered message. Only successful refreshes are shared."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from functools import partial
 import json
 import logging
@@ -26,6 +27,11 @@ LABELS = {"refresh": "Refresh", "performance": "Performance", "drawdown": "Drawd
           "retry": "Retry", "report": "Report"}
 _READS = READ_ONLY_TOOL_NAMES - {"channel_ctx", "memory_search"}
 _MARKET_ACTIONS = ("refresh", "performance", "drawdown")
+
+
+@dataclass(frozen=True, slots=True)
+class _SharedRefresh:
+    text: str
 
 
 def market_arguments(metrics: dict, action: str) -> str | None:
@@ -93,16 +99,23 @@ async def handle_click(action: str, interaction: discord.Interaction) -> None:
     if (not interaction.guild_id or not message or message.author.id != bot.user.id or interaction.user.bot
             or not is_configured_guild(guild_id=interaction.guild_id, configured_guild_id=bot.settings.discord_guild_id)):
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    # A thinking deferral fixes the first follow-up's visibility before we know the outcome.
+    if action == "refresh":
+        await interaction.response.defer(thinking=False)
+    else:
+        await interaction.response.defer(ephemeral=True, thinking=True)
     try:
-        text = await _dispatch(bot, interaction, action)
+        result = await _dispatch(bot, interaction, action)
     except Exception:
         LOGGER.exception("Reply action %s failed for message %s", action, message.id)
-        text = "I couldn't finish that follow-up. Please try again."
-    await send_interaction_reply_chunks(interaction, text, ephemeral=True)
+        result = "I couldn't finish that follow-up. Please try again."
+    if isinstance(result, _SharedRefresh):
+        await send_interaction_reply_chunks(interaction, result.text, ephemeral=False)
+    else:
+        await send_interaction_reply_chunks(interaction, result, ephemeral=True)
 
 
-async def _dispatch(bot, interaction, action: str) -> str:
+async def _dispatch(bot, interaction, action: str) -> str | _SharedRefresh:
     snapshot = await find_response_snapshot(
         database=bot.database, cache=bot._response_diagnostic_cache, guild_id=interaction.guild_id,
         channel_id=interaction.channel_id, reference_message_id=interaction.message.id,
@@ -143,7 +156,7 @@ async def _dispatch(bot, interaction, action: str) -> str:
         bot._active_requests.clear(key, task)
 
 
-async def _follow_up(bot, interaction, snapshot, action: str) -> str | None:
+async def _follow_up(bot, interaction, snapshot, action: str) -> str | _SharedRefresh | None:
     user = interaction.user
     scope = dict(guild_id=interaction.guild_id, channel_id=interaction.channel_id,
                  user_id=user.id, source_message_id=interaction.id)
@@ -161,7 +174,7 @@ async def _follow_up(bot, interaction, snapshot, action: str) -> str | None:
             LOGGER.warning("Market follow-up unavailable action=%s status=%s latency_ms=%s",
                            action, outcome.status, outcome.latency_ms)
             return None
-        return outcome.direct_reply
+        return _SharedRefresh(outcome.direct_reply) if action == "refresh" else outcome.direct_reply
 
     prompt = snapshot.prompt
     context, images, labels = [], [], []

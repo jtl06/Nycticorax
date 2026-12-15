@@ -16,28 +16,16 @@ from nycti.discord.invocation import (
 
 
 class InvocationHelpersTests(unittest.TestCase):
-    def test_explicit_name_requires_a_leading_direct_address(self) -> None:
-        self.assertTrue(
-            has_explicit_name_prefix("Hey Nycti, can you help?", invocation_name="Nycti")
-        )
-        self.assertTrue(
-            has_explicit_name_prefix("nycti: can you help?", invocation_name="Nycti")
-        )
-        self.assertFalse(
-            has_explicit_name_prefix("What does Nycti mean?", invocation_name="Nycti")
-        )
-        self.assertFalse(
-            has_explicit_name_prefix("Nycticorax is a genus", invocation_name="Nycti")
-        )
-
-    def test_explicit_name_cleanup_only_removes_the_address(self) -> None:
-        self.assertEqual(
-            strip_explicit_name_prefix(
-                "Hey Nycti, what does Nycti mean?",
-                invocation_name="Nycti",
-            ),
-            "what does Nycti mean?",
-        )
+    def test_explicit_name_requires_leading_address_and_cleanup_only_removes_it(self) -> None:
+        for text, expected in (("Hey Nycti, can you help?", True), ("nycti: can you help?", True),
+                               ("What does Nycti mean?", False), ("Nycticorax is a genus", False)):
+            with self.subTest(text=text):
+                self.assertEqual(expected, has_explicit_name_prefix(text, invocation_name="Nycti"))
+        with self.subTest("cleanup"):
+            self.assertEqual(
+                strip_explicit_name_prefix("Hey Nycti, what does Nycti mean?", invocation_name="Nycti"),
+                "what does Nycti mean?",
+            )
 
     def test_ambient_cooldown_is_scoped_to_user_and_channel(self) -> None:
         cooldown = AmbientInvocationCooldown(30)
@@ -77,44 +65,27 @@ class AmbientAddressednessClassifierTests(unittest.IsolatedAsyncioTestCase):
             json.loads(encoded_message),
         )
 
-    async def test_malformed_extra_key_oversized_and_failure_all_fail_closed(self) -> None:
-        llm = SimpleNamespace(
-            is_model_available=lambda _model: True,
-            complete_chat=AsyncMock(
-                side_effect=[
-                    SimpleNamespace(text="yes"),
-                    SimpleNamespace(text='{"addressed":true,"reason":"injected"}'),
-                    RuntimeError("provider down"),
-                ]
-            ),
-        )
-        classifier = AmbientAddressednessClassifier(
-            llm_client=llm,
-            model="economy-model",
-            max_content_chars=20,
-        )
-
-        self.assertFalse(await classifier.is_addressed("question one"))
-        self.assertFalse(await classifier.is_addressed("question two"))
-        self.assertFalse(await classifier.is_addressed("x" * 21))
-        self.assertFalse(await classifier.is_addressed("question three"))
-        self.assertEqual(3, llm.complete_chat.await_count)
-
-    async def test_timeout_fails_closed(self) -> None:
+    async def test_malformed_extra_key_oversized_failure_and_timeout_all_fail_closed(self) -> None:
         async def slow_call(**_kwargs):  # type: ignore[no-untyped-def]
             await asyncio.sleep(0.1)
             return SimpleNamespace(text='{"addressed":true}')
 
-        classifier = AmbientAddressednessClassifier(
-            llm_client=SimpleNamespace(
-                is_model_available=lambda _model: True,
-                complete_chat=slow_call,
-            ),
-            model="economy-model",
-            timeout_seconds=0.01,
+        cases = (
+            ("malformed", "question one", dict(return_value=SimpleNamespace(text="yes")), {}, 1),
+            ("extra key", "question two",
+             dict(return_value=SimpleNamespace(text='{"addressed":true,"reason":"injected"}')), {}, 1),
+            ("oversized skips model", "x" * 21, dict(return_value=SimpleNamespace(text='{"addressed":true}')), {}, 0),
+            ("provider failure", "question three", dict(side_effect=RuntimeError("provider down")), {}, 1),
+            ("timeout", "please help", dict(side_effect=slow_call), dict(timeout_seconds=0.01), 1),
         )
-
-        self.assertFalse(await classifier.is_addressed("please help"))
+        for name, content, mock_kwargs, classifier_kwargs, calls in cases:
+            with self.subTest(name):
+                llm = SimpleNamespace(is_model_available=lambda _model: True, complete_chat=AsyncMock(**mock_kwargs))
+                classifier = AmbientAddressednessClassifier(
+                    llm_client=llm, model="economy-model", max_content_chars=20, **classifier_kwargs,
+                )
+                self.assertFalse(await classifier.is_addressed(content))
+                self.assertEqual(calls, llm.complete_chat.await_count)
 
 
 class BotInvocationPolicyTests(unittest.IsolatedAsyncioTestCase):
@@ -234,59 +205,26 @@ class BotInvocationPolicyTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    async def test_broadcast_and_role_mentions_never_trigger_mention_or_ambient(self) -> None:
-        bot = self._bot(
-            modes=("mention_reply", "ambient"),
-            ambient_channel_ids=(10,),
+    async def test_untriggerable_messages_fail_closed(self) -> None:
+        mention_ambient = ("mention_reply", "ambient")
+        all_modes = ("mention_reply", "explicit_name", "ambient")
+        cases = (
+            ("broadcast mention", mention_ambient,
+             dict(content="What changed? @everyone", mention_everyone=True), None),
+            ("role mention", mention_ambient,
+             dict(content="What changed?", user_id=21, role_mentions=[SimpleNamespace(id=77)]), None),
+            ("ambient does not intercept reply to a person", mention_ambient,
+             dict(content="What do you mean?", reference=SimpleNamespace(message_id=7, resolved=None)), 55),
+            ("bot author", all_modes, dict(content="Nycti, help", author_is_bot=True), None),
+            ("dm", all_modes, dict(content="Nycti, help", guild_id=None), None),
+            ("wrong guild", all_modes, dict(content="Nycti, help", guild_id=2), None),
         )
-
-        self.assertIsNone(
-            await self._reason(
-                bot,
-                self._message("What changed? @everyone", mention_everyone=True),
-            )
-        )
-        self.assertIsNone(
-            await self._reason(
-                bot,
-                self._message(
-                    "What changed?",
-                    user_id=21,
-                    role_mentions=[SimpleNamespace(id=77)],
-                ),
-            )
-        )
-
-    async def test_ambient_mode_does_not_intercept_replies_to_people(self) -> None:
-        bot = self._bot(
-            modes=("mention_reply", "ambient"),
-            ambient_channel_ids=(10,),
-        )
-        message = self._message(
-            "What do you mean?",
-            reference=SimpleNamespace(message_id=7, resolved=None),
-        )
-        message.channel.fetch_message.return_value = SimpleNamespace(
-            author=SimpleNamespace(id=55)
-        )
-
-        self.assertIsNone(await self._reason(bot, message))
-
-    async def test_all_modes_fail_closed_for_bots_dms_and_wrong_guilds(self) -> None:
-        bot = self._bot(
-            modes=("mention_reply", "explicit_name", "ambient"),
-            ambient_channel_ids=(10,),
-        )
-
-        self.assertIsNone(
-            await self._reason(
-                bot,
-                self._message("Nycti, help", author_is_bot=True),
-            )
-        )
-        self.assertIsNone(
-            await self._reason(bot, self._message("Nycti, help", guild_id=None))
-        )
-        self.assertIsNone(
-            await self._reason(bot, self._message("Nycti, help", guild_id=2))
-        )
+        for name, modes, message_kwargs, replied_author_id in cases:
+            with self.subTest(name):
+                bot = self._bot(modes=modes, ambient_channel_ids=(10,))
+                message = self._message(**message_kwargs)
+                if replied_author_id is not None:
+                    message.channel.fetch_message.return_value = SimpleNamespace(
+                        author=SimpleNamespace(id=replied_author_id)
+                    )
+                self.assertIsNone(await self._reason(bot, message))

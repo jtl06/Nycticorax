@@ -156,66 +156,39 @@ class EvidenceLedgerTests(unittest.TestCase):
         self.assertIn(f"[{item.evidence_id}]", sources)
         self.assertIn("https://investor.example.com/filing", sources)
 
-    def test_audit_accepts_known_evidence_citation(self) -> None:
-        ledger = _researched_ledger()
-        evidence_id = ledger.items[0].evidence_id
-
-        audit = ledger.audit_answer(f"Revenue increased by 20%. [{evidence_id}]")
-
-        self.assertEqual((evidence_id,), audit.cited_ids)
-        self.assertFalse(audit.lacks_citations)
-        self.assertEqual((), audit.unprovenanced_urls)
-        self.assertTrue(audit.valid)
-
-    def test_audit_detects_urls_missing_from_provenance(self) -> None:
-        ledger = _researched_ledger()
-        evidence_id = ledger.items[0].evidence_id
-
-        audit = ledger.audit_answer(
-            f"See [{evidence_id}] and https://invented.example/report."
+    def test_answer_audit_cases(self) -> None:
+        # (name, ledger factory, answer template using {eid}, audit kwargs, expected audit fields)
+        cases = (
+            ("known_citation_accepted", _researched_ledger, "Revenue increased by 20%. [{eid}]", {},
+             {"cited_ids": ("{eid}",), "lacks_citations": False, "unprovenanced_urls": (), "valid": True}),
+            ("url_missing_from_provenance", _researched_ledger,
+             "See [{eid}] and https://invented.example/report.", {},
+             {"unprovenanced_urls": ("https://invented.example/report",), "valid": False}),
+            ("researched_without_citation", _researched_ledger, "Revenue increased by 20 percent.", {},
+             {"researched": True, "lacks_citations": True, "valid": False}),
+            ("canonical_equivalent_url_accepted", _researched_ledger,
+             "Source: https://EXAMPLE.com/results/#details", {},
+             {"lacks_citations": False, "unprovenanced_urls": (), "valid": True}),
+            ("unknown_evidence_id", _researched_ledger, "Unsupported claim [E-0000000000].", {},
+             {"unknown_citation_ids": ("E-0000000000",), "lacks_citations": True}),
+            ("malformed_evidence_id", _researched_ledger, "Unsupported claim [E-NOTREAL].", {},
+             {"unknown_citation_ids": ("E-NOTREAL",)}),
+            ("caller_requires_citations_without_urls", _quote_ledger, "NVDA is 190.25.",
+             {"researched": True}, {"researched": True, "lacks_citations": True}),
         )
-
-        self.assertEqual(("https://invented.example/report",), audit.unprovenanced_urls)
-        self.assertFalse(audit.valid)
-
-    def test_audit_detects_researched_answer_without_citation(self) -> None:
-        ledger = _researched_ledger()
-
-        audit = ledger.audit_answer("Revenue increased by 20 percent.")
-
-        self.assertTrue(audit.researched)
-        self.assertTrue(audit.lacks_citations)
-        self.assertFalse(audit.valid)
-
-    def test_audit_accepts_canonical_equivalent_provenance_url(self) -> None:
-        ledger = _researched_ledger()
-
-        audit = ledger.audit_answer("Source: https://EXAMPLE.com/results/#details")
-
-        self.assertFalse(audit.lacks_citations)
-        self.assertEqual((), audit.unprovenanced_urls)
-        self.assertTrue(audit.valid)
-
-    def test_audit_flags_unknown_evidence_id(self) -> None:
-        ledger = _researched_ledger()
-
-        audit = ledger.audit_answer("Unsupported claim [E-0000000000].")
-
-        self.assertEqual(("E-0000000000",), audit.unknown_citation_ids)
-        self.assertTrue(audit.lacks_citations)
-
-        malformed = ledger.audit_answer("Unsupported claim [E-NOTREAL].")
-        self.assertEqual(("E-NOTREAL",), malformed.unknown_citation_ids)
-
-    def test_caller_can_require_citations_without_external_urls(self) -> None:
-        ledger = EvidenceLedger.from_outcomes([
-            _outcome(call_id="one", tool_name="quote", content="NVDA: 190.25")
-        ])
-
-        audit = ledger.audit_answer("NVDA is 190.25.", researched=True)
-
-        self.assertTrue(audit.researched)
-        self.assertTrue(audit.lacks_citations)
+        for name, make_ledger, answer, kwargs, expected in cases:
+            with self.subTest(name):
+                ledger = make_ledger()
+                evidence_id = ledger.items[0].evidence_id
+                audit = ledger.audit_answer(answer.format(eid=evidence_id), **kwargs)
+                for field, value in expected.items():
+                    actual = getattr(audit, field)
+                    if isinstance(value, bool):
+                        self.assertEqual(value, bool(actual), field)
+                        continue
+                    if value == ("{eid}",):
+                        value = (evidence_id,)
+                    self.assertEqual(value, actual, field)
 
     def test_action_proposals_are_not_answer_evidence(self) -> None:
         outcomes = [
@@ -250,6 +223,12 @@ def _researched_ledger() -> EvidenceLedger:
             content="Official results reported 20 percent revenue growth.",
             provenance=("https://example.com/results",),
         )
+    ])
+
+
+def _quote_ledger() -> EvidenceLedger:
+    return EvidenceLedger.from_outcomes([
+        _outcome(call_id="one", tool_name="quote", content="NVDA: 190.25")
     ])
 
 

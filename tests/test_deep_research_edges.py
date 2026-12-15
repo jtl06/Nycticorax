@@ -37,14 +37,14 @@ def _usage(*, feature: str) -> LLMUsage:
 
 
 class DeepResearchToolParsingTests(unittest.TestCase):
-    def test_parser_accepts_web_question_and_nullable_focus(self) -> None:
-        payload = parse_deep_research_arguments('{"question":"Compare Alpha","focus":null}')
-        self.assertEqual("Compare Alpha", payload.question)
-        self.assertIsNone(payload.focus)
-
-    def test_parser_rejects_removed_nested_tool_arguments(self) -> None:
+    def test_parser_accepts_web_question_and_rejects_removed_nested_arguments(self) -> None:
+        with self.subTest("question with nullable focus"):
+            payload = parse_deep_research_arguments('{"question":"Compare Alpha","focus":null}')
+            assert payload is not None
+            self.assertEqual("Compare Alpha", payload.question)
+            self.assertIsNone(payload.focus)
         for field in ("symbols", "urls", "youtube_urls", "calculations"):
-            with self.subTest(field=field):
+            with self.subTest(removed_field=field):
                 self.assertIsNone(parse_deep_research_arguments(json.dumps({
                     "question": "Compare Alpha", field: ["value"],
                 })))
@@ -225,71 +225,64 @@ class CompositeResearchEvidenceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
-    async def test_web_research_preserves_usage_and_source_provenance(self) -> None:
+    async def test_web_research_tool_result_preserves_provenance(self) -> None:
         usage = _usage(feature="deep_research_plan")
-        url = "https://agency.gov/report"
-        research_result = DeepResearchResult(
-            question="Compare Alpha",
-            queries=("official Alpha", "independent Alpha"),
-            outcomes=(
-                ToolOutcome(
-                    call_id="deep-1",
-                    tool_name="deep_research",
-                    arguments='{"query":"official Alpha"}',
-                    status=ToolStatus.OK,
-                    content=f"Official web evidence: {url}",
-                    provenance=(url,),
-                ),
-            ),
-            model_calls=(
-                DeepResearchModelCall(
-                    stage="planning",
-                    feature="deep_research_plan",
-                    model="economy-model",
-                    status="ok",
-                    latency_ms=1,
-                    usage=usage,
-                ),
-            ),
-            search_calls=(DeepResearchSearchCall("official Alpha", "ok", 1, 1),),
-            extract_calls=(),
-            used_fallback=False,
+        planning = DeepResearchModelCall(
+            stage="planning",
+            feature="deep_research_plan",
+            model="economy-model",
+            status="ok",
+            latency_ms=1,
+            usage=usage,
         )
-        executor = _CompositeExecutor(_StaticResearchService(research_result))
-
-        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha rigorously", focus="primary evidence"), None)
-
-        self.assertEqual(ToolStatus.OK, result.status)
-        self.assertIn("Official web evidence", result.content)
-        self.assertEqual((usage,), result.usage_records)
-        self.assertIn(url, result.provenance)
-
-    async def test_web_research_bounds_large_evidence(self) -> None:
-        web_url = "https://broad.example/report"
-        research_result = DeepResearchResult(
-            question="Compare Alpha",
-            queries=("broad Alpha research",),
-            outcomes=(
-                ToolOutcome(
-                    call_id="deep-large",
-                    tool_name="deep_research",
-                    arguments='{"query":"broad Alpha research"}',
-                    status=ToolStatus.OK,
-                    content=f"Broad web evidence: {web_url}\n" + ("W" * 30_000),
-                    provenance=(web_url,),
-                ),
+        cases = (
+            # name, call id, queries, url, content, model calls, focus, expected usages (None: unchecked)
+            (
+                "usage and source provenance", "deep-1", ("official Alpha", "independent Alpha"),
+                "https://agency.gov/report", "Official web evidence: https://agency.gov/report",
+                (planning,), "primary evidence", (usage,),
             ),
-            model_calls=(),
-            search_calls=(DeepResearchSearchCall("broad Alpha research", "ok", 1, 1),),
-            extract_calls=(),
-            used_fallback=False,
+            (
+                "large evidence is bounded", "deep-large", ("broad Alpha research",),
+                "https://broad.example/report",
+                "Broad web evidence: https://broad.example/report\n" + ("W" * 30_000), (), None, None,
+            ),
         )
-        executor = _CompositeExecutor(_StaticResearchService(research_result))
+        for name, call_id, queries, url, content, model_calls, focus, expected_usages in cases:
+            with self.subTest(name):
+                query = queries[0]
+                research_result = DeepResearchResult(
+                    question="Compare Alpha",
+                    queries=queries,
+                    outcomes=(
+                        ToolOutcome(
+                            call_id=call_id,
+                            tool_name="deep_research",
+                            arguments=json.dumps({"query": query}, separators=(",", ":")),
+                            status=ToolStatus.OK,
+                            content=content,
+                            provenance=(url,),
+                        ),
+                    ),
+                    model_calls=model_calls,
+                    search_calls=(DeepResearchSearchCall(query, "ok", 1, 1),),
+                    extract_calls=(),
+                    used_fallback=False,
+                )
+                executor = _CompositeExecutor(_StaticResearchService(research_result))
 
-        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha rigorously", focus=None), None)
+                result = await deep_research(
+                    executor,
+                    DeepResearchToolArguments(question="Compare Alpha rigorously", focus=focus),
+                    None,
+                )
 
-        self.assertLessEqual(len(result.content), 16_000)
-        self.assertIn(web_url, result.provenance)
+                self.assertIn(url, result.provenance)
+                self.assertLessEqual(len(result.content), 16_000)
+                if expected_usages is not None:
+                    self.assertEqual(ToolStatus.OK, result.status)
+                    self.assertIn("Official web evidence", result.content)
+                    self.assertEqual(expected_usages, result.usage_records)
 
     async def test_cancelling_meta_tool_cancels_composite_service(self) -> None:
         service = _BlockingResearchService()

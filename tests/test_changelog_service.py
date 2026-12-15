@@ -76,7 +76,9 @@ class ChangelogServiceTests(unittest.IsolatedAsyncioTestCase):
             select_factory=lambda _model: _FakeStatement(),
         )
 
-    async def test_channel_and_snapshot_state_round_trip(self) -> None:
+    async def test_guild_scoped_channel_and_snapshot_state_round_trip(self) -> None:
+        self.assertEqual("changelog_channel_id:7", ChangelogService.channel_key(7))
+        self.assertEqual("last_changelog_snapshot:7", ChangelogService.snapshot_key(7))
         service = self._service()
         session = _FakeSession()
 
@@ -90,56 +92,43 @@ class ChangelogServiceTests(unittest.IsolatedAsyncioTestCase):
         await service.set_channel_id(session, guild_id=7, channel_id=None)
         self.assertIsNone(await service.get_channel_id(session, guild_id=7))
 
-    async def test_post_announcement_uses_cached_channel(self) -> None:
-        channel = _FakeChannel()
-        service = self._service(channel=channel)
-
-        sent = await service.post_announcement(123, "Shipped the new loop.")
-
-        self.assertTrue(sent)
-        self.assertEqual(["Shipped the new loop."], channel.messages)
-
-    async def test_post_announcement_chunks_content_within_discord_limit(self) -> None:
-        channel = _FakeChannel()
-        service = self._service(channel=channel)
-        content = "# Changelog\n\n" + "\n".join(
-            f"- change {index}: " + ("x" * 220)
-            for index in range(20)
-        )
-
-        sent = await service.post_announcement(123, content)
-
-        self.assertTrue(sent)
-        self.assertGreater(len(channel.messages), 1)
-        self.assertTrue(all(len(message) <= 1900 for message in channel.messages))
-        self.assertEqual(
-            content.replace("\n\n", "").replace("\n", ""),
-            "".join(channel.messages).replace("\n\n", "").replace("\n", ""),
-        )
-
-    async def test_post_announcement_is_suppressed_during_global_cooldown(self) -> None:
+    async def test_post_announcement_cases(self) -> None:
         from nycti.discord.rate_limits import DiscordRateLimitCircuitBreaker
 
         class FakeRateLimit(Exception):
             status = 429
 
-        channel = _FakeChannel()
-        service = self._service(channel=channel)
-        breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60)
-        breaker.record_exception(FakeRateLimit())
+        short = "Shipped the new loop."
+        long = "# Changelog\n\n" + "\n".join(f"- change {index}: " + ("x" * 220) for index in range(20))
+        # name, content, global cooldown active, expected sent, expected message count (None = more than one)
+        cases = (
+            ("cached_channel_single_message", short, False, True, 1),
+            ("chunks_within_discord_limit", long, False, True, None),
+            ("suppressed_during_global_cooldown", short, True, False, 0),
+        )
+        for name, content, cooldown, expected_sent, expected_count in cases:
+            with self.subTest(name):
+                channel = _FakeChannel()
+                service = self._service(channel=channel)
+                breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60)
+                if cooldown:
+                    breaker.record_exception(FakeRateLimit())
+                with patch("nycti.changelog_service.DISCORD_OUTBOUND_CIRCUIT_BREAKER", breaker):
+                    sent = await service.post_announcement(123, content)
 
-        with patch(
-            "nycti.changelog_service.DISCORD_OUTBOUND_CIRCUIT_BREAKER",
-            breaker,
-        ):
-            sent = await service.post_announcement(123, "Shipped the new loop.")
-
-        self.assertFalse(sent)
-        self.assertEqual([], channel.messages)
-
-    def test_state_keys_are_guild_scoped(self) -> None:
-        self.assertEqual("changelog_channel_id:7", ChangelogService.channel_key(7))
-        self.assertEqual("last_changelog_snapshot:7", ChangelogService.snapshot_key(7))
+                self.assertEqual(expected_sent, sent)
+                if expected_count is None:
+                    self.assertGreater(len(channel.messages), 1)
+                else:
+                    self.assertEqual(expected_count, len(channel.messages))
+                if expected_count == 1:
+                    self.assertEqual([content], channel.messages)
+                if sent:
+                    self.assertTrue(all(len(message) <= 1900 for message in channel.messages))
+                    self.assertEqual(
+                        content.replace("\n\n", "").replace("\n", ""),
+                        "".join(channel.messages).replace("\n\n", "").replace("\n", ""),
+                    )
 
 
 if __name__ == "__main__":

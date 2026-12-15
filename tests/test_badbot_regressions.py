@@ -85,16 +85,17 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
         )
         case = load_live_benchmark_manifest().get_case("fixture-badbot-basket-3")
         for author in ("Nycti", "Member A"):
-            replay = _case_with_scenario_history(case, [(author, report)])
-            self.assertIn("MSFT", replay.discord.recent_messages[-1].content)
-            context = await build_live_benchmark_message_context(
-                replay, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,
-            )
-            lines = "\n".join(context.context_lines)
-            if author == "Nycti":
-                self.assertIn("visible report symbols: " + ", ".join(symbols), lines)
-            else:
-                self.assertNotIn("visible report symbols:", lines)
+            with self.subTest(author=author):
+                replay = _case_with_scenario_history(case, [(author, report)])
+                self.assertIn("MSFT", replay.discord.recent_messages[-1].content)
+                context = await build_live_benchmark_message_context(
+                    replay, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,
+                )
+                lines = "\n".join(context.context_lines)
+                if author == "Nycti":
+                    self.assertIn("visible report symbols: " + ", ".join(symbols), lines)
+                else:
+                    self.assertNotIn("visible report symbols:", lines)
 
     def test_narrowed_scope_and_topic_change_have_negative_checks(self):
         manifest = load_live_benchmark_manifest()

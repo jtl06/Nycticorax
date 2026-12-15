@@ -108,6 +108,27 @@ class _HappyTavily:
         )
 
 
+class _CommunityFirstTavily(_HappyTavily):
+    async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
+        return TavilySearchResponse(
+            query=query,
+            results=[
+                TavilySearchResult(
+                    title="Community discussion",
+                    url="https://community.vendor.example/latest-model-thread",
+                    content="A forum discussion of the release.",
+                    score=0.99,
+                ),
+                TavilySearchResult(
+                    title="Product announcement",
+                    url="https://vendor.example/latest-model",
+                    content="The publisher's product announcement.",
+                    score=0.80,
+                ),
+            ],
+        )
+
+
 class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_runs_parallel_search_extract_reduce_and_exposes_usage(self) -> None:
         llm = _HappyLLM()
@@ -213,58 +234,41 @@ class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metrics["deep_research_reduction_fallback_count"], 2)
         self.assertEqual(len(result.usages), 1)
 
-    async def test_primary_source_ranking_controls_bounded_extraction(self) -> None:
-        llm = _HappyLLM()
-        tavily = _HappyTavily()
-        service = WebResearchService(
-            llm_client=llm,  # type: ignore[arg-type]
-            tavily_client=tavily,  # type: ignore[arg-type]
-            config=DeepResearchConfig(
-                economy_model="economy-model",
-                max_extracts=1,
+    async def test_source_ranking_controls_bounded_extraction(self) -> None:
+        cases = (
+            # name, tavily factory, question, expected extracted URL prefix
+            (
+                "primary source over higher-scored commentary",
+                _HappyTavily,
+                "Compare alpha and beta",
+                "https://agency.gov/reports/",
+            ),
+            (
+                "first-party page over community subdomain",
+                _CommunityFirstTavily,
+                "What is Vendor's latest model?",
+                "https://vendor.example/latest-model",
             ),
         )
-
-        result = await service.research("Compare alpha and beta")
-
-        self.assertTrue(result.has_evidence)
-        self.assertEqual(len(tavily.extracted_urls), 1)
-        self.assertIn("agency.gov", tavily.extracted_urls[0])
-
-    async def test_first_party_pages_rank_above_community_subdomains(self) -> None:
-        class CommunityFirstTavily(_HappyTavily):
-            async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
-                return TavilySearchResponse(
-                    query=query,
-                    results=[
-                        TavilySearchResult(
-                            title="Community discussion",
-                            url="https://community.vendor.example/latest-model-thread",
-                            content="A forum discussion of the release.",
-                            score=0.99,
-                        ),
-                        TavilySearchResult(
-                            title="Product announcement",
-                            url="https://vendor.example/latest-model",
-                            content="The publisher's product announcement.",
-                            score=0.80,
-                        ),
-                    ],
+        for name, tavily_factory, question, expected_prefix in cases:
+            with self.subTest(name):
+                llm = _HappyLLM()
+                tavily = tavily_factory()
+                service = WebResearchService(
+                    llm_client=llm,  # type: ignore[arg-type]
+                    tavily_client=tavily,  # type: ignore[arg-type]
+                    config=DeepResearchConfig(economy_model="economy-model", max_extracts=1),
                 )
 
-        llm = _HappyLLM()
-        tavily = CommunityFirstTavily()
-        service = WebResearchService(
-            llm_client=llm,  # type: ignore[arg-type]
-            tavily_client=tavily,  # type: ignore[arg-type]
-            config=DeepResearchConfig(economy_model="economy-model", max_extracts=1),
-        )
+                result = await service.research(question)
 
-        await service.research("What is Vendor's latest model?")
-
-        self.assertEqual(["https://vendor.example/latest-model"], tavily.extracted_urls)
-        planning_messages = llm.calls[0]["messages"]
-        self.assertIn("site:<publisher-domain>", str(planning_messages))
+                self.assertTrue(result.has_evidence)
+                self.assertEqual(1, len(tavily.extracted_urls))
+                self.assertTrue(
+                    tavily.extracted_urls[0].startswith(expected_prefix), tavily.extracted_urls
+                )
+                if tavily_factory is _CommunityFirstTavily:
+                    self.assertIn("site:<publisher-domain>", str(llm.calls[0]["messages"]))
 
     async def test_overall_deadline_stops_later_stages(self) -> None:
         class SlowLLM:
@@ -299,22 +303,24 @@ class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
             config=DeepResearchConfig(economy_model="economy-model"),
         )
 
-        with self.assertRaises(ValueError):
-            await service.research("  ")
-        with self.assertRaises(ValueError):
-            await service.research("valid", timeout_seconds=0)
+        for name, question, kwargs in (
+            ("blank question", "  ", {}),
+            ("zero timeout", "valid", {"timeout_seconds": 0}),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                await service.research(question, **kwargs)
 
 
 class DeepResearchConfigTests(unittest.TestCase):
     def test_validates_hard_bounds(self) -> None:
-        with self.assertRaises(ValueError):
-            DeepResearchConfig(economy_model="")
-        with self.assertRaises(ValueError):
-            DeepResearchConfig(economy_model="economy", min_queries=1)
-        with self.assertRaises(ValueError):
-            DeepResearchConfig(economy_model="economy", max_queries=5)
-        with self.assertRaises(ValueError):
-            DeepResearchConfig(economy_model="economy", max_extracts=9)
+        for kwargs in (
+            {"economy_model": ""},
+            {"economy_model": "economy", "min_queries": 1},
+            {"economy_model": "economy", "max_queries": 5},
+            {"economy_model": "economy", "max_extracts": 9},
+        ):
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                DeepResearchConfig(**kwargs)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

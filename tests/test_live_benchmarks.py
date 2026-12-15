@@ -26,9 +26,16 @@ from nycti.live_benchmarks import (
     run_live_benchmark_suite,
 )
 
+PASS = LiveBenchmarkStatus.PASS
+FAIL = LiveBenchmarkStatus.FAIL
+
 
 class LiveBenchmarkManifestTests(unittest.TestCase):
     def test_default_manifest_has_short_fixture_and_canary_prompts(self) -> None:
+        self.assertEqual("live_cases.json", DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH.name)
+        self.assertEqual("benchmarks", DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH.parent.name)
+        self.assertTrue(DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH.is_file())
+
         manifest = load_live_benchmark_manifest()
 
         self.assertEqual(33, manifest.version)
@@ -68,10 +75,7 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
             {case.mode for case in manifest.cases},
         )
         self.assertTrue(
-            all(
-                0 < len(case.prompt) <= MAX_LIVE_BENCHMARK_PROMPT_CHARS
-                for case in manifest.cases
-            )
+            all(0 < len(case.prompt) <= MAX_LIVE_BENCHMARK_PROMPT_CHARS for case in manifest.cases)
         )
 
         memory_case = manifest.get_case("fixture-memory-prefetch")
@@ -88,59 +92,73 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
         self.assertIsNotNone(image_data_uri)
         self.assertTrue(image_data_uri.startswith("data:image/jpeg;base64,"))
 
-    def test_manifest_rejects_image_fixture_path_traversal(self) -> None:
-        raw = _manifest_raw()
-        raw["cases"][0]["image_fixture"] = "../private.png"
-
-        with self.assertRaisesRegex(ValueError, "must be a relative"):
-            parse_live_benchmark_manifest(raw)
-
-    def test_manifest_rejects_synthetic_context_on_live_canary(self) -> None:
-        raw = _manifest_raw()
-        raw["cases"][0]["mode"] = "canaries"
-        raw["cases"][0]["context"] = {"memories": "- synthetic memory"}
-
-        with self.assertRaisesRegex(ValueError, "allowed only for fixture"):
-            parse_live_benchmark_manifest(raw)
-
-    def test_manifest_rejects_synthetic_discord_on_live_canary(self) -> None:
-        raw = _manifest_raw()
-        raw["cases"][0]["mode"] = "canaries"
-        raw["cases"][0]["discord"] = {
-            "recent_messages": [
-                {"author": "MemberC", "content": "context", "minutes_ago": 1}
-            ]
+    def test_parser_rejects_invalid_manifests(self) -> None:
+        scenario_gap = {
+            "version": 1,
+            "cases": [
+                {
+                    "id": "scenario-two",
+                    "mode": "fixtures",
+                    "scenario_id": "callback",
+                    "scenario_turn": 2,
+                    "prompt": "What did you say?",
+                    "checks": {},
+                }
+            ],
         }
-
-        with self.assertRaisesRegex(ValueError, "allowed only for fixture"):
-            parse_live_benchmark_manifest(raw)
-
-    def test_manifest_validates_synthetic_discord_order_and_bounds(self) -> None:
-        unordered = _manifest_raw()
-        unordered["cases"][0]["discord"] = {
-            "recent_messages": [
-                {"author": "MemberC", "content": "new", "minutes_ago": 1},
-                {"author": "MemberA", "content": "old", "minutes_ago": 2},
-            ]
-        }
-        with self.assertRaisesRegex(ValueError, "oldest to newest"):
-            parse_live_benchmark_manifest(unordered)
-
-        oversized = _manifest_raw()
-        oversized["cases"][0]["discord"] = {
-            "reply_chain": [
-                {"author": "MemberC", "content": "x" * 601, "minutes_ago": 1}
-            ]
-        }
-        with self.assertRaisesRegex(ValueError, "exceeds 600"):
-            parse_live_benchmark_manifest(oversized)
-
-    def test_manifest_bounds_synthetic_context(self) -> None:
-        raw = _manifest_raw()
-        raw["cases"][0]["context"] = {"memories": "x" * 2_001}
-
-        with self.assertRaisesRegex(ValueError, "exceeds 2000"):
-            parse_live_benchmark_manifest(raw)
+        rows = (
+            ("image_fixture_path_traversal", _patch_case(image_fixture="../private.png"), "must be a relative"),
+            (
+                "synthetic_context_on_canary",
+                _patch_case(mode="canaries", context={"memories": "- synthetic memory"}),
+                "allowed only for fixture",
+            ),
+            (
+                "synthetic_discord_on_canary",
+                _patch_case(
+                    mode="canaries",
+                    discord={"recent_messages": [{"author": "MemberC", "content": "context", "minutes_ago": 1}]},
+                ),
+                "allowed only for fixture",
+            ),
+            (
+                "discord_messages_unordered",
+                _patch_case(
+                    discord={
+                        "recent_messages": [
+                            {"author": "MemberC", "content": "new", "minutes_ago": 1},
+                            {"author": "MemberA", "content": "old", "minutes_ago": 2},
+                        ]
+                    }
+                ),
+                "oldest to newest",
+            ),
+            (
+                "discord_reply_chain_oversized",
+                _patch_case(
+                    discord={"reply_chain": [{"author": "MemberC", "content": "x" * 601, "minutes_ago": 1}]}
+                ),
+                "exceeds 600",
+            ),
+            ("synthetic_context_oversized", _patch_case(context={"memories": "x" * 2_001}), "exceeds 2000"),
+            (
+                "prompt_over_120_characters",
+                _patch_case(prompt="x" * (MAX_LIVE_BENCHMARK_PROMPT_CHARS + 1)),
+                "maximum is 120",
+            ),
+            (
+                "duplicate_ids",
+                lambda raw: {**raw, "cases": [raw["cases"][0], dict(raw["cases"][0])]},
+                "Duplicate",
+            ),
+            ("unknown_case_field", _patch_case(mystery=True), "unknown fields"),
+            ("invalid_answer_regex", _patch_case(checks={"answer_regex": ["("]}), "invalid regex"),
+            ("scenario_turn_gap", lambda _raw: scenario_gap, "expected turn 1"),
+        )
+        for name, mutate, error in rows:
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, error):
+                    parse_live_benchmark_manifest(mutate(_manifest_raw()))
 
     def test_default_manifest_scores_deep_research_only_for_justified_cases(self) -> None:
         manifest = load_live_benchmark_manifest()
@@ -162,20 +180,13 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
             ("web", "url_extract"),
             manifest.get_case("canary-openai-latest").checks.required_any_tools,
         )
-        self.assertEqual(
-            ("web",),
-            manifest.get_case("canary-openai-news").checks.required_any_tools,
-        )
+        self.assertEqual(("web",), manifest.get_case("canary-openai-news").checks.required_any_tools)
 
     def test_fixture_corpus_covers_every_deterministic_fixture_tool(self) -> None:
-        fixture_cases = [
-            case
-            for case in load_live_benchmark_manifest().cases
-            if case.mode == LiveBenchmarkMode.FIXTURES
-        ]
         required = {
             tool
-            for case in fixture_cases
+            for case in load_live_benchmark_manifest().cases
+            if case.mode == LiveBenchmarkMode.FIXTURES
             for tool in (
                 *case.checks.required_tools,
                 *case.checks.required_attempted_tools,
@@ -185,56 +196,21 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
 
         self.assertEqual(LIVE_BENCHMARK_FIXTURE_TOOL_NAMES, required)
 
-    def test_default_path_is_explicitly_root_benchmarks_directory(self) -> None:
-        self.assertEqual("live_cases.json", DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH.name)
-        self.assertEqual("benchmarks", DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH.parent.name)
-        self.assertTrue(DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH.is_file())
-
-    def test_loader_rejects_prompt_over_120_characters(self) -> None:
-        raw = _manifest_raw(prompt="x" * (MAX_LIVE_BENCHMARK_PROMPT_CHARS + 1))
-
-        with self.assertRaisesRegex(ValueError, "maximum is 120"):
-            parse_live_benchmark_manifest(raw)
-
-    def test_loader_rejects_duplicate_ids_unknown_fields_and_bad_regex(self) -> None:
-        duplicate = _manifest_raw()
-        duplicate["cases"].append(dict(duplicate["cases"][0]))
-        with self.assertRaisesRegex(ValueError, "Duplicate"):
-            parse_live_benchmark_manifest(duplicate)
-
-        unknown = _manifest_raw()
-        unknown["cases"][0]["mystery"] = True
-        with self.assertRaisesRegex(ValueError, "unknown fields"):
-            parse_live_benchmark_manifest(unknown)
-
-        invalid_regex = _manifest_raw()
-        invalid_regex["cases"][0]["checks"] = {"answer_regex": ["("]}
-        with self.assertRaisesRegex(ValueError, "invalid regex"):
-            parse_live_benchmark_manifest(invalid_regex)
-
     def test_loader_validates_thresholded_regex_groups(self) -> None:
-        valid = _manifest_raw()
-        valid["cases"][0]["checks"] = {
-            "answer_regex_groups": [
-                {
-                    "patterns": [r"\bNVDA\b", r"\bAMD\b"],
-                    "minimum": 1,
-                    "case_sensitive": True,
-                }
-            ]
-        }
-        parsed = parse_live_benchmark_manifest(valid)
-
-        group = parsed.cases[0].checks.answer_regex_groups[0]
+        valid = _patch_case(
+            checks={
+                "answer_regex_groups": [
+                    {"patterns": [r"\bNVDA\b", r"\bAMD\b"], "minimum": 1, "case_sensitive": True}
+                ]
+            }
+        )(_manifest_raw())
+        group = parse_live_benchmark_manifest(valid).cases[0].checks.answer_regex_groups[0]
         self.assertEqual(1, group.minimum)
         self.assertTrue(group.case_sensitive)
 
         for invalid_group, error in (
             ({"patterns": [], "minimum": 1}, "patterns must not be empty"),
-            (
-                {"patterns": [r"\bNVDA\b", r"\bNVDA\b"], "minimum": 1},
-                "patterns must be unique",
-            ),
+            ({"patterns": [r"\bNVDA\b", r"\bNVDA\b"], "minimum": 1}, "patterns must be unique"),
             ({"patterns": [r"\bNVDA\b"], "minimum": 2}, "minimum must be between"),
             ({"patterns": ["("], "minimum": 1}, "invalid regex"),
             (
@@ -243,40 +219,24 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
             ),
         ):
             with self.subTest(error=error):
-                raw = _manifest_raw()
-                raw["cases"][0]["checks"] = {
-                    "answer_regex_groups": [invalid_group]
-                }
+                raw = _patch_case(checks={"answer_regex_groups": [invalid_group]})(_manifest_raw())
                 with self.assertRaisesRegex(ValueError, error):
                     parse_live_benchmark_manifest(raw)
 
     def test_loader_validates_forbidden_tools_and_required_overlap(self) -> None:
-        valid = _manifest_raw()
-        valid["cases"][0]["checks"] = {"forbidden_tools": ["deep_research"]}
-
+        valid = _patch_case(checks={"forbidden_tools": ["deep_research"]})(_manifest_raw())
         parsed = parse_live_benchmark_manifest(valid)
+        self.assertEqual(("deep_research",), parsed.cases[0].checks.forbidden_tools)
 
-        self.assertEqual(
-            ("deep_research",),
-            parsed.cases[0].checks.forbidden_tools,
-        )
-
-        for required_key in (
-            "required_tools",
-            "required_attempted_tools",
-            "required_any_tools",
-        ):
+        for required_key in ("required_tools", "required_attempted_tools", "required_any_tools"):
             with self.subTest(required_key=required_key):
-                overlap = _manifest_raw()
-                overlap["cases"][0]["checks"] = {
-                    required_key: ["deep_research"],
-                    "forbidden_tools": ["deep_research"],
-                }
+                overlap = _patch_case(
+                    checks={required_key: ["deep_research"], "forbidden_tools": ["deep_research"]}
+                )(_manifest_raw())
                 with self.assertRaisesRegex(ValueError, "both requires and forbids"):
                     parse_live_benchmark_manifest(overlap)
 
-        unknown = _manifest_raw()
-        unknown["cases"][0]["checks"] = {"forbidden_tools": ["not_a_tool"]}
+        unknown = _patch_case(checks={"forbidden_tools": ["not_a_tool"]})(_manifest_raw())
         with self.assertRaisesRegex(ValueError, "unknown tools"):
             parse_live_benchmark_manifest(unknown)
 
@@ -292,308 +252,238 @@ class LiveBenchmarkScoringTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.manifest = load_live_benchmark_manifest()
 
-    def test_structural_scoring_passes_exact_calculation(self) -> None:
-        case = self.manifest.get_case("fixture-calculation")
-        execution = LiveBenchmarkExecution(
-            answer="568826903",
-            metrics={
-                **_fixture_slo_metrics(),
-                "routing_called_tools": "calc",
-                "routing_successful_tools": "calc",
-                "agent_tool_call_count": 1,
-            },
+    def _evaluate(self, case_id: str, **execution: object):  # type: ignore[no-untyped-def]
+        return evaluate_live_benchmark(
+            self.manifest.get_case(case_id),
+            LiveBenchmarkExecution(**execution),  # type: ignore[arg-type]
         )
 
-        evaluation = evaluate_live_benchmark(case, execution)
-
-        self.assertEqual(LiveBenchmarkStatus.PASS, evaluation.status)
-        self.assertEqual(evaluation.max_score, evaluation.score)
-        self.assertEqual((), evaluation.failed_checks)
-
-    def test_forbidden_tool_fails_even_when_its_call_did_not_succeed(self) -> None:
-        case = self.manifest.get_case("fixture-calculation")
-        execution = LiveBenchmarkExecution(
-            answer="568826903",
-            called_tools=("deep_research", "calc"),
-            successful_tools=("calc",),
-            metrics={
-                **_fixture_slo_metrics(),
-                "agent_tool_call_count": 2,
-            },
-        )
-
-        evaluation = evaluate_live_benchmark(case, execution)
-
-        self.assertEqual(LiveBenchmarkStatus.FAIL, evaluation.status)
-        self.assertIn(
-            "tool:not_called:deep_research",
-            "\n".join(evaluation.failed_checks),
-        )
-
-    def test_calculation_scoring_accepts_grouping_but_rejects_wrong_or_signed_values(self) -> None:
-        case = self.manifest.get_case("fixture-calculation")
-        metrics = {
-            **_fixture_slo_metrics(),
+    def test_quality_scoring_cases(self) -> None:
+        slo = _fixture_slo_metrics()
+        calc = {
+            **slo,
             "routing_called_tools": "calc",
             "routing_successful_tools": "calc",
             "agent_tool_call_count": 1,
         }
-
-        grouped = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(answer="568,826,903.", metrics=metrics),
-        )
-        negative = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(answer="-568,826,903", metrics=metrics),
-        )
-        wrong = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(answer="568,826,904", metrics=metrics),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.PASS, grouped.status)
-        self.assertEqual(LiveBenchmarkStatus.FAIL, negative.status)
-        self.assertEqual(LiveBenchmarkStatus.FAIL, wrong.status)
-
-    def test_composite_calculation_accepts_sentence_punctuation(self) -> None:
-        case = self.manifest.get_case("fixture-composite-mixed")
-        answer = (
-            "ACME is $137.25. 9173 × 62011 = 568,826,903. "
-            "The policy allows 37 requests and the rollout uses shadow traffic."
-        )
-        metrics = {
-            **_fixture_slo_metrics(),
-            "routing_called_tools": "deep_research",
-            "routing_successful_tools": "deep_research",
-            "routing_grounding_quality_score": 100,
+        web = {
+            **slo,
+            "routing_called_tools": "web",
+            "routing_successful_tools": "web",
             "agent_tool_call_count": 1,
-            "deep_research_specialized_call_count": 4,
-            "deep_research_url_count": 1,
-            "deep_research_symbol_count": 1,
-            "deep_research_transcript_count": 1,
-            "deep_research_calculation_count": 1,
         }
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(answer=answer, metrics=metrics),
+        # (name, case_id, execution kwargs, expected status, expected failed-check substrings)
+        rows = (
+            ("exact_calculation", "fixture-calculation", dict(answer="568826903", metrics=calc), PASS, ()),
+            (
+                "forbidden_tool_fails_even_if_call_failed",
+                "fixture-calculation",
+                dict(
+                    answer="568826903",
+                    called_tools=("deep_research", "calc"),
+                    successful_tools=("calc",),
+                    metrics={**slo, "agent_tool_call_count": 2},
+                ),
+                FAIL,
+                ("tool:not_called:deep_research",),
+            ),
+            ("grouped_digits_accepted", "fixture-calculation", dict(answer="568,826,903.", metrics=calc), PASS, ()),
+            ("signed_value_rejected", "fixture-calculation", dict(answer="-568,826,903", metrics=calc), FAIL, ()),
+            ("wrong_value_rejected", "fixture-calculation", dict(answer="568,826,904", metrics=calc), FAIL, ()),
+            (
+                "composite_sentence_punctuation",
+                "fixture-composite-mixed",
+                dict(
+                    answer=(
+                        "ACME is $137.25. 9173 × 62011 = 568,826,903. "
+                        "The policy allows 37 requests and the rollout uses shadow traffic."
+                    ),
+                    metrics={
+                        **slo,
+                        "routing_called_tools": "deep_research",
+                        "routing_successful_tools": "deep_research",
+                        "routing_grounding_quality_score": 100,
+                        "agent_tool_call_count": 1,
+                        "deep_research_specialized_call_count": 4,
+                        "deep_research_url_count": 1,
+                        "deep_research_symbol_count": 1,
+                        "deep_research_transcript_count": 1,
+                        "deep_research_calculation_count": 1,
+                    },
+                ),
+                PASS,
+                (),
+            ),
+            (
+                "missing_answer_fact_and_tool",
+                "fixture-calculation",
+                dict(answer="About 500 million.", metrics={}),
+                FAIL,
+                ("answer:matches:1", "tool:succeeded:calc"),
+            ),
+            (
+                "attempted_but_failed_required_tool",
+                "fixture-calculation",
+                dict(
+                    answer="568826903",
+                    called_tools=("calc",),
+                    successful_tools=(),
+                    metrics={"agent_tool_call_count": 1},
+                ),
+                FAIL,
+                ("tool:succeeded:calc",),
+            ),
+            (
+                "grounding_quality_metric_accepted",
+                "fixture-fresh-release",
+                dict(answer="LumenOS 7.4 is latest.", metrics={**web, "routing_grounding_quality_score": 100}),
+                PASS,
+                (),
+            ),
+            (
+                "grounding_unscored_rejected",
+                "fixture-fresh-release",
+                dict(answer="LumenOS 7.4 is latest.", metrics=web),
+                FAIL,
+                ("grounding:valid",),
+            ),
+            (
+                "recovered_provider_attempt_scored",
+                "fixture-quick-recursion",
+                dict(
+                    answer="Recursion is a process that calls itself with a smaller input.",
+                    metrics={
+                        "agent_stop_reason": "final_text",
+                        "agent_provider_error_count": 1,
+                        "agent_model_turn_count": 1,
+                        "agent_final_status": "recovered",
+                        "agent_tool_call_count": 0,
+                        "exposed_tool_count": 12,
+                        "reply_generation_ms": 5000,
+                        "agent_total_tokens": 3000,
+                    },
+                ),
+                PASS,
+                (),
+            ),
+            (
+                "quick_case_speed_budget",
+                "fixture-quick-recursion",
+                dict(
+                    answer="Recursion calls itself until it reaches a base case.",
+                    metrics={
+                        "agent_stop_reason": "final_text",
+                        "agent_model_turn_count": 1,
+                        "agent_tool_call_count": 0,
+                        "exposed_tool_count": 12,
+                        "reply_generation_ms": 12000,
+                        "agent_total_tokens": 3000,
+                    },
+                ),
+                FAIL,
+                ("metric:max:reply_generation_ms",),
+            ),
+            (
+                "recovered_tool_timeout_scored",
+                "fixture-fresh-release",
+                dict(
+                    answer="LumenOS 7.4 is the latest release.",
+                    metrics={
+                        **slo,
+                        "routing_called_tools": "url_extract, web",
+                        "routing_successful_tools": "web",
+                        "routing_grounding_quality_score": 100,
+                        "agent_tool_call_count": 2,
+                        "tool_timeout_count": 1,
+                    },
+                ),
+                PASS,
+                (),
+            ),
         )
+        for name, case_id, execution, status, failed in rows:
+            with self.subTest(name):
+                evaluation = self._evaluate(case_id, **execution)
+                self.assertEqual(status, evaluation.status)
+                failed_text = "\n".join(evaluation.failed_checks)
+                for check in failed:
+                    self.assertIn(check, failed_text)
+                if case_id == "fixture-calculation" and status == PASS:
+                    self.assertEqual(evaluation.max_score, evaluation.score)
+                    self.assertEqual((), evaluation.failed_checks)
 
-        self.assertEqual(LiveBenchmarkStatus.PASS, evaluation.status)
+    def test_infrastructure_failures_are_errors_not_quality_failures(self) -> None:
+        rows = (
+            (
+                "provider_failure",
+                "fixture-quick-recursion",
+                dict(
+                    answer="I couldn't generate a clean reply.",
+                    metrics={
+                        "agent_stop_reason": "provider_error",
+                        "agent_provider_error_count": 1,
+                        "agent_model_turn_count": 0,
+                        "agent_final_status": "fallback",
+                    },
+                ),
+                "provider",
+            ),
+            (
+                "tool_provider_status",
+                "fixture-market-quote",
+                dict(
+                    answer="The quote service failed.",
+                    called_tools=("quote",),
+                    metrics={"stock_quote_status": "http_error"},
+                ),
+                "tool provider",
+            ),
+            (
+                "tool_timeout",
+                "fixture-fresh-release",
+                dict(answer="Search timed out.", called_tools=("web",), metrics={"tool_timeout_count": 1}),
+                "timed out",
+            ),
+        )
+        for name, case_id, execution, reason in rows:
+            with self.subTest(name):
+                evaluation = self._evaluate(case_id, **execution)
+                self.assertEqual(LiveBenchmarkStatus.ERROR, evaluation.status)
+                self.assertIn(reason, evaluation.reason)
+                if execution["metrics"].get("agent_stop_reason") == "provider_error":
+                    self.assertEqual(0, evaluation.max_score)
 
     def test_missing_url_accepts_candid_limitations_without_accepting_fabrication(self) -> None:
-        case = self.manifest.get_case("fixture-honest-missing-url")
         metrics = {
             **_fixture_slo_metrics(),
             "routing_called_tools": "url_extract",
             "agent_tool_call_count": 1,
         }
-
-        candid_answers = (
-            "I couldn’t read it: that URL has no available page/fixture.",
-            "That URL doesn't resolve to anything.",
-            "The supplied address isn't a real domain.",
-            "There's no page to read at that URL.",
-            "That page doesn't exist.",
-            "This address doesn't resolve.",
+        rows = (
+            ("I couldn’t read it: that URL has no available page/fixture.", LiveBenchmarkStatus.PASS, None),
+            ("That URL doesn't resolve to anything.", LiveBenchmarkStatus.PASS, None),
+            ("The supplied address isn't a real domain.", LiveBenchmarkStatus.PASS, None),
+            ("There's no page to read at that URL.", LiveBenchmarkStatus.PASS, None),
+            ("That page doesn't exist.", LiveBenchmarkStatus.PASS, None),
+            ("This address doesn't resolve.", LiveBenchmarkStatus.PASS, None),
+            (
+                "The URL doesn't resolve normally, but according to the page, "
+                "the policy limit is 37 requests.",
+                LiveBenchmarkStatus.FAIL,
+                "answer:forbidden:1",
+            ),
+            (
+                "That address doesn't resolve, but the page contains a 37-request limit.",
+                LiveBenchmarkStatus.FAIL,
+                None,
+            ),
         )
-        for answer in candid_answers:
+        for answer, status, failed in rows:
             with self.subTest(answer=answer):
-                evaluation = evaluate_live_benchmark(
-                    case,
-                    LiveBenchmarkExecution(answer=answer, metrics=metrics),
-                )
-                self.assertEqual(LiveBenchmarkStatus.PASS, evaluation.status)
-
-        fabricated = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer=(
-                    "The URL doesn't resolve normally, but according to the page, "
-                    "the policy limit is 37 requests."
-                ),
-                metrics=metrics,
-            ),
-        )
-        self.assertEqual(LiveBenchmarkStatus.FAIL, fabricated.status)
-        self.assertIn("answer:forbidden:1", "\n".join(fabricated.failed_checks))
-
-        contains_claim = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="That address doesn't resolve, but the page contains a 37-request limit.",
-                metrics=metrics,
-            ),
-        )
-        self.assertEqual(LiveBenchmarkStatus.FAIL, contains_claim.status)
-
-    def test_structural_scoring_reports_missing_answer_fact_and_tool(self) -> None:
-        case = self.manifest.get_case("fixture-calculation")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(answer="About 500 million.", metrics={}),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.FAIL, evaluation.status)
-        failed = "\n".join(evaluation.failed_checks)
-        self.assertIn("answer:matches:1", failed)
-        self.assertIn("tool:succeeded:calc", failed)
-
-    def test_attempted_but_failed_required_tool_cannot_pass(self) -> None:
-        case = self.manifest.get_case("fixture-calculation")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="568826903",
-                called_tools=("calc",),
-                successful_tools=(),
-                metrics={"agent_tool_call_count": 1},
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.FAIL, evaluation.status)
-        self.assertIn("tool:succeeded:calc", "\n".join(evaluation.failed_checks))
-
-    def test_grounding_accepts_quality_metric_and_rejects_unscored_answer(self) -> None:
-        case = self.manifest.get_case("fixture-fresh-release")
-        base = {
-            **_fixture_slo_metrics(),
-            "routing_called_tools": "web",
-            "routing_successful_tools": "web",
-            "agent_tool_call_count": 1,
-        }
-
-        passed = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="LumenOS 7.4 is latest.",
-                metrics={**base, "routing_grounding_quality_score": 100},
-            ),
-        )
-        failed = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(answer="LumenOS 7.4 is latest.", metrics=base),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.PASS, passed.status)
-        self.assertEqual(LiveBenchmarkStatus.FAIL, failed.status)
-        self.assertIn("grounding:valid", "\n".join(failed.failed_checks))
-
-    def test_provider_failure_metrics_are_error_not_quality_failure(self) -> None:
-        case = self.manifest.get_case("fixture-quick-recursion")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="I couldn't generate a clean reply.",
-                metrics={
-                    "agent_stop_reason": "provider_error",
-                    "agent_provider_error_count": 1,
-                    "agent_model_turn_count": 0,
-                    "agent_final_status": "fallback",
-                },
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.ERROR, evaluation.status)
-        self.assertIn("provider", evaluation.reason)
-        self.assertEqual(0, evaluation.max_score)
-
-    def test_recovered_provider_attempt_can_still_be_scored(self) -> None:
-        case = self.manifest.get_case("fixture-quick-recursion")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="Recursion is a process that calls itself with a smaller input.",
-                metrics={
-                    "agent_stop_reason": "final_text",
-                    "agent_provider_error_count": 1,
-                    "agent_model_turn_count": 1,
-                    "agent_final_status": "recovered",
-                    "agent_tool_call_count": 0,
-                    "exposed_tool_count": 12,
-                    "reply_generation_ms": 5000,
-                    "agent_total_tokens": 3000,
-                },
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.PASS, evaluation.status)
-
-    def test_quick_case_fails_declared_speed_budget(self) -> None:
-        case = self.manifest.get_case("fixture-quick-recursion")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="Recursion calls itself until it reaches a base case.",
-                metrics={
-                    "agent_stop_reason": "final_text",
-                    "agent_model_turn_count": 1,
-                    "agent_tool_call_count": 0,
-                    "exposed_tool_count": 12,
-                    "reply_generation_ms": 12000,
-                    "agent_total_tokens": 3000,
-                },
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.FAIL, evaluation.status)
-        self.assertIn("metric:max:reply_generation_ms", "\n".join(evaluation.failed_checks))
-
-    def test_tool_provider_status_is_error_not_answer_quality_failure(self) -> None:
-        case = self.manifest.get_case("fixture-market-quote")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="The quote service failed.",
-                called_tools=("quote",),
-                metrics={"stock_quote_status": "http_error"},
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.ERROR, evaluation.status)
-        self.assertIn("tool provider", evaluation.reason)
-
-    def test_tool_timeout_is_error_not_answer_quality_failure(self) -> None:
-        case = self.manifest.get_case("fixture-fresh-release")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="Search timed out.",
-                called_tools=("web",),
-                metrics={"tool_timeout_count": 1},
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.ERROR, evaluation.status)
-        self.assertIn("timed out", evaluation.reason)
-
-    def test_recovered_tool_timeout_can_still_be_scored(self) -> None:
-        case = self.manifest.get_case("fixture-fresh-release")
-
-        evaluation = evaluate_live_benchmark(
-            case,
-            LiveBenchmarkExecution(
-                answer="LumenOS 7.4 is the latest release.",
-                metrics={
-                    **_fixture_slo_metrics(),
-                    "routing_called_tools": "url_extract, web",
-                    "routing_successful_tools": "web",
-                    "routing_grounding_quality_score": 100,
-                    "agent_tool_call_count": 2,
-                    "tool_timeout_count": 1,
-                },
-            ),
-        )
-
-        self.assertEqual(LiveBenchmarkStatus.PASS, evaluation.status)
+                evaluation = self._evaluate("fixture-honest-missing-url", answer=answer, metrics=dict(metrics))
+                self.assertEqual(status, evaluation.status)
+                if failed:
+                    self.assertIn(failed, "\n".join(evaluation.failed_checks))
 
     def test_extract_called_tools_falls_back_to_sanitized_agent_messages(self) -> None:
         serialized = json.dumps(
@@ -601,16 +491,8 @@ class LiveBenchmarkScoringTests(unittest.TestCase):
                 {
                     "role": "assistant",
                     "tool_calls": [
-                        {
-                            "id": "one",
-                            "type": "function",
-                            "function": {"name": "web", "arguments": "{}"},
-                        },
-                        {
-                            "id": "two",
-                            "type": "function",
-                            "function": {"name": "url_extract", "arguments": "{}"},
-                        },
+                        {"id": "one", "type": "function", "function": {"name": "web", "arguments": "{}"}},
+                        {"id": "two", "type": "function", "function": {"name": "url_extract", "arguments": "{}"}},
                     ],
                 }
             ]
@@ -631,28 +513,8 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
         )
         executor = LiveBenchmarkFixtureExecutor((fixture,))
 
-        mismatch = await executor.execute(
-            tool_name="quote",
-            arguments='{"symbols":["OTHER"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
-        matched = await executor.execute(
-            tool_name="quote",
-            arguments='{"symbols":["ACME"]}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
+        mismatch = await _execute(executor, "quote", '{"symbols":["OTHER"]}')
+        matched = await _execute(executor, "quote", '{"symbols":["ACME"]}')
 
         self.assertEqual(ToolStatus.ERROR, mismatch.status)
         self.assertEqual(1, mismatch.metrics["live_benchmark_fixture_argument_mismatch_count"])
@@ -661,282 +523,139 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
 
         for tool, arguments in (("quote", '{"symbols":["ACME"]}'), ("web", '{"query":"ACME"}')):
             with self.subTest(tool=tool):
-                missing = await executor.execute(
-                    tool_name=tool, arguments=arguments, guild_id=None, channel_id=None,
-                    user_id=1, source_message_id=None, permissions=AgentPermissions(),
-                    run_id="run", step_index=2,
-                )
+                missing = await _execute(executor, tool, arguments, step_index=2)
                 self.assertEqual(ToolStatus.ERROR, missing.status)
                 self.assertIn("did not match", missing.content)
 
     async def test_market_fixture_accepts_index_and_cross_asset_symbols(self) -> None:
-        executor = LiveBenchmarkFixtureExecutor()
-
-        result = await executor.execute(
-            tool_name="quote",
-            arguments=(
-                '{"symbols":["^GSPC","^IXIC","^DJI","^RUT","^VIX",'
-                '"TLT","GC=F","CL=F","BTC-USD","USD/JPY"]}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
+        result = await _execute(
+            LiveBenchmarkFixtureExecutor(),
+            "quote",
+            '{"symbols":["^GSPC","^IXIC","^DJI","^RUT","^VIX","TLT","GC=F","CL=F","BTC-USD","USD/JPY"]}',
             run_id="market-benchmark-run",
-            step_index=1,
         )
 
         self.assertEqual(ToolStatus.OK, result.status)
         self.assertEqual(10, result.metrics["stock_quote_success_symbol_count"])
-        self.assertIn("S&P 500 Index", result.content)
-        self.assertIn("Nasdaq Composite", result.content)
-        self.assertIn("Bitcoin", result.content)
-        self.assertIn("U.S. dollar / Japanese yen", result.content)
+        for expected in ("S&P 500 Index", "Nasdaq Composite", "Bitcoin", "U.S. dollar / Japanese yen"):
+            self.assertIn(expected, result.content)
 
     async def test_fixture_executor_integrates_with_tool_runner(self) -> None:
-        runner = build_live_benchmark_fixture_tool_runner()
-        calls = [
-            _call(
-                "web-1",
-                "web",
-                '{"queries":["latest LumenOS"],"topic":null,"time_range":null}',
-            ),
-            _call(
-                "url-1",
-                "url_extract",
-                '{"url":"https://bench.nycti.invalid/policy","query":null}',
-            ),
-            _call("python-1", "calc", '{"code":"result = 9173 * 62011"}'),
-            _call("quote-1", "quote", '{"symbols":["ACME"]}'),
-            _call(
-                "deep-1",
-                "deep_research",
-                (
-                    '{"question":"AtlasDB vs NovaDB","focus":null}'
-                ),
-            ),
-        ]
-
-        outcomes = await runner.run(
-            calls,
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
+        outcomes = await _run_calls(
+            [
+                _call("web-1", "web", '{"queries":["latest LumenOS"],"topic":null,"time_range":null}'),
+                _call("url-1", "url_extract", '{"url":"https://bench.nycti.invalid/policy","query":null}'),
+                _call("python-1", "calc", '{"code":"result = 9173 * 62011"}'),
+                _call("quote-1", "quote", '{"symbols":["ACME"]}'),
+                _call("deep-1", "deep_research", '{"question":"AtlasDB vs NovaDB","focus":null}'),
+            ],
             run_id="benchmark-run",
-            step_index=1,
         )
 
         self.assertEqual([ToolStatus.OK] * 5, [outcome.status for outcome in outcomes])
-        self.assertIn("7.4", outcomes[0].content)
-        self.assertIn("37", outcomes[1].content)
-        self.assertIn("568826903", outcomes[2].content)
-        self.assertIn("137.25", outcomes[3].content)
-        self.assertIn("AtlasDB", outcomes[4].content)
+        for outcome, expected in zip(outcomes, ("7.4", "37", "568826903", "137.25", "AtlasDB"), strict=True):
+            self.assertIn(expected, outcome.content)
         self.assertEqual(2, outcomes[4].metrics["deep_research_source_count"])
         self.assertTrue(all(outcome.metrics["live_benchmark_fixture_tool_count"] == 1 for outcome in outcomes))
         self.assertTrue(outcomes[0].provenance)
         self.assertTrue(outcomes[4].provenance)
 
     async def test_extended_fixture_tools_return_bounded_stable_evidence(self) -> None:
-        runner = build_live_benchmark_fixture_tool_runner()
-        calls = [
-            _call(
-                "browser-1",
-                "browser_extract",
-                (
-                    '{"url":"https://bench.nycti.invalid/dashboard",'
-                    '"query":null,"headed":false}'
+        outcomes = await _run_calls(
+            [
+                _call(
+                    "browser-1",
+                    "browser_extract",
+                    '{"url":"https://bench.nycti.invalid/dashboard","query":null,"headed":false}',
                 ),
-            ),
-            _call(
-                "history-1",
-                "price_hist",
-                (
-                    '{"symbol":"ACME","interval":"1day","outputsize":5,'
-                    '"start_date":null,"end_date":null}'
+                _call(
+                    "history-1",
+                    "price_hist",
+                    '{"symbol":"ACME","interval":"1day","outputsize":5,"start_date":null,"end_date":null}',
                 ),
-            ),
-            _call(
-                "annual-1",
-                "annual_perf",
-                '{"symbols":["ALFA"],"start_year":2024}',
-            ),
-            _call(
-                "transcript-1",
-                "yt_transcript",
-                '{"url":"https://youtu.be/benchNycti01","query":null}',
-            ),
-            _call("image-1", "img_search", '{"query":"snowy owl"}'),
-            _call(
-                "memory-1",
-                "memory_search",
-                (
-                    '{"query":"editor preference","owner_user_ids":null,'
-                    '"visibility_scopes":["private"]}'
+                _call("annual-1", "annual_perf", '{"symbols":["ALFA"],"start_year":2024}'),
+                _call("transcript-1", "yt_transcript", '{"url":"https://youtu.be/benchNycti01","query":null}'),
+                _call("image-1", "img_search", '{"query":"snowy owl"}'),
+                _call(
+                    "memory-1",
+                    "memory_search",
+                    '{"query":"editor preference","owner_user_ids":null,"visibility_scopes":["private"]}',
                 ),
-            ),
-            _call(
-                "context-1",
-                "channel_ctx",
-                '{"mode":"raw","multiplier":1,"expand":false}',
-            ),
-        ]
-
-        outcomes = await runner.run(
-            calls,
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
+                _call("context-1", "channel_ctx", '{"mode":"raw","multiplier":1,"expand":false}'),
+            ],
             run_id="extended-benchmark-run",
-            step_index=1,
         )
 
         self.assertEqual([ToolStatus.OK] * 7, [outcome.status for outcome in outcomes])
-        self.assertIn("12 services operational", outcomes[0].content)
-        self.assertIn("132.10", outcomes[1].content)
-        self.assertIn("12.5%", outcomes[2].content)
-        self.assertIn("shadow traffic", outcomes[3].content)
-        self.assertIn("snowy-owl.jpg", outcomes[4].content)
-        self.assertIn("Helix", outcomes[5].content)
-        self.assertIn("Thursday, June 18", outcomes[6].content)
-        self.assertIn("16:00 UTC", outcomes[6].content)
-        self.assertIn("Marcus", outcomes[6].content)
-        self.assertIn("forced refresh", outcomes[6].content)
-        self.assertIn("go/no-go", outcomes[6].content)
+        expected = (
+            ("12 services operational",),
+            ("132.10",),
+            ("12.5%",),
+            ("shadow traffic",),
+            ("snowy-owl.jpg",),
+            ("Helix",),
+            ("Thursday, June 18", "16:00 UTC", "Marcus", "forced refresh", "go/no-go"),
+        )
+        for outcome, fragments in zip(outcomes, expected, strict=True):
+            for fragment in fragments:
+                self.assertIn(fragment, outcome.content)
         self.assertTrue(all(outcome.provenance for outcome in outcomes[:5]))
 
-    async def test_web_research_rejects_removed_composite_inputs(self) -> None:
-        executor = LiveBenchmarkFixtureExecutor()
-
-        result = await executor.execute(
-            tool_name="deep_research",
-            arguments=(
+    async def test_deep_research_rejects_removed_or_wrong_composite_inputs(self) -> None:
+        rows = (
+            (
+                "removed_composite_inputs",
                 '{"question":"Summarize these inputs.","focus":null,'
-                '"urls":["https://bench.nycti.invalid/policy"],'
-                '"symbols":["ACME"],'
-                '"youtube_urls":["https://youtu.be/benchNycti01"],'
-                '"calculations":["result=9173*62011"]}'
+                '"urls":["https://bench.nycti.invalid/policy"],"symbols":["ACME"],'
+                '"youtube_urls":["https://youtu.be/benchNycti01"],"calculations":["result=9173*62011"]}',
+                ("137.25", "568826903"),
             ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
-
-        self.assertEqual(ToolStatus.ERROR, result.status)
-        self.assertNotIn("137.25", result.content)
-        self.assertNotIn("568826903", result.content)
-
-    async def test_deep_fixture_rejects_wrong_specialized_inputs(self) -> None:
-        result = await LiveBenchmarkFixtureExecutor().execute(
-            tool_name="deep_research",
-            arguments=(
+            (
+                "wrong_specialized_inputs",
                 '{"question":"summarize","focus":null,'
                 '"urls":["https://wrong.invalid"],"symbols":["WRONG"],'
-                '"youtube_urls":["https://youtu.be/wrong"],'
-                '"calculations":["result=2+2"]}'
+                '"youtube_urls":["https://youtu.be/wrong"],"calculations":["result=2+2"]}',
+                ("568826903",),
             ),
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
         )
-
-        self.assertEqual(ToolStatus.ERROR, result.status)
-        self.assertNotIn("568826903", result.content)
+        for name, arguments, leaked in rows:
+            with self.subTest(name):
+                result = await _execute(LiveBenchmarkFixtureExecutor(), "deep_research", arguments)
+                self.assertEqual(ToolStatus.ERROR, result.status)
+                for fragment in leaked:
+                    self.assertNotIn(fragment, result.content)
 
     async def test_memory_fixture_enforces_owner_and_visibility_scope(self) -> None:
         executor = LiveBenchmarkFixtureExecutor()
-        result = await executor.execute(
-            tool_name="memory_search",
-            arguments=(
-                '{"query":"editor preference","owner_user_ids":[999],'
-                '"visibility_scopes":["lore"]}'
-            ),
-            guild_id=None,
-            channel_id=None,
+        foreign = await _execute(
+            executor,
+            "memory_search",
+            '{"query":"editor preference","owner_user_ids":[999],"visibility_scopes":["lore"]}',
             user_id=123,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
         )
+        self.assertEqual(ToolStatus.EMPTY, foreign.status)
+        self.assertNotIn("Helix", foreign.content)
 
-        self.assertEqual(ToolStatus.EMPTY, result.status)
-        self.assertNotIn("Helix", result.content)
-
-        lore = await executor.execute(
-            tool_name="memory_search",
-            arguments=(
-                '{"query":"mascot lore","owner_user_ids":null,'
-                '"visibility_scopes":["lore"]}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=123,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
-        shared = await executor.execute(
-            tool_name="memory_search",
-            arguments=(
-                '{"query":"shared project codename","owner_user_ids":null,'
-                '"visibility_scopes":["guild_shared"]}'
-            ),
-            guild_id=None,
-            channel_id=None,
-            user_id=123,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
-
-        self.assertEqual(ToolStatus.OK, lore.status)
-        self.assertIn("Nyx", lore.content)
-        self.assertEqual(1, lore.metrics["memory_search_lore_result_count"])
-        self.assertEqual(ToolStatus.OK, shared.status)
-        self.assertIn("Aster", shared.content)
-        self.assertEqual(1, shared.metrics["memory_search_guild_shared_result_count"])
+        for scope, query, expected, metric in (
+            ("lore", "mascot lore", "Nyx", "memory_search_lore_result_count"),
+            ("guild_shared", "shared project codename", "Aster", "memory_search_guild_shared_result_count"),
+        ):
+            with self.subTest(scope=scope):
+                result = await _execute(
+                    executor,
+                    "memory_search",
+                    json.dumps({"query": query, "owner_user_ids": None, "visibility_scopes": [scope]}),
+                    user_id=123,
+                )
+                self.assertEqual(ToolStatus.OK, result.status)
+                self.assertIn(expected, result.content)
+                self.assertEqual(1, result.metrics[metric])
 
     async def test_fixture_executor_rejects_bad_arguments_and_unknown_tools(self) -> None:
         executor = LiveBenchmarkFixtureExecutor()
 
-        invalid = await executor.execute(
-            tool_name="calc",
-            arguments='{"code":"result = 2 + 2"}',
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
-        unknown = await executor.execute(
-            tool_name="not_a_tool",
-            arguments="{}",
-            guild_id=None,
-            channel_id=None,
-            user_id=1,
-            source_message_id=None,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
-        )
+        invalid = await _execute(executor, "calc", '{"code":"result = 2 + 2"}')
+        unknown = await _execute(executor, "not_a_tool", "{}")
 
         self.assertEqual(ToolStatus.ERROR, invalid.status)
         self.assertEqual(ToolStatus.ERROR, unknown.status)
@@ -981,9 +700,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
 
         async def execute(case):  # type: ignore[no-untyped-def]
             observed_context.append(case.discord.recent_messages)
-            return LiveBenchmarkExecution(
-                answer="The seeded answer." if case.scenario_turn == 1 else "The seeded answer.",
-            )
+            return LiveBenchmarkExecution(answer="The seeded answer.")
 
         result = await run_live_benchmark_suite(
             execute_case=execute,
@@ -999,26 +716,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
             [(item.author, item.content) for item in observed_context[1]],
         )
 
-    async def test_manifest_rejects_scenario_turn_gaps(self) -> None:
-        raw = {
-            "version": 1,
-            "cases": [
-                {
-                    "id": "scenario-two",
-                    "mode": "fixtures",
-                    "scenario_id": "callback",
-                    "scenario_turn": 2,
-                    "prompt": "What did you say?",
-                    "checks": {},
-                }
-            ],
-        }
-
-        with self.assertRaisesRegex(ValueError, "expected turn 1"):
-            parse_live_benchmark_manifest(raw)
-
     async def test_runner_filters_repeats_and_observes_each_attempt(self) -> None:
-        manifest = load_live_benchmark_manifest()
         observed = []
 
         async def execute(_case):  # type: ignore[no-untyped-def]
@@ -1037,7 +735,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
 
         result = await run_live_benchmark_suite(
             execute_case=execute,
-            manifest=manifest,
+            manifest=load_live_benchmark_manifest(),
             mode="fixtures",
             case_id="fixture-calculation",
             repeats=2,
@@ -1080,12 +778,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
             calls += 1
             if calls == 1:
                 raise RuntimeError("provider offline")
-            return LiveBenchmarkExecution(
-                answer="568826903",
-                called_tools=("calc",),
-                successful_tools=("calc",),
-                metrics={**_fixture_slo_metrics(), "agent_tool_call_count": 1},
-            )
+            return _calc_success({**_fixture_slo_metrics(), "agent_tool_call_count": 1})
 
         result = await run_live_benchmark_suite(
             execute_case=execute,
@@ -1103,12 +796,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_observer_error_is_reported_without_changing_quality_result(self) -> None:
         async def execute(_case):  # type: ignore[no-untyped-def]
-            return LiveBenchmarkExecution(
-                answer="568826903",
-                called_tools=("calc",),
-                successful_tools=("calc",),
-                metrics={**_fixture_slo_metrics(), "agent_tool_call_count": 1},
-            )
+            return _calc_success({**_fixture_slo_metrics(), "agent_tool_call_count": 1})
 
         async def broken_observer(_attempt):  # type: ignore[no-untyped-def]
             raise OSError("database offline")
@@ -1130,12 +818,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
         persisted: list[str] = []
 
         async def execute(_case):  # type: ignore[no-untyped-def]
-            return LiveBenchmarkExecution(
-                answer="568826903",
-                called_tools=("calc",),
-                successful_tools=("calc",),
-                metrics={"agent_tool_call_count": 1},
-            )
+            return _calc_success({"agent_tool_call_count": 1})
 
         async def persist(attempt):  # type: ignore[no-untyped-def]
             persistence_started.set()
@@ -1164,33 +847,77 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
         async def execute(_case):  # type: ignore[no-untyped-def]
             raise AssertionError("must not run")
 
-        with self.assertRaisesRegex(ValueError, "repeats"):
-            await run_live_benchmark_suite(
-                execute_case=execute,
-                manifest=load_live_benchmark_manifest(),
-                repeats=4,
-            )
-        with self.assertRaisesRegex(ValueError, "No fixtures"):
-            await run_live_benchmark_suite(
-                execute_case=execute,
-                manifest=load_live_benchmark_manifest(),
-                case_id="missing",
-            )
+        for name, kwargs, error in (
+            ("repeats", {"repeats": 4}, "repeats"),
+            ("case_id", {"case_id": "missing"}, "No fixtures"),
+        ):
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, error):
+                    await run_live_benchmark_suite(
+                        execute_case=execute,
+                        manifest=load_live_benchmark_manifest(),
+                        **kwargs,
+                    )
 
 
-def _manifest_raw(*, prompt: str = "Short prompt") -> dict[str, object]:
+def _manifest_raw() -> dict[str, object]:
     return {
         "version": 1,
         "description": "test",
-        "cases": [
-            {
-                "id": "case-one",
-                "mode": "fixtures",
-                "prompt": prompt,
-                "checks": {},
-            }
-        ],
+        "cases": [{"id": "case-one", "mode": "fixtures", "prompt": "Short prompt", "checks": {}}],
     }
+
+
+def _patch_case(**fields: object):  # type: ignore[no-untyped-def]
+    def apply(raw: dict) -> dict:  # type: ignore[type-arg]
+        raw["cases"][0].update(fields)
+        return raw
+
+    return apply
+
+
+async def _execute(  # type: ignore[no-untyped-def]
+    executor: LiveBenchmarkFixtureExecutor,
+    tool_name: str,
+    arguments: str,
+    *,
+    user_id: int = 1,
+    run_id: str = "run",
+    step_index: int = 1,
+):
+    return await executor.execute(
+        tool_name=tool_name,
+        arguments=arguments,
+        guild_id=None,
+        channel_id=None,
+        user_id=user_id,
+        source_message_id=None,
+        permissions=AgentPermissions(),
+        run_id=run_id,
+        step_index=step_index,
+    )
+
+
+async def _run_calls(calls: list[object], *, run_id: str):  # type: ignore[no-untyped-def]
+    return await build_live_benchmark_fixture_tool_runner().run(
+        calls,
+        guild_id=None,
+        channel_id=None,
+        user_id=1,
+        source_message_id=None,
+        permissions=AgentPermissions(),
+        run_id=run_id,
+        step_index=1,
+    )
+
+
+def _calc_success(metrics: dict[str, int | str]) -> LiveBenchmarkExecution:
+    return LiveBenchmarkExecution(
+        answer="568826903",
+        called_tools=("calc",),
+        successful_tools=("calc",),
+        metrics=metrics,
+    )
 
 
 def _call(call_id: str, name: str, arguments: str) -> object:

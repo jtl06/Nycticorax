@@ -201,42 +201,32 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         self.assertEqual("unscored", scores[EvidenceMode.INTERNAL])
         self.assertEqual(0, scores[EvidenceMode.CITED])
 
-    def test_quick_non_grounded_answer_without_evidence_remains_unscored(self) -> None:
-        plan, _ = select_answer_plan(request_text="Tell me a joke", guild_id=1)
-        run = AgentRun(messages=[], answer_plan=plan)
-        metrics: dict[str, int | str] = {}
-
-        record_runtime_routing_metrics(metrics, run=run, answer_text="A joke.")
-
-        self.assertEqual(0, metrics["routing_grounding_expected"])
-        self.assertEqual(0, metrics["routing_grounding_miss_count"])
-        self.assertEqual("unscored", metrics["routing_grounding_quality_score"])
-
-    def test_ambiguous_default_without_promotion_remains_unscored(self) -> None:
-        plan, _ = select_answer_plan(
-            request_text="Help me brainstorm names for this project",
-            guild_id=1,
+    def test_answers_without_evidence_are_scored_only_when_grounding_expected(self) -> None:
+        # (name, request, seeded metrics, answer, expected metrics, expect unpromoted grounded plan)
+        cases = (
+            ("quick_non_grounded_unscored", "Tell me a joke", {}, "A joke.",
+             {"routing_grounding_expected": 0, "routing_grounding_miss_count": 0,
+              "routing_grounding_quality_score": "unscored"}, False),
+            ("ambiguous_default_unscored", "Help me brainstorm names for this project", {}, "Some names.",
+             {"routing_grounding_expected": 0, "routing_grounding_quality_score": "unscored"}, True),
+            ("labeled_expectation_scores_missing_evidence", "What is QuokkaDB 7.3?",
+             {"routing_grounding_expected": 1}, "A stale answer.",
+             {"routing_grounding_expected": 1, "routing_grounding_miss_count": 1,
+              "routing_grounding_quality_score": 0}, False),
         )
-        run = AgentRun(messages=[], answer_plan=plan)
-        metrics: dict[str, int | str] = {}
+        for name, request, seeded, answer, expected, unpromoted_grounded in cases:
+            with self.subTest(name):
+                plan, _ = select_answer_plan(request_text=request, guild_id=1)
+                run = AgentRun(messages=[], answer_plan=plan)
+                metrics: dict[str, int | str] = dict(seeded)
 
-        record_runtime_routing_metrics(metrics, run=run, answer_text="Some names.")
+                record_runtime_routing_metrics(metrics, run=run, answer_text=answer)
 
-        self.assertEqual("grounded", str(plan.profile))
-        self.assertFalse(plan.promoted_tool_names)
-        self.assertEqual(0, metrics["routing_grounding_expected"])
-        self.assertEqual("unscored", metrics["routing_grounding_quality_score"])
-
-    def test_labeled_grounding_expectation_scores_missing_evidence(self) -> None:
-        plan, _ = select_answer_plan(request_text="What is QuokkaDB 7.3?", guild_id=1)
-        run = AgentRun(messages=[], answer_plan=plan)
-        metrics: dict[str, int | str] = {"routing_grounding_expected": 1}
-
-        record_runtime_routing_metrics(metrics, run=run, answer_text="A stale answer.")
-
-        self.assertEqual(1, metrics["routing_grounding_expected"])
-        self.assertEqual(1, metrics["routing_grounding_miss_count"])
-        self.assertEqual(0, metrics["routing_grounding_quality_score"])
+                if unpromoted_grounded:
+                    self.assertEqual("grounded", str(plan.profile))
+                    self.assertFalse(plan.promoted_tool_names)
+                for key, value in expected.items():
+                    self.assertEqual(value, metrics[key], key)
 
 
 if __name__ == "__main__":

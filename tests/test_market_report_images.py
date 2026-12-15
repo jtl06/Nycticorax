@@ -1,7 +1,6 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 from io import BytesIO
-import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -17,7 +16,6 @@ from nycti.market_report_images import (
 from nycti.market_reports import MarketReport, QuoteRow, select_quote_row
 from nycti.yahoo.models import YahooMarketSnapshot
 from nycti.market_receipts import report_receipt
-from nycti.chat.tools.stock_workflows import parse_market_report
 from nycti.message_context import MessageContextCollector
 
 
@@ -78,13 +76,10 @@ class MarketReportImageTests(unittest.TestCase):
 
     def test_continuous_scale_caps_color_not_numeric_values(self):
         self.assertEqual(15, COLOR_LIMIT_PERCENT)
-        self.assertEqual(RED, change_color(-15))
-        self.assertEqual(RED, change_color(-90))
-        self.assertEqual(GREEN, change_color(15))
-        self.assertEqual(GREEN, change_color(90))
-        self.assertEqual(NEUTRAL, change_color(0))
-        self.assertEqual(NEUTRAL, change_color(None))
-        self.assertEqual(NEUTRAL, change_color(float("nan")))
+        for value, color in ((-15, RED), (-90, RED), (15, GREEN), (90, GREEN),
+                             (0, NEUTRAL), (None, NEUTRAL), (float("nan"), NEUTRAL)):
+            with self.subTest(value=value):
+                self.assertEqual(color, change_color(value))
         self.assertLess(change_color(-1)[0], change_color(-5)[0])
         self.assertLess(change_color(-5)[0], change_color(-15)[0])
 
@@ -144,12 +139,6 @@ class MarketReportImageTests(unittest.TestCase):
                     receipts(report).replace('"price": 85', '"price": "85"')):
             with self.subTest(raw=raw):
                 self.assertFalse(extract_market_report_images(text, raw).images)
-
-    def test_display_contract_defaults_to_image_and_allows_text(self):
-        self.assertEqual("image", parse_market_report('{"symbols":["AAA"]}').display)
-        self.assertEqual("text", parse_market_report('{"display":"text"}').display)
-        for value in (False, [], "html"):
-            self.assertIsNone(parse_market_report(json.dumps({"display": value})))
 
     def test_receipt_avoids_vision_for_own_chart_not_other_images(self):
         bot = SimpleNamespace(user=SimpleNamespace(id=9, display_name="Nycti"))

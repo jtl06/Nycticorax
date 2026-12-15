@@ -22,64 +22,57 @@ from nycti.chat.tools.registry import get_tool_spec
 
 
 class DeepResearchBudgetTests(unittest.TestCase):
-    def test_deep_research_has_weighted_cost_and_one_call_batch_limit(self) -> None:
-        deep_one = _call("deep-1", "deep_research")
-        deep_two = _call("deep-2", "deep_research")
-        web = _call("web-1", "web")
-
-        selection = select_tool_calls_within_budget(
-            [deep_one, deep_two, web],
-            remaining_cost_units=16,
-            remaining_deep_research_calls=1,
-        )
-
-        self.assertEqual((deep_one, web), selection.executable)
-        self.assertEqual(5, selection.cost_units)
-        self.assertEqual(1, selection.deep_research_calls)
-        self.assertEqual((deep_two,), tuple(call for call, _ in selection.skipped))
-        self.assertIn("per-run deep-research limit", selection.skipped[0][1])
+    def test_selection_respects_weighted_budget_call_limit_and_work_time(self) -> None:
         spec = get_tool_spec("deep_research")
-        self.assertIsNotNone(spec)
         assert spec is not None
         self.assertEqual(4, spec.budget_cost_units)
-
-    def test_expensive_call_does_not_crowd_out_later_cheap_read(self) -> None:
-        deep = _call("deep-1", "deep_research")
-        web = _call("web-1", "web")
-
-        selection = select_tool_calls_within_budget(
-            [deep, web],
-            remaining_cost_units=1,
-            remaining_deep_research_calls=1,
+        cases = (
+            # name, call ids, budget kwargs, executable ids, skipped ids, skip reason, cost, deep calls
+            (
+                "one deep call per batch", ("deep-1", "deep-2", "web-1"), {},
+                ("deep-1", "web-1"), ("deep-2",), "per-run deep-research limit", 5, 1,
+            ),
+            (
+                "expensive call does not crowd out cheap read", ("deep-1", "web-1"),
+                {"remaining_cost_units": 1},
+                ("web-1",), ("deep-1",), "weighted tool-call budget", None, None,
+            ),
+            (
+                "late deep research skipped", ("deep-1", "web-1"), {"remaining_work_seconds": 23.0},
+                ("web-1",), ("deep-1",), "too little work time", 1, 0,
+            ),
+            (
+                "work-time boundary allows deep research", ("deep-1",), {"remaining_work_seconds": 25.0},
+                ("deep-1",), (), None, None, None,
+            ),
         )
+        for name, call_ids, budget, executable, skipped, reason, cost, deep_calls in cases:
+            with self.subTest(name):
+                tool_names = {"deep": "deep_research", "web": "web"}
+                calls = {call_id: _call(call_id, tool_names[call_id.split("-")[0]]) for call_id in call_ids}
+                kwargs: dict[str, object] = {"remaining_cost_units": 16, "remaining_deep_research_calls": 1}
+                kwargs.update(budget)
 
-        self.assertEqual((web,), selection.executable)
-        self.assertEqual((deep,), tuple(call for call, _ in selection.skipped))
-        self.assertIn("weighted tool-call budget", selection.skipped[0][1])
+                selection = select_tool_calls_within_budget(list(calls.values()), **kwargs)  # type: ignore[arg-type]
 
-    def test_late_deep_research_is_skipped_without_crowding_out_cheap_reads(self) -> None:
+                self.assertEqual(tuple(calls[i] for i in executable), selection.executable)
+                self.assertEqual(tuple(calls[i] for i in skipped), tuple(call for call, _ in selection.skipped))
+                if reason is not None:
+                    self.assertIn(reason, selection.skipped[0][1])
+                if cost is not None:
+                    self.assertEqual(cost, selection.cost_units)
+                if deep_calls is not None:
+                    self.assertEqual(deep_calls, selection.deep_research_calls)
+
+    def test_budget_skip_removes_only_unaffordable_or_skipped_tools(self) -> None:
         deep = _call("deep-1", "deep_research")
         web = _call("web-1", "web")
-
         late = select_tool_calls_within_budget(
             [deep, web],
             remaining_cost_units=16,
             remaining_deep_research_calls=1,
             remaining_work_seconds=23.0,
         )
-        boundary = select_tool_calls_within_budget(
-            [deep],
-            remaining_cost_units=16,
-            remaining_deep_research_calls=1,
-            remaining_work_seconds=25.0,
-        )
-
-        self.assertEqual((web,), late.executable)
-        self.assertEqual(1, late.cost_units)
-        self.assertEqual(0, late.deep_research_calls)
-        self.assertEqual((deep,), tuple(call for call, _ in late.skipped))
-        self.assertIn("too little work time", late.skipped[0][1])
-        self.assertEqual((deep,), boundary.executable)
         self.assertEqual(
             {"web", "quote"},
             available_tools_after_budget_skip(

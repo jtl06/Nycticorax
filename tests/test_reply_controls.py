@@ -40,7 +40,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()),
         )
 
-    async def test_private_market_buttons_use_original_receipt_without_model(self):
+    async def test_market_buttons_use_original_receipt_and_only_share_refresh(self):
         self.interaction.user.id = 99
         receipt = {"requested_symbols": ["AMD", "MU"], "requested_session": "overnight", "view": "quotes"}
         self.metrics[RECEIPTS_KEY] = json.dumps([receipt])
@@ -54,15 +54,37 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args["symbols"], ["AMD", "MU"])
             self.assertEqual(args["session"], "overnight" if action == "refresh" else "latest")
             self.assertEqual(args["view"], "quotes" if action == "refresh" else action)
-            self.assertTrue(self.interaction.followup.send.await_args.kwargs["ephemeral"])
+            self.assertEqual(action != "refresh", self.interaction.followup.send.await_args.kwargs["ephemeral"])
             self.assertEqual(self.interaction.followup.send.await_args.args[0], "Report")
         self.bot.agent.respond.assert_not_awaited()
         self.assertFalse(self.bot._active_requests.has_active((2, 4)))
-        self.assertIn("few seconds", await _dispatch(self.bot, self.interaction, "refresh"))
+        refresh = view.children[0]
+        await refresh.callback(self.interaction)
+        self.interaction.response.defer.assert_awaited_with(thinking=False)
+        self.assertIn("few seconds", self.interaction.followup.send.await_args.args[0])
+        self.assertTrue(self.interaction.followup.send.await_args.kwargs["ephemeral"])
         self.interaction.user.id = 4
-        self.assertEqual("Report", await _dispatch(self.bot, self.interaction, "refresh"))
+        await refresh.callback(self.interaction)
+        self.assertEqual("Report", self.interaction.followup.send.await_args.args[0])
+        self.assertFalse(self.interaction.followup.send.await_args.kwargs["ephemeral"])
         for malformed in ([receipt, receipt], [{}], [{"requested_symbols": []}], "bad"):
             self.assertFalse(reply_actions({RECEIPTS_KEY: json.dumps(malformed)}, "quotes"))
+
+    async def test_refresh_failure_is_private_and_immediate_retry_is_public(self):
+        self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AAA"]}])
+        refresh = reply_view(["refresh"]).children[0]
+        self.runner.side_effect = [
+            [SimpleNamespace(direct_reply="", content="private", status="error", latency_ms=12)],
+            [SimpleNamespace(direct_reply="Recovered")],
+        ]
+        with self.assertLogs("nycti.discord.reply_controls", level="WARNING"):
+            await refresh.callback(self.interaction)
+        await refresh.callback(self.interaction)
+        failure, success = self.interaction.followup.send.await_args_list
+        self.assertTrue(failure.kwargs["ephemeral"])
+        self.assertNotIn("private", failure.args[0])
+        self.assertFalse(success.kwargs["ephemeral"])
+        self.assertEqual("Recovered", success.args[0])
 
     async def test_failed_market_action_can_retry_without_exposing_internal_result(self):
         self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AAA"]}])
@@ -80,10 +102,10 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.metrics["agent_final_status"] = "failed"
         for obj, field in [(self.interaction, "channel_id"),
                            (self.interaction, "guild_id"), (self.interaction.message, "id")]:
-            with patch.object(obj, field, 99):
+            with self.subTest(field), patch.object(obj, field, 99):
                 await _dispatch(self.bot, self.interaction, "retry")
-        self.bot.agent.respond.assert_not_awaited()
-        self.runner.assert_not_awaited()
+                self.bot.agent.respond.assert_not_awaited()
+                self.runner.assert_not_awaited()
 
     async def test_sources_only_from_web_evidence_and_summary_has_no_tools(self):
         self.interaction.user.id = 99
@@ -120,17 +142,19 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_only_follow_ups(self):
         for action, fields in [("retry", {"agent_final_status": "fallback"}),
                                ("research", {"agent_successful_tool_sequence": "web"})]:
-            self.metrics.clear()
-            self.metrics.update(fields)
-            self.bot._reply_cooldowns.clear()
-            await _dispatch(self.bot, self.interaction, action)
-            kwargs = self.bot.agent.respond.await_args.args[0]
-            self.assertIn("original", kwargs.prompt)
-            if action == "retry":
-                self.assertEqual(["fresh"], kwargs.context_lines)
-            self.assertIn("web", kwargs.tool_allowlist)
-            self.assertFalse({"watchlist", "send_msg", "reminder", "report_issue"} & kwargs.tool_allowlist)
-            self.assertEqual("deep" if action == "research" else None, kwargs.depth_override)
+            with self.subTest(action):
+                self.metrics.clear()
+                self.metrics.update(fields)
+                self.bot._reply_cooldowns.clear()
+                self.bot.agent.respond.reset_mock()
+                await _dispatch(self.bot, self.interaction, action)
+                kwargs = self.bot.agent.respond.await_args.args[0]
+                self.assertIn("original", kwargs.prompt)
+                if action == "retry":
+                    self.assertEqual(["fresh"], kwargs.context_lines)
+                self.assertIn("web", kwargs.tool_allowlist)
+                self.assertFalse({"watchlist", "send_msg", "reminder", "report_issue"} & kwargs.tool_allowlist)
+                self.assertEqual("deep" if action == "research" else None, kwargs.depth_override)
 
     async def test_reactions_bind_exact_message_and_ignore_bots(self):
         payload = SimpleNamespace(emoji=SimpleNamespace(id=None), guild_id=1, channel_id=2,

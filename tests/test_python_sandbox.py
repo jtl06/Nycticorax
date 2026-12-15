@@ -5,56 +5,46 @@ from nycti.python_sandbox import PythonSandboxError, run_python_sandbox
 
 
 class PythonSandboxTests(unittest.TestCase):
-    def test_run_python_sandbox_returns_print_and_result(self) -> None:
-        result = run_python_sandbox(
-            "print('hello')\nresult = round(math.sqrt(81), 2)",
-            timeout_seconds=1,
-            max_output_chars=1000,
+    def test_allowed_programs_return_output(self) -> None:
+        cases = (
+            # name, code, timeout, expected output fragments
+            ("print and result", "print('hello')\nresult = round(math.sqrt(81), 2)", 1, ("hello", "result = 9.0")),
+            (
+                "safe math imports",
+                "import math as m\nfrom statistics import mean\nresult = (m.sqrt(81), mean([2, 4, 6]))",
+                2,
+                ("result = (9.0, 4)",),
+            ),
+            (
+                "numpy",
+                "import numpy as np\na = np.array([1, 2, 3, 4])\nresult = (float(np.mean(a)), np.cumsum(a).tolist())",
+                3,
+                ("result = (2.5, [1, 3, 6, 10])",),
+            ),
+            (
+                "networkx",
+                "import networkx as nx\ng = nx.Graph()\ng.add_edges_from([('a', 'b'), ('b', 'c')])\n"
+                "result = nx.shortest_path(g, 'a', 'c')",
+                3,
+                ("result = ['a', 'b', 'c']",),
+            ),
         )
+        for name, code, timeout, expected in cases:
+            with self.subTest(name):
+                result = run_python_sandbox(code, timeout_seconds=timeout, max_output_chars=1000)
+                for fragment in expected:
+                    self.assertIn(fragment, result.output)
 
-        self.assertIn("hello", result.output)
-        self.assertIn("result = 9.0", result.output)
-
-    def test_run_python_sandbox_allows_safe_math_imports(self) -> None:
-        imported = run_python_sandbox(
-            "import math as m\nfrom statistics import mean\nresult = (m.sqrt(81), mean([2, 4, 6]))",
-            timeout_seconds=2,
-            max_output_chars=1000,
+    def test_rejected_programs_raise(self) -> None:
+        cases = (
+            ("unsafe import", "import os", 1),
+            ("file io", "open('/etc/passwd').read()", 1),
+            ("numpy file io", "import numpy as np\nresult = np.load('/etc/passwd')", 2),
+            ("timeout", "while True:\n    pass", 0.01),
         )
-
-        self.assertIn("result = (9.0, 4)", imported.output)
-
-    def test_run_python_sandbox_allows_numpy_and_networkx(self) -> None:
-        numeric = run_python_sandbox(
-            "import numpy as np\na = np.array([1, 2, 3, 4])\nresult = (float(np.mean(a)), np.cumsum(a).tolist())",
-            timeout_seconds=3,
-            max_output_chars=1000,
-        )
-        graph = run_python_sandbox(
-            "import networkx as nx\ng = nx.Graph()\ng.add_edges_from([('a', 'b'), ('b', 'c')])\n"
-            "result = nx.shortest_path(g, 'a', 'c')",
-            timeout_seconds=3,
-            max_output_chars=1000,
-        )
-
-        self.assertIn("result = (2.5, [1, 3, 6, 10])", numeric.output)
-        self.assertIn("result = ['a', 'b', 'c']", graph.output)
-
-    def test_run_python_sandbox_blocks_unsafe_imports_and_io(self) -> None:
-        with self.assertRaises(PythonSandboxError):
-            run_python_sandbox("import os", timeout_seconds=1, max_output_chars=1000)
-        with self.assertRaises(PythonSandboxError):
-            run_python_sandbox("open('/etc/passwd').read()", timeout_seconds=1, max_output_chars=1000)
-        with self.assertRaises(PythonSandboxError):
-            run_python_sandbox(
-                "import numpy as np\nresult = np.load('/etc/passwd')",
-                timeout_seconds=2,
-                max_output_chars=1000,
-            )
-
-    def test_run_python_sandbox_times_out(self) -> None:
-        with self.assertRaises(PythonSandboxError):
-            run_python_sandbox("while True:\n    pass", timeout_seconds=0.01, max_output_chars=1000)
+        for name, code, timeout in cases:
+            with self.subTest(name), self.assertRaises(PythonSandboxError):
+                run_python_sandbox(code, timeout_seconds=timeout, max_output_chars=1000)
 
     def test_run_python_sandbox_uses_isolated_interpreter(self) -> None:
         with patch("nycti.python_sandbox.subprocess.run") as run:

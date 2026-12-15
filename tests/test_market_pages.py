@@ -37,43 +37,42 @@ class MarketPageTests(unittest.TestCase):
             self.assertEqual(1, len(calls))
         asyncio.run(run())
 
-    def test_symbol_lookup_routes_and_existing_exact_url(self):
+    def test_symbol_lookup_routes_or_rejects_ambiguous_inputs(self):
+        # (arguments, resolved URL or None when the lookup must be rejected)
         cases = (
-            ({"market_source": "stockscan", "symbol": "nvda"},
-             "https://stockscan.io/stocks/NVDA/price-history"),
-            ({"market_source": "stockanalysis", "symbol": "MU", "url": None},
-             "https://stockanalysis.com/stocks/mu/"),
+            ({"market_source": "stockscan", "symbol": "nvda"}, "https://stockscan.io/stocks/NVDA/price-history"),
+            ({"market_source": "stockanalysis", "symbol": "MU", "url": None}, "https://stockanalysis.com/stocks/mu/"),
             ({"url": "https://stockanalysis.com/etf/spy/", "market_source": None, "symbol": None},
              "https://stockanalysis.com/etf/spy/"),
+            ({"market_source": "unknown", "symbol": "NVDA"}, None),
+            ({"market_source": "stockscan", "symbol": "../NVDA"}, None),
+            ({"market_source": "stockscan", "symbol": "NVDA?x=1"}, None),
+            ({"market_source": "stockanalysis", "symbol": "NVDA", "url": "https://example.com"}, None),
+            ({"market_source": "stockanalysis", "symbol": 12}, None),
+            ({"symbol": "NVDA"}, None),
+            ({"market_source": "stockscan"}, None),
+            ({"market_source": "stockanalysis", "symbol": "BRK.B"}, None),
         )
         for arguments, url in cases:
             with self.subTest(arguments=arguments):
                 result = parse_extract_url_arguments(json.dumps(arguments))
-                self.assertIsNotNone(result)
-                self.assertEqual(url, result.url)
-
-    def test_lookup_rejects_ambiguous_or_unsupported_inputs(self):
-        for arguments in (
-            {"market_source": "unknown", "symbol": "NVDA"},
-            {"market_source": "stockscan", "symbol": "../NVDA"},
-            {"market_source": "stockscan", "symbol": "NVDA?x=1"},
-            {"market_source": "stockanalysis", "symbol": "NVDA", "url": "https://example.com"},
-            {"market_source": "stockanalysis", "symbol": 12},
-            {"symbol": "NVDA"}, {"market_source": "stockscan"},
-            {"market_source": "stockanalysis", "symbol": "BRK.B"},
-        ):
-            with self.subTest(arguments=arguments):
-                self.assertIsNone(parse_extract_url_arguments(json.dumps(arguments)))
+                if url is None:
+                    self.assertIsNone(result)
+                else:
+                    self.assertIsNotNone(result)
+                    self.assertEqual(url, result.url)
 
     def test_focus_is_scoped_to_real_source_routes(self):
         for url in ("https://stockscan.io/stocks/NVDA/price-history",
                     "https://stockanalysis.com/stocks/mu/", "https://stockanalysis.com/etf/spy/"):
-            self.assertIsNotNone(default_extract_query(url))
+            with self.subTest(url=url):
+                self.assertIsNotNone(default_extract_query(url))
         for url in ("https://stockanalysis.com.evil.invalid/stocks/mu/",
                     "https://stockanalysis.com@evil.invalid/stocks/mu/",
                     "https://stockanalysis.com:bad/stocks/mu/", "https://stockanalysis.com/p/private",
                     "https://stockscan.io/stocks/NVDA/forecast"):
-            self.assertIsNone(market_page_info(url))
+            with self.subTest(url=url):
+                self.assertIsNone(market_page_info(url))
 
     def test_extraction_preserves_basis_and_timestamp_without_becoming_quote_feed(self):
         async def run():

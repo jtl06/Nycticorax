@@ -21,6 +21,26 @@ def _fallback_client(fallback_model, *, responses_model=None):
     return client
 
 
+def _chat_response(text):
+    message = types.SimpleNamespace(content=text, tool_calls=[], reasoning_content="")
+    choice = types.SimpleNamespace(message=message, finish_reason="stop")
+    usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
+    return types.SimpleNamespace(choices=[choice], usage=usage)
+
+
+def _raise(message):
+    async def create(**_kwargs):
+        raise Exception(message)
+    return create
+
+
+def _turn(client, content="hello", *, model="primary-model", feature="chat_reply", temperature=0.7, **kwargs):
+    return asyncio.run(client.complete_chat_turn(
+        model=model, feature=feature, messages=[{"role": "user", "content": content}],
+        max_tokens=50, temperature=temperature, **kwargs,
+    ))
+
+
 class CrossProviderFallbackTests(unittest.TestCase):
     def test_foreground_chat_fails_over_to_separate_provider(self) -> None:
         client = _fallback_client("gpt-5-fallback")
@@ -37,38 +57,13 @@ class CrossProviderFallbackTests(unittest.TestCase):
             fallback_calls += 1
             self.assertEqual("gpt-5-fallback", kwargs["model"])
             self.assertEqual("low", kwargs["reasoning_effort"])
-            message = types.SimpleNamespace(
-                content="fallback answer",
-                tool_calls=[],
-                reasoning_content="",
-            )
-            choice = types.SimpleNamespace(message=message, finish_reason="stop")
-            usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
-            return types.SimpleNamespace(choices=[choice], usage=usage)
+            return _chat_response("fallback answer")
 
         client.transport = FakeTransport(chat_create=fail_primary)
         client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
 
-        first = asyncio.run(
-            client.complete_chat_turn(
-                model="primary-model",
-                feature="chat_reply",
-                messages=[{"role": "user", "content": "hello"}],
-                max_tokens=50,
-                temperature=0.7,
-                reasoning_effort_override="low",
-            )
-        )
-        second = asyncio.run(
-            client.complete_chat_turn(
-                model="primary-model",
-                feature="chat_reply",
-                messages=[{"role": "user", "content": "hello again"}],
-                max_tokens=50,
-                temperature=0.7,
-                reasoning_effort_override="low",
-            )
-        )
+        first = _turn(client, "hello", reasoning_effort_override="low")
+        second = _turn(client, "hello again", reasoning_effort_override="low")
 
         self.assertEqual("fallback answer", first.text)
         self.assertEqual("api.deepinfra.com", first.usage.provider)
@@ -85,99 +80,45 @@ class CrossProviderFallbackTests(unittest.TestCase):
         self.assertEqual("fallback answer", second.text)
 
     def test_responses_failure_forwards_reasoning_override_to_fallback(self) -> None:
-        self._check_responses_fallback("gpt-5.6-primary")
+        for model in ("gpt-5.6-primary", "gpt-6.1-terra"):
+            with self.subTest(model=model):
+                client = _fallback_client("gpt-5-fallback", responses_model=model)
 
-    def test_terra_61_responses_failure_preserves_deepinfra_fallback(self) -> None:
-        self._check_responses_fallback("gpt-6.1-terra")
+                async def succeed_fallback(**kwargs):
+                    self.assertEqual("low", kwargs["reasoning_effort"])
+                    return _chat_response("fallback response")
 
-    def _check_responses_fallback(self, model: str) -> None:
-        client = _fallback_client("gpt-5-fallback", responses_model=model)
+                client.transport = FakeTransport(response_create=_raise("404 model not found"))
+                client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
+                result = _turn(client, model=model, reasoning_effort_override="low")
 
-        async def fail_primary(**_kwargs):
-            raise Exception("404 model not found")
-
-        async def succeed_fallback(**kwargs):
-            self.assertEqual("low", kwargs["reasoning_effort"])
-            message = types.SimpleNamespace(
-                content="fallback response",
-                tool_calls=[],
-                reasoning_content="",
-            )
-            choice = types.SimpleNamespace(message=message, finish_reason="stop")
-            usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
-            return types.SimpleNamespace(choices=[choice], usage=usage)
-
-        client.transport = FakeTransport(response_create=fail_primary)
-        client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
-
-        result = asyncio.run(
-            client.complete_chat_turn(
-                model=model,
-                feature="chat_reply",
-                messages=[{"role": "user", "content": "hello"}],
-                max_tokens=50,
-                temperature=0.7,
-                reasoning_effort_override="low",
-            )
-        )
-
-        self.assertEqual("fallback response", result.text)
-        self.assertEqual("api.deepinfra.com", result.usage.provider)
+                self.assertEqual("fallback response", result.text)
+                self.assertEqual("api.deepinfra.com", result.usage.provider)
 
     def test_background_memory_fails_over_to_separate_provider(self) -> None:
         client = _fallback_client("fallback-model")
         fallback_calls = 0
 
-        async def fail_primary(**_kwargs):
-            raise Exception("403 Forbidden")
-
         async def succeed_fallback(**_kwargs):
             nonlocal fallback_calls
             fallback_calls += 1
-            message = types.SimpleNamespace(
-                content='{"should_store": false}',
-                tool_calls=[],
-                reasoning_content="",
-            )
-            choice = types.SimpleNamespace(message=message, finish_reason="stop")
-            usage = types.SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12)
-            return types.SimpleNamespace(choices=[choice], usage=usage)
+            return _chat_response('{"should_store": false}')
 
-        client.transport = FakeTransport(chat_create=fail_primary)
+        client.transport = FakeTransport(chat_create=_raise("403 Forbidden"))
         client.fallback_client.transport = FakeTransport(chat_create=succeed_fallback)
 
-        result = asyncio.run(
-            client.complete_chat_turn(
-                model="primary-model",
-                feature="memory_extract",
-                messages=[{"role": "user", "content": "remember this"}],
-                max_tokens=50,
-                temperature=0,
-            )
-        )
+        result = _turn(client, "remember this", feature="memory_extract", temperature=0)
         self.assertEqual('{"should_store": false}', result.text)
         self.assertEqual("api.deepinfra.com", result.usage.provider)
         self.assertEqual(1, fallback_calls)
 
     def test_failed_cross_provider_chain_is_attached_to_exception(self) -> None:
         client = _fallback_client("fallback-model")
-
-        async def fail(**_kwargs):
-            raise Exception("403 Forbidden")
-
-        client.transport = FakeTransport(chat_create=fail)
-        client.fallback_client.transport = FakeTransport(chat_create=fail)
+        client.transport = FakeTransport(chat_create=_raise("403 Forbidden"))
+        client.fallback_client.transport = FakeTransport(chat_create=_raise("403 Forbidden"))
 
         with self.assertRaises(Exception) as raised:
-            asyncio.run(
-                client.complete_chat_turn(
-                    model="primary-model",
-                    feature="chat_reply",
-                    messages=[{"role": "user", "content": "hello"}],
-                    max_tokens=50,
-                    temperature=0.7,
-                )
-            )
+            _turn(client)
 
         attempts = raised.exception.nycti_provider_attempts
         self.assertEqual([1, 2], [attempt.attempt for attempt in attempts])

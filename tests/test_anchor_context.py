@@ -39,49 +39,37 @@ def source(cache=()):
 
 
 class AnchorContextTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cold_anchor_is_one_batched_request(self):
-        channel = Channel()
-        result = await source()._collect_anchor_context_messages(
-            channel.messages[-1], anchor_messages=[channel.messages[4]])
-        self.assertEqual([m.id for m in result], [4, 6])
-        self.assertEqual(len(channel.calls), 1)
-        self.assertIsNotNone(channel.calls[0][2])
-
-    async def test_warm_cache_avoids_history(self):
-        channel = Channel()
-        result = await source(channel.messages)._collect_anchor_context_messages(
-            channel.messages[-1], anchor_messages=[channel.messages[4]])
-        self.assertEqual([m.id for m in result], [4, 6])
-        self.assertEqual(channel.calls, [])
-
-    async def test_overlapping_anchors_reuse_fetched_window(self):
-        channel = Channel()
-        result = await source()._collect_anchor_context_messages(
-            channel.messages[-1], anchor_messages=[channel.messages[4], channel.messages[5]])
-        self.assertEqual([m.id for m in result], [4, 7])
-        self.assertEqual(len(channel.calls), 1)
-
-    async def test_recent_history_can_supply_neighbors(self):
-        channel = Channel()
-        result = await source()._collect_anchor_context_messages(
-            channel.messages[-1], anchor_messages=[channel.messages[4]],
-            known_messages=channel.messages[3:6])
-        self.assertEqual([m.id for m in result], [4, 6])
-        self.assertEqual(channel.calls, [])
-
-    async def test_future_messages_and_other_channel_cache_not_included(self):
-        channel, other = Channel(), Channel(11)
-        result = await source(other.messages)._collect_anchor_context_messages(
-            channel.messages[5], anchor_messages=[channel.messages[4]])
-        self.assertEqual([m.id for m in result], [4])
-        self.assertEqual(len(channel.calls), 1)
-        self.assertTrue(all(m.channel is channel for m in result))
-
-    async def test_missing_anchor_in_sparse_cache_requires_fetch(self):
-        channel = Channel()
-        await source([channel.messages[0], channel.messages[-2]])._collect_anchor_context_messages(
-            channel.messages[-1], anchor_messages=[channel.messages[4]])
-        self.assertEqual(len(channel.calls), 1)
+    async def test_anchor_window_sources_and_history_requests(self):
+        # Each row builds fresh channels: (source cache, current, anchors, known_messages or None).
+        last, anchor = (lambda c: c.messages[-1]), (lambda c: [c.messages[4]])
+        cases = [
+            # name, build, expected ids (None = unchecked), history calls, batched `around` request
+            ("cold_anchor_is_one_batched_request",
+             lambda c, o: ((), last(c), anchor(c), None), [4, 6], 1, True),
+            ("warm_cache_avoids_history",
+             lambda c, o: (c.messages, last(c), anchor(c), None), [4, 6], 0, False),
+            ("overlapping_anchors_reuse_fetched_window",
+             lambda c, o: ((), last(c), [c.messages[4], c.messages[5]], None), [4, 7], 1, False),
+            ("recent_history_supplies_neighbors",
+             lambda c, o: ((), last(c), anchor(c), c.messages[3:6]), [4, 6], 0, False),
+            ("future_messages_and_other_channel_cache_excluded",
+             lambda c, o: (o.messages, c.messages[5], anchor(c), None), [4], 1, False),
+            ("missing_anchor_in_sparse_cache_requires_fetch",
+             lambda c, o: ([c.messages[0], c.messages[-2]], last(c), anchor(c), None), None, 1, False),
+        ]
+        for name, build, expected_ids, expected_calls, expect_around in cases:
+            with self.subTest(name):
+                channel, other = Channel(), Channel(11)
+                cache, current, anchors, known = build(channel, other)
+                options = {} if known is None else {"known_messages": known}
+                result = await source(cache)._collect_anchor_context_messages(
+                    current, anchor_messages=anchors, **options)
+                if expected_ids is not None:
+                    self.assertEqual([m.id for m in result], expected_ids)
+                    self.assertTrue(all(m.channel is channel for m in result))
+                self.assertEqual(len(channel.calls), expected_calls)
+                if expect_around:
+                    self.assertIsNotNone(channel.calls[0][2])
 
     async def test_parallelism_bounded_and_cancelled_requests_are_drained(self):
         active, peak = 0, 0

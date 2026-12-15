@@ -85,90 +85,55 @@ def _legacy_snapshot_payload(
 
 class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
     def test_feedback_phrase_is_anchored_and_allows_detail(self) -> None:
-        self.assertTrue(is_bad_bot_feedback("bad bot"))
-        self.assertTrue(is_bad_bot_feedback("Bad bot: that price is stale"))
-        self.assertFalse(is_bad_bot_feedback("is this a bad bot benchmark?"))
-        self.assertFalse(feedback_has_correction_detail("bad bot"))
-        self.assertTrue(
-            feedback_has_correction_detail("bad bot: MemberA's catchphrase is suxx2succ")
-        )
-
-    async def test_self_report_can_log_latest_response_without_magic_phrase(self) -> None:
-        now = datetime.now(timezone.utc)
-        cache = ResponseDiagnosticCache()
-        snapshot = _snapshot(captured_at=now)
-        snapshot.source_user_id = 5
-        snapshot.metrics["procedure_memory_ids"] = "7"
-        cache.record(snapshot, bot_message_ids=[10])
-        demote = AsyncMock(return_value=1)
-
-        with (
-            patch(
-                "nycti.feedback.archive_bad_bot_feedback",
-                new=AsyncMock(return_value=True),
-            ) as archive,
-            patch(
-                "nycti.feedback.send_bad_bot_feedback",
-                new=AsyncMock(return_value=True),
-            ) as send,
+        for name, check, text_value, expected in (
+            ("bare_phrase", is_bad_bot_feedback, "bad bot", True),
+            ("phrase_with_detail", is_bad_bot_feedback, "Bad bot: that price is stale", True),
+            ("unanchored_phrase", is_bad_bot_feedback, "is this a bad bot benchmark?", False),
+            ("bare_phrase_has_no_detail", feedback_has_correction_detail, "bad bot", False),
+            ("correction_detail", feedback_has_correction_detail, "bad bot: MemberA's catchphrase is suxx2succ", True),
         ):
-            result = await record_response_feedback(
-                SimpleNamespace(_demote_response_procedures=demote),
-                database=SimpleNamespace(),
-                debug_channel_id=99,
-                persist_snapshots=False,
-                cache=cache,
-                guild_id=1,
-                channel_id=2,
-                feedback_message_id=12,
-                feedback_message_url="https://discord.com/channels/1/2/12",
-                feedback_user_id=5,
-                feedback_text="Nycti self-report: the quote was stale",
-                allow_latest=True,
-            )
+            with self.subTest(name):
+                self.assertEqual(expected, bool(check(text_value)))
 
-        self.assertTrue(result.found)
-        self.assertTrue(result.logged)
-        self.assertEqual(3, result.source_message_id)
-        archive.assert_awaited_once()
-        send.assert_awaited_once()
-        demote.assert_awaited_once_with(snapshot.metrics)
-
-    async def test_self_report_uses_latest_response_for_same_requester(self) -> None:
+    async def test_self_report_logs_latest_response_for_requester_without_magic_phrase(self) -> None:
         now = datetime.now(timezone.utc)
-        cache = ResponseDiagnosticCache()
-        requester_snapshot = _snapshot(
-            captured_at=now - timedelta(seconds=2),
-            source_message_id=30,
+        # name, [(source_message_id, user_id, seconds_ago, bot_message_id)], feedback id, text, expected source
+        cases = (
+            ("only_response_with_procedures", [(3, 5, 0, 10)], 12,
+             "Nycti self-report: the quote was stale", 3),
+            ("newer_response_from_other_user_ignored", [(30, 5, 2, 40), (31, 6, 0, 41)], 42,
+             "Nycti self-report: the prior answer missed the requested scope", 30),
         )
-        requester_snapshot.source_user_id = 5
-        other_snapshot = _snapshot(captured_at=now, source_message_id=31)
-        other_snapshot.source_user_id = 6
-        cache.record(requester_snapshot, bot_message_ids=[40])
-        cache.record(other_snapshot, bot_message_ids=[41])
+        for name, responses, feedback_id, feedback_text, expected_source in cases:
+            with self.subTest(name):
+                cache = ResponseDiagnosticCache()
+                snapshots: dict[int, ResponseDiagnosticSnapshot] = {}
+                for source_id, user_id, seconds_ago, bot_message_id in responses:
+                    snapshot = _snapshot(captured_at=now - timedelta(seconds=seconds_ago), source_message_id=source_id)
+                    snapshot.source_user_id = user_id
+                    snapshot.metrics["procedure_memory_ids"] = "7"
+                    cache.record(snapshot, bot_message_ids=[bot_message_id])
+                    snapshots[source_id] = snapshot
+                demote = AsyncMock(return_value=1)
+                with (
+                    patch("nycti.feedback.archive_bad_bot_feedback", new=AsyncMock(return_value=True)) as archive,
+                    patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)) as send,
+                ):
+                    result = await record_response_feedback(
+                        SimpleNamespace(_demote_response_procedures=demote), database=SimpleNamespace(),
+                        debug_channel_id=99, persist_snapshots=False, cache=cache, guild_id=1, channel_id=2,
+                        feedback_message_id=feedback_id,
+                        feedback_message_url=f"https://discord.com/channels/1/2/{feedback_id}",
+                        feedback_user_id=5, feedback_text=feedback_text, allow_latest=True,
+                    )
 
-        with (
-            patch("nycti.feedback.archive_bad_bot_feedback", new=AsyncMock(return_value=True)) as archive,
-            patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)),
-        ):
-            result = await record_response_feedback(
-                SimpleNamespace(),
-                database=SimpleNamespace(),
-                debug_channel_id=99,
-                persist_snapshots=False,
-                cache=cache,
-                guild_id=1,
-                channel_id=2,
-                feedback_message_id=42,
-                feedback_message_url="https://discord.com/channels/1/2/42",
-                feedback_user_id=5,
-                feedback_text="Nycti self-report: the prior answer missed the requested scope",
-                allow_latest=True,
-            )
-
-        self.assertTrue(result.logged)
-        self.assertEqual(30, result.source_message_id)
-        self.assertEqual(30, archive.await_args.kwargs["snapshot"].source_message_id)
+                self.assertTrue(result.found)
+                self.assertTrue(result.logged)
+                self.assertEqual(expected_source, result.source_message_id)
+                archive.assert_awaited_once()
+                self.assertEqual(expected_source, archive.await_args.kwargs["snapshot"].source_message_id)
+                send.assert_awaited_once()
+                demote.assert_awaited_once_with(snapshots[expected_source].metrics)
 
     async def test_detailed_direct_feedback_queues_correction_memory(self) -> None:
         snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
@@ -214,31 +179,23 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
     def test_cache_matches_reply_or_latest_recent_response(self) -> None:
         now = datetime.now(timezone.utc)
-        cache = ResponseDiagnosticCache(max_entries=2, max_age=timedelta(minutes=5))
-        snapshot = _snapshot(captured_at=now)
-        cache.record(snapshot, bot_message_ids=[10, 11])
-
-        self.assertIs(
-            snapshot,
-            cache.find(channel_id=2, reference_message_id=11, now=now),
+        # name, snapshot age, lookup channel, reference message id, expected match
+        cases = (
+            ("reply_reference", timedelta(0), 2, 11, True),
+            ("latest_in_channel", timedelta(0), 2, None, True),
+            ("other_channel", timedelta(0), 9, None, False),
+            ("expired_reply_reference", timedelta(minutes=6), 2, 10, False),
         )
-        self.assertIs(
-            snapshot,
-            cache.find(channel_id=2, reference_message_id=None, now=now),
-        )
-        self.assertIsNone(
-            cache.find(channel_id=9, reference_message_id=None, now=now),
-        )
-
-    def test_cache_expires_old_responses(self) -> None:
-        now = datetime.now(timezone.utc)
-        cache = ResponseDiagnosticCache(max_age=timedelta(minutes=5))
-        cache.record(
-            _snapshot(captured_at=now - timedelta(minutes=6)),
-            bot_message_ids=[10],
-        )
-
-        self.assertIsNone(cache.find(channel_id=2, reference_message_id=10, now=now))
+        for name, age, channel_id, reference, expected in cases:
+            with self.subTest(name):
+                cache = ResponseDiagnosticCache(max_entries=2, max_age=timedelta(minutes=5))
+                snapshot = _snapshot(captured_at=now - age)
+                cache.record(snapshot, bot_message_ids=[10, 11])
+                found = cache.find(channel_id=channel_id, reference_message_id=reference, now=now)
+                if expected:
+                    self.assertIs(snapshot, found)
+                else:
+                    self.assertIsNone(found)
 
     def test_explicit_prune_releases_expired_snapshots_and_message_index(self) -> None:
         now = datetime.now(timezone.utc)
@@ -282,104 +239,44 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 if reminder_error is None:
                     bot._run_retention_maintenance.assert_awaited_once()
 
-    async def test_persisted_snapshot_survives_cache_loss_and_is_redacted(self) -> None:
-        database = await _FeedbackDatabase.create()
-        try:
-            now = datetime.now(timezone.utc)
-            snapshot = _snapshot(captured_at=now)
-            snapshot.bot_message_ids = (10,)
-
-            self.assertFalse(
-                await persist_response_diagnostic_snapshot(
-                    database,
-                    snapshot=snapshot,
-                )
-            )
-            self.assertEqual(0, await database.count(ResponseDiagnosticSnapshotRecord))
-            self.assertTrue(
-                await persist_response_diagnostic_snapshot(
-                    database,
-                    snapshot=snapshot,
-                    enabled=True,
-                )
-            )
-            self.assertIsNone(
-                await load_persisted_response_diagnostic_snapshot(
-                    database,
-                    guild_id=1,
-                    channel_id=2,
-                    reference_message_id=10,
-                    now=now,
-                )
-            )
-            loaded = await load_persisted_response_diagnostic_snapshot(
-                database,
-                guild_id=1,
-                channel_id=2,
-                reference_message_id=10,
-                now=now,
-                enabled=True,
-            )
-
-            self.assertIsNotNone(loaded)
-            assert loaded is not None
-            self.assertEqual(snapshot.source_message_id, loaded.source_message_id)
-            self.assertEqual((10,), loaded.bot_message_ids)
-            self.assertNotIn("should-not-leak", loaded.reply_text)
-        finally:
-            await database.close()
-
-    async def test_persisted_lookup_filters_scope_before_any_result_limit(self) -> None:
+    async def test_persisted_snapshot_survives_cache_loss_is_opt_in_redacted_and_scoped(self) -> None:
         database = await _FeedbackDatabase.create()
         try:
             now = datetime.now(timezone.utc)
             target = _snapshot(captured_at=now, source_message_id=3)
             target.bot_message_ids = (10, 11)
-            self.assertTrue(
-                await persist_response_diagnostic_snapshot(
-                    database,
-                    snapshot=target,
-                    enabled=True,
-                )
-            )
+
+            self.assertFalse(await persist_response_diagnostic_snapshot(database, snapshot=target))
+            self.assertEqual(0, await database.count(ResponseDiagnosticSnapshotRecord))
+            self.assertTrue(await persist_response_diagnostic_snapshot(database, snapshot=target, enabled=True))
+            self.assertIsNone(await load_persisted_response_diagnostic_snapshot(
+                database, guild_id=1, channel_id=2, reference_message_id=10, now=now,
+            ))
+            # Newer rows in another channel must be filtered before any result limit applies.
             for offset in range(25):
                 other = _snapshot(
                     captured_at=now + timedelta(microseconds=offset + 1),
-                    channel_id=99,
-                    source_message_id=100 + offset,
+                    channel_id=99, source_message_id=100 + offset,
                 )
                 other.bot_message_ids = (1000 + offset,)
-                self.assertTrue(
-                    await persist_response_diagnostic_snapshot(
-                        database,
-                        snapshot=other,
-                        enabled=True,
+                self.assertTrue(await persist_response_diagnostic_snapshot(database, snapshot=other, enabled=True))
+
+            for name, channel_id, reference, expected in (
+                ("first_bot_message", 2, 10, True), ("later_bot_message", 2, 11, True),
+                ("wrong_channel_scope", 99, 11, False),
+            ):
+                with self.subTest(name):
+                    loaded = await load_persisted_response_diagnostic_snapshot(
+                        database, guild_id=1, channel_id=channel_id, reference_message_id=reference,
+                        now=now + timedelta(seconds=1), enabled=True,
                     )
-                )
-
-            loaded = await load_persisted_response_diagnostic_snapshot(
-                database,
-                guild_id=1,
-                channel_id=2,
-                reference_message_id=11,
-                now=now + timedelta(seconds=1),
-                enabled=True,
-            )
-
-            self.assertIsNotNone(loaded)
-            assert loaded is not None
-            self.assertEqual(3, loaded.source_message_id)
-            self.assertEqual((10, 11), loaded.bot_message_ids)
-            self.assertIsNone(
-                await load_persisted_response_diagnostic_snapshot(
-                    database,
-                    guild_id=1,
-                    channel_id=99,
-                    reference_message_id=11,
-                    now=now + timedelta(seconds=1),
-                    enabled=True,
-                )
-            )
+                    if not expected:
+                        self.assertIsNone(loaded)
+                        continue
+                    assert loaded is not None
+                    self.assertEqual(3, loaded.source_message_id)
+                    self.assertEqual((10, 11), loaded.bot_message_ids)
+                    self.assertNotIn("should-not-leak", loaded.reply_text)
         finally:
             await database.close()
 
@@ -389,11 +286,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
             now = datetime.now(timezone.utc)
             old = _snapshot(captured_at=now, source_message_id=3)
             old.bot_message_ids = (10,)
-            await persist_response_diagnostic_snapshot(
-                database,
-                snapshot=old,
-                enabled=True,
-            )
+            await persist_response_diagnostic_snapshot(database, snapshot=old, enabled=True)
 
             cache = ResponseDiagnosticCache()
             cache.record(old, bot_message_ids=[10])
@@ -408,24 +301,14 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
             later = now + timedelta(hours=25)
             replacement = _snapshot(captured_at=later, source_message_id=4)
             replacement.bot_message_ids = (20,)
-            await persist_response_diagnostic_snapshot(
-                database,
-                snapshot=replacement,
-                enabled=True,
-            )
+            await persist_response_diagnostic_snapshot(database, snapshot=replacement, enabled=True)
             self.assertEqual(1, await database.count(ResponseDiagnosticSnapshotRecord))
             self.assertEqual(1, await database.count(ResponseDiagnosticMessageRecord))
 
-            self.assertIsNone(
-                await load_persisted_response_diagnostic_snapshot(
-                    database,
-                    guild_id=1,
-                    channel_id=2,
-                    reference_message_id=20,
-                    now=later + timedelta(hours=25),
-                    enabled=True,
-                )
-            )
+            self.assertIsNone(await load_persisted_response_diagnostic_snapshot(
+                database, guild_id=1, channel_id=2, reference_message_id=20,
+                now=later + timedelta(hours=25), enabled=True,
+            ))
             self.assertEqual(0, await database.count(ResponseDiagnosticSnapshotRecord))
             self.assertEqual(0, await database.count(ResponseDiagnosticMessageRecord))
         finally:
@@ -453,102 +336,46 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                         "updated_at DATETIME NOT NULL)"
                     )
                 )
+                legacy_rows = (
+                    ("feedback_snapshot:3", _legacy_snapshot_payload(valid, bot_message_ids=(10, 11))),
+                    ("feedback_snapshot:4", "{malformed"),
+                    ("feedback_snapshot:5", _legacy_snapshot_payload(expired, bot_message_ids=(12,))),
+                    ("feedbackXsnapshot:6", "literal-prefix-near-match"),
+                    ("unrelated", "keep"),
+                )
                 await connection.execute(
-                    text(
-                        "INSERT INTO app_state (key, value, updated_at) "
-                        "VALUES (:key, :value, :updated_at)"
-                    ),
-                    [
-                        {
-                            "key": "feedback_snapshot:3",
-                            "value": _legacy_snapshot_payload(
-                                valid,
-                                bot_message_ids=(10, 11),
-                            ),
-                            "updated_at": now,
-                        },
-                        {
-                            "key": "feedback_snapshot:4",
-                            "value": "{malformed",
-                            "updated_at": now,
-                        },
-                        {
-                            "key": "feedback_snapshot:5",
-                            "value": _legacy_snapshot_payload(
-                                expired,
-                                bot_message_ids=(12,),
-                            ),
-                            "updated_at": now,
-                        },
-                        {
-                            "key": "feedbackXsnapshot:6",
-                            "value": "literal-prefix-near-match",
-                            "updated_at": now,
-                        },
-                        {
-                            "key": "unrelated",
-                            "value": "keep",
-                            "updated_at": now,
-                        },
-                    ],
+                    text("INSERT INTO app_state (key, value, updated_at) VALUES (:key, :value, :updated_at)"),
+                    [{"key": key, "value": value, "updated_at": now} for key, value in legacy_rows],
                 )
 
             await database.init_models()
 
             async with database.engine.connect() as connection:
-                tables = await connection.run_sync(
-                    lambda sync_connection: set(inspect(sync_connection).get_table_names())
-                )
-                indexes = await connection.run_sync(
-                    lambda sync_connection: {
-                        item["name"]
-                        for item in inspect(sync_connection).get_indexes(
-                            "response_diagnostic_snapshots"
-                        )
-                    }
-                )
-                exact_legacy_count = await connection.scalar(
-                    text(
-                        "SELECT COUNT(*) FROM app_state "
-                        "WHERE key IN ("
-                        "'feedback_snapshot:3', "
-                        "'feedback_snapshot:4', "
-                        "'feedback_snapshot:5'"
-                        ")"
+                tables = await connection.run_sync(lambda sync: set(inspect(sync).get_table_names()))
+                indexes = await connection.run_sync(lambda sync: {
+                    item["name"] for item in inspect(sync).get_indexes("response_diagnostic_snapshots")
+                })
+                counts = {
+                    name: await connection.scalar(text(f"SELECT COUNT(*) FROM {query}"))
+                    for name, query in (
+                        ("exact_legacy", "app_state WHERE key IN "
+                         "('feedback_snapshot:3', 'feedback_snapshot:4', 'feedback_snapshot:5')"),
+                        ("near_match", "app_state WHERE key = 'feedbackXsnapshot:6'"),
+                        ("unrelated", "app_state WHERE key = 'unrelated'"),
+                        ("snapshots", "response_diagnostic_snapshots"),
+                        ("messages", "response_diagnostic_messages"),
                     )
-                )
-                near_match_count = await connection.scalar(
-                    text(
-                        "SELECT COUNT(*) FROM app_state "
-                        "WHERE key = 'feedbackXsnapshot:6'"
-                    )
-                )
-                unrelated_count = await connection.scalar(
-                    text("SELECT COUNT(*) FROM app_state WHERE key = 'unrelated'")
-                )
-                snapshot_count = await connection.scalar(
-                    text("SELECT COUNT(*) FROM response_diagnostic_snapshots")
-                )
-                message_count = await connection.scalar(
-                    text("SELECT COUNT(*) FROM response_diagnostic_messages")
-                )
+                }
 
             self.assertIn("response_diagnostic_snapshots", tables)
             self.assertIn("response_diagnostic_messages", tables)
             self.assertIn("ix_response_diag_scope_expiry", indexes)
-            self.assertEqual(0, exact_legacy_count)
-            self.assertEqual(1, near_match_count)
-            self.assertEqual(1, unrelated_count)
-            self.assertEqual(1, snapshot_count)
-            self.assertEqual(2, message_count)
+            self.assertEqual(
+                {"exact_legacy": 0, "near_match": 1, "unrelated": 1, "snapshots": 1, "messages": 2}, counts,
+            )
 
             loaded = await load_persisted_response_diagnostic_snapshot(
-                database,
-                guild_id=1,
-                channel_id=2,
-                reference_message_id=11,
-                now=now,
-                enabled=True,
+                database, guild_id=1, channel_id=2, reference_message_id=11, now=now, enabled=True,
             )
             self.assertIsNotNone(loaded)
             assert loaded is not None
@@ -625,38 +452,17 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
             snapshot.source_user_id = 5
             cache.record(snapshot, bot_message_ids=[10])
 
-            with patch(
-                "nycti.feedback.send_bad_bot_feedback",
-                new=AsyncMock(return_value=True),
-            ) as send:
-                first = await record_response_feedback(
-                    SimpleNamespace(),
-                    database=database,
-                    debug_channel_id=99,
-                    persist_snapshots=False,
-                    cache=cache,
-                    guild_id=1,
-                    channel_id=2,
-                    feedback_message_id=12,
-                    feedback_message_url="https://discord.com/channels/1/2/12",
-                    feedback_user_id=5,
-                    feedback_text="bad bot",
-                    allow_latest=True,
+            async def record(feedback_id: int, feedback_text: str):
+                return await record_response_feedback(
+                    SimpleNamespace(), database=database, debug_channel_id=99, persist_snapshots=False,
+                    cache=cache, guild_id=1, channel_id=2, feedback_message_id=feedback_id,
+                    feedback_message_url=f"https://discord.com/channels/1/2/{feedback_id}",
+                    feedback_user_id=5, feedback_text=feedback_text, allow_latest=True,
                 )
-                duplicate = await record_response_feedback(
-                    SimpleNamespace(),
-                    database=database,
-                    debug_channel_id=99,
-                    persist_snapshots=False,
-                    cache=cache,
-                    guild_id=1,
-                    channel_id=2,
-                    feedback_message_id=13,
-                    feedback_message_url="https://discord.com/channels/1/2/13",
-                    feedback_user_id=5,
-                    feedback_text="Nycti self-report: still wrong",
-                    allow_latest=True,
-                )
+
+            with patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)) as send:
+                first = await record(12, "bad bot")
+                duplicate = await record(13, "Nycti self-report: still wrong")
 
             self.assertTrue(first.logged)
             self.assertTrue(duplicate.duplicate)

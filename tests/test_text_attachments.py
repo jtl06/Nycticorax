@@ -43,12 +43,20 @@ class TextAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(len(row["content"]) for row in result["files"]), 12000)
         self.assertTrue(all(row["truncated"] for row in result["files"]))
 
-    async def test_oversized_metadata_skips_download(self):
-        source = message("a.md")
-        source.attachments[0].size = MAX_BYTES + 1
-        result, requests = await self.collect([source])
-        self.assertFalse(requests)
-        self.assertIn("not read", result["files"][0]["status"])
+    async def test_unsafe_attachment_metadata_skips_download(self):
+        cases = [
+            ("oversized_metadata", "a.md", "size", MAX_BYTES + 1),
+            ("non_cdn_url", "a.txt", "url", "https://localhost/secret"),
+        ]
+        for name, filename, field, value in cases:
+            with self.subTest(name):
+                source = message(filename)
+                setattr(source.attachments[0], field, value)
+                result, requests = await self.collect([source])
+                self.assertFalse(requests)
+                self.assertNotIn("content", result["files"][0])
+                if field == "size":
+                    self.assertIn("not read", result["files"][0]["status"])
 
     async def test_stream_limit_binary_encoding_and_http_failure(self):
         for payload, status in [(b"x" * (MAX_BYTES + 1), 200), (b"\x00abc", 200),
@@ -61,13 +69,6 @@ class TextAttachmentTests(unittest.IsolatedAsyncioTestCase):
         result, requests = await self.collect([message("a.pdf", "b.png", "c.docx")])
         self.assertIsNone(result)
         self.assertFalse(requests)
-
-    async def test_non_cdn_url_blocked(self):
-        source = message("a.txt")
-        source.attachments[0].url = "https://localhost/secret"
-        result, requests = await self.collect([source])
-        self.assertFalse(requests)
-        self.assertNotIn("content", result["files"][0])
 
     async def test_json_escaping_and_empty_file(self):
         result, _ = await self.collect([message("a.md")], b"")

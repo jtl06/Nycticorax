@@ -1,47 +1,31 @@
-import ast
-import asyncio
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import AsyncMock, Mock
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from nycti.db.models import AgentRunEvent, AgentStepEvent, AppState, Base, MessageDebugEvent, ToolCallEvent, UsageEvent
 from nycti.timing import build_additive_timing_metrics
-from nycti.usage import record_message_debug_stats
+from nycti.usage import (
+    prune_action_idempotency_before, prune_agent_telemetry_before, prune_message_debug_events_before,
+    prune_usage_events_before, record_message_debug_stats,
+)
 
 
-class UsageSourceTests(unittest.TestCase):
-    def test_context_profile_timings_are_persisted_with_additive_totals(self) -> None:
-        class FakeSession:
-            def __init__(self) -> None:
-                self.events = []
-
-            def add_all(self, events) -> None:  # type: ignore[no-untyped-def]
-                self.events.extend(events)
-
-            async def flush(self) -> None:
-                return None
-
-        session = FakeSession()
-        asyncio.run(
-            record_message_debug_stats(
-                session,  # type: ignore[arg-type]
-                metrics={
-                    "end_to_end_ms": 1000,
-                    "context_fetch_ms": 100,
-                    "ctx_recent_ms": 60,
-                    "ctx_reply_ms": 20,
-                    "ctx_prompt_ms": 2,
-                },
-                guild_id=1,
-                channel_id=2,
-                user_id=3,
-                source_message_id=4,
-            )
+class UsageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_context_profile_timings_are_persisted_with_additive_totals(self) -> None:
+        session = Mock(flush=AsyncMock())
+        await record_message_debug_stats(
+            session, guild_id=1, channel_id=2, user_id=3, source_message_id=4,
+            metrics={"end_to_end_ms": 1000, "context_fetch_ms": 100, "ctx_recent_ms": 60,
+                     "ctx_reply_ms": 20, "ctx_prompt_ms": 2, "ctx_unrelated": 10},
         )
-
-        parts = {event.part for event in session.events}
-        self.assertIn("timing_total_ms", parts)
-        self.assertIn("ctx_recent_ms", parts)
-        self.assertIn("ctx_reply_ms", parts)
-        self.assertIn("ctx_prompt_ms", parts)
+        parts = {event.part: event.latency_ms for event in session.add_all.call_args.args[0]}
+        self.assertEqual(parts["timing_total_ms"], 1000)
+        self.assertEqual({k: v for k, v in parts.items() if k.startswith("ctx_")},
+                         {"ctx_recent_ms": 60, "ctx_reply_ms": 20, "ctx_prompt_ms": 2})
+        session.flush.assert_awaited_once()
 
     def test_additive_timing_metrics_partition_end_to_end_wall_time(self) -> None:
         phases = build_additive_timing_metrics(
@@ -74,86 +58,33 @@ class UsageSourceTests(unittest.TestCase):
             ),
         )
 
-    def test_usage_prune_function_exists_and_deletes_old_rows(self) -> None:
-        source = Path("src/nycti/usage.py").read_text()
-        tree = ast.parse(source)
-
-        function_nodes = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)]
-        prune_fn = next((node for node in function_nodes if node.name == "prune_usage_events_before"), None)
-        self.assertIsNotNone(prune_fn)
-        assert prune_fn is not None
-
-        uses_delete = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "delete"
-            for node in ast.walk(prune_fn)
-        )
-        self.assertTrue(uses_delete)
-
-        compares_created_at = any(
-            isinstance(node, ast.Compare)
-            and isinstance(node.left, ast.Attribute)
-            and node.left.attr == "created_at"
-            and any(isinstance(op, ast.Lt) for op in node.ops)
-            for node in ast.walk(prune_fn)
-        )
-        self.assertTrue(compares_created_at)
-
-    def test_message_debug_stats_record_and_prune_functions_exist(self) -> None:
-        source = Path("src/nycti/usage.py").read_text()
-        tree = ast.parse(source)
-        function_nodes = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)]
-
-        record_fn = next((node for node in function_nodes if node.name == "record_message_debug_stats"), None)
-        prune_fn = next((node for node in function_nodes if node.name == "prune_message_debug_events_before"), None)
-
-        self.assertIsNotNone(record_fn)
-        self.assertIsNotNone(prune_fn)
-        assert record_fn is not None
-        assert prune_fn is not None
-
-        records_ms_metrics = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "endswith"
-            and any(isinstance(arg, ast.Constant) and arg.value == "_ms" for arg in node.args)
-            for node in ast.walk(record_fn)
-        )
-        self.assertTrue(records_ms_metrics)
-
-        deletes_debug_events = any(
-            isinstance(node, ast.Name)
-            and node.id == "MessageDebugEvent"
-            for node in ast.walk(prune_fn)
-        )
-        self.assertTrue(deletes_debug_events)
-
-    def test_agent_and_action_retention_paths_delete_durable_rows(self) -> None:
-        tree = ast.parse(Path("src/nycti/usage.py").read_text())
-        functions = {
-            node.name: node
-            for node in tree.body
-            if isinstance(node, ast.AsyncFunctionDef)
-        }
-
-        agent_prune = functions["prune_agent_telemetry_before"]
-        action_prune = functions["prune_action_idempotency_before"]
-        agent_models = {
-            node.id
-            for node in ast.walk(agent_prune)
-            if isinstance(node, ast.Name)
-        }
-        action_attributes = {
-            node.attr
-            for node in ast.walk(action_prune)
-            if isinstance(node, ast.Attribute)
-        }
-
-        self.assertTrue({"AgentRunEvent", "AgentStepEvent", "ToolCallEvent"} <= agent_models)
-        self.assertIn("updated_at", action_attributes)
-        self.assertIn("like", action_attributes)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    async def test_retention_removes_only_expired_telemetry_and_send_claims(self) -> None:
+        cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        old = cutoff - timedelta(seconds=1)
+        engine = create_async_engine("sqlite+aiosqlite://")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with AsyncSession(engine) as session:
+            session.add(AppState(key="unrelated", value="keep", updated_at=old))
+            for label, stamp in (("old", old), ("boundary", cutoff)):
+                session.add_all([
+                    UsageEvent(feature=label, model="model", created_at=stamp),
+                    MessageDebugEvent(part=label, created_at=stamp),
+                    AgentRunEvent(run_id=label, final_status="ok", created_at=stamp),
+                    AgentStepEvent(run_id=label, step_index=1, state="model", prompt_version="1", created_at=stamp),
+                    ToolCallEvent(tool_name=label, created_at=stamp),
+                    AppState(key=f"send_once:{label}", value="1", updated_at=stamp),
+                ])
+            await session.commit()
+            for prune, count in ((prune_usage_events_before, 1), (prune_message_debug_events_before, 1),
+                                 (prune_agent_telemetry_before, 3), (prune_action_idempotency_before, 1)):
+                with self.subTest(prune=prune.__name__):
+                    self.assertEqual(await prune(session, cutoff=cutoff), count)
+            await session.commit()
+            for column in (UsageEvent.feature, MessageDebugEvent.part, AgentRunEvent.run_id,
+                           AgentStepEvent.run_id, ToolCallEvent.tool_name):
+                with self.subTest(column=str(column)):
+                    self.assertEqual((await session.scalars(select(column))).all(), ["boundary"])
+            self.assertCountEqual((await session.scalars(select(AppState.key))).all(),
+                                  ["send_once:boundary", "unrelated"])

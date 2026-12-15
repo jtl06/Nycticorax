@@ -200,77 +200,56 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await _benchmark_request_context(interaction))
         response.send_message.assert_awaited_once()
 
-    async def test_expired_interaction_delivers_batch_report_to_channel(self) -> None:
-        channel = SimpleNamespace(send=AsyncMock())
-        interaction = SimpleNamespace(
-            is_expired=lambda: True,
-            channel=channel,
-            user=SimpleNamespace(id=42),
-            followup=SimpleNamespace(send=AsyncMock()),
-        )
+    async def test_expired_interaction_delivers_to_channel(self) -> None:
+        async def batch_report(interaction):  # type: ignore[no-untyped-def]
+            await _send_suite_completion(interaction, summary="Batch complete.", report="# report\n")
 
-        await _send_suite_completion(
-            interaction,
-            summary="Batch complete.",
-            report="# report\n",
-        )
+        async def late_notice(interaction):  # type: ignore[no-untyped-def]
+            await _send_benchmark_notice(interaction, "Cancelled safely.")
 
-        interaction.followup.send.assert_not_awaited()
-        channel.send.assert_awaited_once()
-        self.assertIn("<@42>", channel.send.await_args.args[0])
-        self.assertEqual(
-            "nycti-live-benchmark-results.md",
-            channel.send.await_args.kwargs["file"].filename,
-        )
+        for name, deliver, mention, filename in (
+            ("batch_report", batch_report, "<@42>", "nycti-live-benchmark-results.md"),
+            ("late_notice", late_notice, "<@42> Cancelled safely.", None),
+        ):
+            with self.subTest(name):
+                channel = SimpleNamespace(send=AsyncMock())
+                interaction = SimpleNamespace(
+                    is_expired=lambda: True,
+                    channel=channel,
+                    user=SimpleNamespace(id=42),
+                    followup=SimpleNamespace(send=AsyncMock()),
+                )
 
-    async def test_expired_interaction_delivers_late_notice_to_channel(self) -> None:
-        channel = SimpleNamespace(send=AsyncMock())
-        interaction = SimpleNamespace(
-            is_expired=lambda: True,
-            channel=channel,
-            user=SimpleNamespace(id=42),
-            followup=SimpleNamespace(send=AsyncMock()),
-        )
+                await deliver(interaction)
 
-        await _send_benchmark_notice(interaction, "Cancelled safely.")
-
-        interaction.followup.send.assert_not_awaited()
-        channel.send.assert_awaited_once()
-        self.assertIn("<@42> Cancelled safely.", channel.send.await_args.args[0])
+                interaction.followup.send.assert_not_awaited()
+                channel.send.assert_awaited_once()
+                self.assertIn(mention, channel.send.await_args.args[0])
+                if filename is not None:
+                    self.assertEqual(filename, channel.send.await_args.kwargs["file"].filename)
 
     async def test_suite_runs_real_reply_path_isolated_and_persists_attempt(self) -> None:
-        generate_reply = AsyncMock(
-            return_value=SimpleNamespace(text="568826903",
-                metrics={
-                    "agent_run_id": "run-live-1",
-                    "active_chat_model": "DeepSeek-V4-Pro",
-                    "active_chat_provider": "deepinfra",
-                    "routing_called_tools": "calc",
-                    "routing_successful_tools": "calc",
-                    "agent_tool_call_count": 1,
-                    "agent_model_turn_count": 2,
-                    "reply_generation_ms": 1_000,
-                    "agent_total_tokens": 1_000,
-                    "agent_stop_reason": "final_text",
-                },
-            )
-        )
-        bot = SimpleNamespace(
-            agent=SimpleNamespace(respond=generate_reply, tools=SimpleNamespace(),
-                                  settings=SimpleNamespace(channel_context_limit=12)),
-            database=SimpleNamespace(),
+        generate_reply, bot = _reply_bot(
+            "568826903",
+            {
+                "agent_run_id": "run-live-1",
+                "active_chat_model": "DeepSeek-V4-Pro",
+                "active_chat_provider": "deepinfra",
+                "routing_called_tools": "calc",
+                "routing_successful_tools": "calc",
+                "agent_tool_call_count": 1,
+                "agent_model_turn_count": 2,
+                "reply_generation_ms": 1_000,
+                "agent_total_tokens": 1_000,
+                "agent_stop_reason": "final_text",
+            },
         )
 
         with patch(
             "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
             new=AsyncMock(return_value=77),
         ) as save_attempt:
-            result, stored_ids = await _run_suite(
-                bot,
-                mode="fixtures",
-                case_id="fixture-calculation",
-                repeats=1,
-            )
+            result, stored_ids = await _run_suite(bot, mode="fixtures", case_id="fixture-calculation", repeats=1)
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
         self.assertEqual({result.attempts[0].attempt_id: 77}, stored_ids)
@@ -283,33 +262,22 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
         save_attempt.assert_awaited_once()
 
     async def test_suite_injects_only_manifest_fixture_memory_context(self) -> None:
-        generate_reply = AsyncMock(
-            return_value=SimpleNamespace(text="You prefer Helix and concise replies; failed deploys are moon launches.",
-                metrics={
-                    "agent_tool_call_count": 0,
-                    "agent_model_turn_count": 1,
-                    "reply_generation_ms": 500,
-                    "agent_total_tokens": 500,
-                    "agent_stop_reason": "final_text",
-                },
-            )
-        )
-        bot = SimpleNamespace(
-            agent=SimpleNamespace(respond=generate_reply, tools=SimpleNamespace(),
-                                  settings=SimpleNamespace(channel_context_limit=12)),
-            database=SimpleNamespace(),
+        generate_reply, bot = _reply_bot(
+            "You prefer Helix and concise replies; failed deploys are moon launches.",
+            {
+                "agent_tool_call_count": 0,
+                "agent_model_turn_count": 1,
+                "reply_generation_ms": 500,
+                "agent_total_tokens": 500,
+                "agent_stop_reason": "final_text",
+            },
         )
 
         with patch(
             "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
             new=AsyncMock(return_value=78),
         ):
-            result, _ = await _run_suite(
-                bot,
-                mode="fixtures",
-                case_id="fixture-memory-prefetch",
-                repeats=1,
-            )
+            result, _ = await _run_suite(bot, mode="fixtures", case_id="fixture-memory-prefetch", repeats=1)
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
         benchmark_context = generate_reply.await_args.args[0].replay.prepared
@@ -335,44 +303,42 @@ B 05 19 35 42 66 | 25
 C 11 32 35 53 62 | 12
 D 09 24 34 44 64 | 09
 E 03 04 17 46 57 | 14"""
-        generate_reply = AsyncMock(
-            return_value=SimpleNamespace(text=answer,
-                metrics={
-                    "agent_tool_call_count": 0,
-                    "agent_model_turn_count": 1,
-                    "agent_total_tokens": 500,
-                    "image_attachment_count": 1,
-                    "reply_generation_ms": 500,
-                    "agent_stop_reason": "final_text",
-                },
-            )
-        )
-        bot = SimpleNamespace(
-            agent=SimpleNamespace(respond=generate_reply, tools=SimpleNamespace(),
-                                  settings=SimpleNamespace(channel_context_limit=12)),
-            database=SimpleNamespace(),
+        generate_reply, bot = _reply_bot(
+            answer,
+            {
+                "agent_tool_call_count": 0,
+                "agent_model_turn_count": 1,
+                "agent_total_tokens": 500,
+                "image_attachment_count": 1,
+                "reply_generation_ms": 500,
+                "agent_stop_reason": "final_text",
+            },
         )
 
         with patch(
             "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
             new=AsyncMock(return_value=79),
         ):
-            result, _ = await _run_suite(
-                bot,
-                mode="canaries",
-                case_id="canary-vision-ocr",
-                repeats=1,
-            )
+            result, _ = await _run_suite(bot, mode="canaries", case_id="canary-vision-ocr", repeats=1)
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
         request = generate_reply.await_args.args[0]
         self.assertEqual(1, len(request.image_attachment_urls))
-        self.assertTrue(
-            request.image_attachment_urls[0].startswith(
-                "data:image/jpeg;base64,"
-            )
-        )
+        self.assertTrue(request.image_attachment_urls[0].startswith("data:image/jpeg;base64,"))
         self.assertIn("packaged vision fixture", request.image_context_lines[0])
+
+
+def _reply_bot(text: str, metrics: dict[str, object]) -> tuple[AsyncMock, SimpleNamespace]:
+    generate_reply = AsyncMock(return_value=SimpleNamespace(text=text, metrics=metrics))
+    bot = SimpleNamespace(
+        agent=SimpleNamespace(
+            respond=generate_reply,
+            tools=SimpleNamespace(),
+            settings=SimpleNamespace(channel_context_limit=12),
+        ),
+        database=SimpleNamespace(),
+    )
+    return generate_reply, bot
 
 
 class _AvailabilityExecutor:

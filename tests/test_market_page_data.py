@@ -21,6 +21,26 @@ HISTORY = """<div data-symboldetail='{&quot;symbol&quot;:&quot;NVDA&quot;,
 adjusted for splits and dividends; latest closing stock price as of October 29, 2026, is $100.
 all-time high stock price is <b>$150</b>, occurred on October 06, 2026.</div>
 <table><tr><td>Oct 29, 2026</td><td>105</td><td>99</td><td>6</td><td>100</td><td>1%</td></tr></table>"""
+HISTORY_URL = "https://stockscan.io/stocks/NVDA/price-history"
+
+# name -> (url, html, result extractor, expected extracted values or None when parsing must fail, notes text)
+PARSE_CASES = {
+    "quote_basis_and_staleness": (
+        URL, QUOTE,
+        lambda r: (r.regular.reference_price, r.extended.reference_price, r.extended.session),
+        (90, 100, "after-hours"), "not a confirmed live price"),
+    "quote_wrong_symbol": (URL, QUOTE.replace("NASDAQ: NVDA", "NASDAQ: AMD"), None, None, None),
+    "quote_inconsistent_percent": (URL, QUOTE.replace("+2.00%", "+20.00%"), None, None, None),
+    "quote_wrong_timezone_season": (URL, QUOTE.replace("7:59 PM EDT", "7:59 PM EST"), None, None, None),
+    "quote_missing_timestamp": (URL, QUOTE.replace("Oct 29, 2026, 7:59 PM EDT", "unknown"), None, None, None),
+    "reported_history_labeled_not_full_history": (
+        HISTORY_URL, HISTORY,
+        lambda r: (r.reported_ath, r.adjustment_basis, len(r.history_rows)),
+        (150, "split/dividend adjusted", 1), "not full coverage"),
+    "history_conflicting_ath": (
+        HISTORY_URL, HISTORY.replace("value&quot;:150", "value&quot;:151"), None, None, None),
+    "history_untrusted_host": ("https://evil.invalid/", HISTORY, None, None, None),
+}
 
 
 class MarketPageDataTests(unittest.TestCase):
@@ -85,32 +105,16 @@ class MarketPageDataTests(unittest.TestCase):
             self.assertEqual(1, sum(url.endswith("robots.txt") for url in calls))
         asyncio.run(run())
 
-    def test_quote_basis_and_staleness(self):
-        result = parse_market_page(URL, QUOTE, now=NOW)
-        self.assertEqual(90, result.regular.reference_price)
-        self.assertEqual(100, result.extended.reference_price)
-        self.assertEqual("after-hours", result.extended.session)
-        self.assertIn("not a confirmed live price", render_market_observation(result, "notes"))
-
-    def test_invalid_quotes_fail_closed(self):
-        for html in (QUOTE.replace("NASDAQ: NVDA", "NASDAQ: AMD"),
-                     QUOTE.replace("+2.00%", "+20.00%"),
-                     QUOTE.replace("7:59 PM EDT", "7:59 PM EST"),
-                     QUOTE.replace("Oct 29, 2026, 7:59 PM EDT", "unknown")):
-            with self.subTest(html=html), self.assertRaises(MarketPageDataError):
-                parse_market_page(URL, html, now=NOW)
-
-    def test_reported_history_is_labeled_not_full_history(self):
-        url = "https://stockscan.io/stocks/NVDA/price-history"
-        result = parse_market_page(url, HISTORY, now=NOW)
-        self.assertEqual(150, result.reported_ath)
-        self.assertEqual("split/dividend adjusted", result.adjustment_basis)
-        self.assertEqual(1, len(result.history_rows))
-        self.assertIn("not full coverage", render_market_observation(result, "notes"))
-        with self.assertRaises(MarketPageDataError):
-            parse_market_page(url, HISTORY.replace("value&quot;:150", "value&quot;:151"), now=NOW)
-        with self.assertRaises(MarketPageDataError):
-            parse_market_page("https://evil.invalid/", HISTORY, now=NOW)
+    def test_parse_market_page_labels_basis_and_fails_closed(self):
+        for name, (url, html, extract, expected, note) in PARSE_CASES.items():
+            with self.subTest(name):
+                if expected is None:
+                    with self.assertRaises(MarketPageDataError):
+                        parse_market_page(url, html, now=NOW)
+                    continue
+                result = parse_market_page(url, html, now=NOW)
+                self.assertEqual(expected, extract(result))
+                self.assertIn(note, render_market_observation(result, "notes"))
 
     def test_client_singleflight_cache_and_robots(self):
         async def run():

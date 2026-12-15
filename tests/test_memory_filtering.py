@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 import json
 import unittest
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 from nycti.memory.filtering import (
@@ -22,6 +26,67 @@ from nycti.memory.visibility import MemoryVisibility
 from nycti.llm.types import LLMResult, LLMUsage
 
 
+# (case name, message, expected skip, expected reason)
+SKIP_CASES: tuple[tuple[str, str, bool, str], ...] = (
+    ("low_value_chatter", "lol", True, "low_value"),
+    ("preference_signal", "I prefer crunchy tacos over soft tacos.", False, "candidate"),
+    ("project_signal", "I'm working on a retro racing game after work.", False, "candidate"),
+    ("first_person_location", "I live in Chicago", False, "candidate"),
+    ("first_person_diet", "I am vegetarian", False, "candidate"),
+    ("first_person_family", "I have two children", False, "candidate"),
+    ("first_person_skill", "I code in Rust", False, "candidate"),
+    ("ordinary_addressed_question", "What is OpenAI's newest model?", True, "no_durable_signal"),
+    ("generic_project_question", "Can you explain the project deadline?", True, "no_durable_signal"),
+    ("explicit_memory_update", "Remember that I no longer work at Acme.", False, "candidate"),
+    ("goal_signal", "I want to get a job at Optiver.", False, "candidate"),
+    (
+        "transient_phone_plan_shopping",
+        "I want a phone plan that gives me a good iPhone deal.",
+        True,
+        "transient",
+    ),
+    ("transient_promo_hunting", "I want a free Apple Watch promotion.", True, "transient"),
+    (
+        "transient_link_request",
+        "Please give me official Cartier product page links for the Tank and Santos.",
+        True,
+        "transient",
+    ),
+)
+
+# (case name, local signal detector, text, expected)
+SIGNAL_CASES: tuple[tuple[str, Callable[[str], object], str, bool], ...] = (
+    (
+        "working_with_temporary_scope",
+        has_explicit_working_memory_directive,
+        "Remember that I am using Zed for the next 7 days.",
+        True,
+    ),
+    ("working_without_temporary_scope", has_explicit_working_memory_directive, "Remember that I use Zed.", False),
+    ("retraction_first_person", has_memory_retraction_signal, "I no longer work at Acme.", True),
+    ("retraction_third_person", has_memory_retraction_signal, "MemberA no longer works at Acme.", False),
+    ("lore_group_convention", has_guild_lore_signal, "We always call broken deploys a moon launch.", True),
+    ("lore_running_joke", has_guild_lore_signal, "That is a running joke in this server.", True),
+    ("lore_personal_fact", has_guild_lore_signal, "MemberC likes mechanical keyboards.", False),
+    (
+        "emoji_custom_with_explanation",
+        has_emoji_meaning_signal,
+        "We use <:fatfroghmm:900000629420261812> when something is confusing.",
+        True,
+    ),
+    ("emoji_shortcode_means", has_emoji_meaning_signal, ":fatfrognod: means strong agreement.", True),
+    ("emoji_without_explanation", has_emoji_meaning_signal, "yeah sure <:fatfrognod:123>", False),
+    (
+        "shared_config_going_forward",
+        has_guild_shared_configuration_signal,
+        "Going forward, include NVDA and MU in market reports.",
+        True,
+    ),
+    ("shared_config_our_watchlist", has_guild_shared_configuration_signal, "Use this as our shared watchlist.", True),
+    ("shared_config_personal", has_guild_shared_configuration_signal, "I personally follow NVDA and MU.", False),
+)
+
+
 class MemoryFilteringTests(unittest.TestCase):
     def test_sensitive_content_is_rejected(self) -> None:
         self.assertTrue(contains_sensitive_pattern("my password is swordfish123"))
@@ -39,11 +104,6 @@ class MemoryFilteringTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(contains_sensitive_pattern(text))
 
-    def test_low_value_chatter_is_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("lol")
-        self.assertTrue(skip)
-        self.assertEqual(reason, "low_value")
-
     def test_explicit_correction_reaches_classifier_without_weakening_safety(self) -> None:
         self.assertEqual(
             (False, "explicit_correction"),
@@ -57,101 +117,17 @@ class MemoryFilteringTests(unittest.TestCase):
             )[1],
         )
 
-    def test_preference_signal_is_not_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("I prefer crunchy tacos over soft tacos.")
-        self.assertFalse(skip)
-        self.assertEqual(reason, "candidate")
-
-    def test_project_signal_is_not_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("I'm working on a retro racing game after work.")
-        self.assertFalse(skip)
-        self.assertEqual(reason, "candidate")
-
-    def test_plain_first_person_facts_reach_memory_classification(self) -> None:
-        for message in (
-            "I live in Chicago",
-            "I am vegetarian",
-            "I have two children",
-            "I code in Rust",
-        ):
-            with self.subTest(message=message):
+    def test_should_skip_memory_extraction_classifies_messages(self) -> None:
+        for name, message, expected_skip, expected_reason in SKIP_CASES:
+            with self.subTest(name, message=message):
                 skip, reason = should_skip_memory_extraction(message)
-                self.assertFalse(skip)
-                self.assertEqual(reason, "candidate")
+                self.assertEqual(expected_skip, skip)
+                self.assertEqual(expected_reason, reason)
 
-    def test_ordinary_addressed_question_does_not_call_memory_model(self) -> None:
-        skip, reason = should_skip_memory_extraction("What is OpenAI's newest model?")
-        self.assertTrue(skip)
-        self.assertEqual(reason, "no_durable_signal")
-
-    def test_generic_project_question_is_not_a_personal_memory_signal(self) -> None:
-        skip, reason = should_skip_memory_extraction("Can you explain the project deadline?")
-        self.assertTrue(skip)
-        self.assertEqual(reason, "no_durable_signal")
-
-    def test_explicit_memory_update_signal_is_not_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("Remember that I no longer work at Acme.")
-        self.assertFalse(skip)
-        self.assertEqual(reason, "candidate")
-
-    def test_working_memory_requires_explicit_temporary_scope(self) -> None:
-        self.assertTrue(
-            has_explicit_working_memory_directive(
-                "Remember that I am using Zed for the next 7 days."
-            )
-        )
-        self.assertFalse(has_explicit_working_memory_directive("Remember that I use Zed."))
-
-    def test_retraction_signal_is_local_and_explicit(self) -> None:
-        self.assertTrue(has_memory_retraction_signal("I no longer work at Acme."))
-        self.assertFalse(has_memory_retraction_signal("MemberA no longer works at Acme."))
-
-    def test_guild_lore_requires_explicit_group_language(self) -> None:
-        self.assertTrue(has_guild_lore_signal("We always call broken deploys a moon launch."))
-        self.assertTrue(has_guild_lore_signal("That is a running joke in this server."))
-        self.assertFalse(has_guild_lore_signal("MemberC likes mechanical keyboards."))
-
-    def test_emoji_meaning_requires_an_explicit_explanation(self) -> None:
-        self.assertTrue(
-            has_emoji_meaning_signal(
-                "We use <:fatfroghmm:900000629420261812> when something is confusing."
-            )
-        )
-        self.assertTrue(has_emoji_meaning_signal(":fatfrognod: means strong agreement."))
-        self.assertFalse(has_emoji_meaning_signal("yeah sure <:fatfrognod:123>"))
-
-    def test_guild_shared_configuration_requires_explicit_future_group_scope(self) -> None:
-        self.assertTrue(
-            has_guild_shared_configuration_signal(
-                "Going forward, include NVDA and MU in market reports."
-            )
-        )
-        self.assertTrue(
-            has_guild_shared_configuration_signal("Use this as our shared watchlist.")
-        )
-        self.assertFalse(
-            has_guild_shared_configuration_signal("I personally follow NVDA and MU.")
-        )
-
-    def test_goal_signal_is_not_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("I want to get a job at Optiver.")
-        self.assertFalse(skip)
-        self.assertEqual(reason, "candidate")
-
-    def test_transient_phone_plan_shopping_is_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("I want a phone plan that gives me a good iPhone deal.")
-        self.assertTrue(skip)
-        self.assertEqual(reason, "transient")
-
-    def test_transient_promo_hunting_is_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("I want a free Apple Watch promotion.")
-        self.assertTrue(skip)
-        self.assertEqual(reason, "transient")
-
-    def test_link_request_memory_is_skipped(self) -> None:
-        skip, reason = should_skip_memory_extraction("Please give me official Cartier product page links for the Tank and Santos.")
-        self.assertTrue(skip)
-        self.assertEqual(reason, "transient")
+    def test_local_signals_require_explicit_language(self) -> None:
+        for name, detector, text, expected in SIGNAL_CASES:
+            with self.subTest(name, text=text):
+                self.assertEqual(expected, bool(detector(text)))
 
     def test_lexical_similarity_prefers_overlap(self) -> None:
         high = lexical_similarity(
@@ -178,26 +154,301 @@ class MemoryFilteringTests(unittest.TestCase):
         self.assertEqual(cleaned, "- Likes concise replies\n- Works on Nycti")
 
 
+def _payload(
+    category: str,
+    memory: str,
+    tags: list[str],
+    visibility: str,
+    *,
+    should_store: object = True,
+    confidence: float = 0.95,
+    contains_sensitive: object = False,
+    **typed: object,
+) -> str:
+    return json.dumps(
+        {
+            "should_store": should_store,
+            "confidence": confidence,
+            "category": category,
+            "memory": memory,
+            "tags": tags,
+            "visibility": visibility,
+            "contains_sensitive": contains_sensitive,
+            **typed,
+        }
+    )
+
+
+def _extractor(client: _MemoryLLMClient) -> MemoryExtractor:
+    return MemoryExtractor(
+        SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
+        client,
+    )
+
+
+@dataclass(frozen=True)
+class _ExtractCase:
+    name: str
+    payload: str
+    message: str
+    context: str = ""
+    correction_context: bool = False
+    # None means extract() must reject the candidate.
+    expect: Mapping[str, object] | None = field(default_factory=dict)
+    tags: tuple[str, ...] = ()
+    summary_contains: str = ""
+    system_prompt: str = ""
+    user_prompt: str = ""
+
+
+@dataclass(frozen=True)
+class _ManyCase:
+    name: str
+    payload: str
+    message: str
+    context: str = ""
+    # attribute -> expected per-candidate values, in order.
+    expect: Mapping[str, list[object]] = field(default_factory=dict)
+    tags_each: tuple[str, ...] = ()
+    system_prompt: str = ""
+
+
+_RETRACT_EMPLOYER = _payload(
+    "project", "", ["employer"], "private",
+    memory_kind="fact", operation="retract", predicate="employer", value="",
+)
+_WORKING_EDITOR = _payload(
+    "plan", "Using Zed for a migration", ["editor"], "private",
+    memory_kind="working", operation="upsert", predicate="migration_editor", value="Zed", ttl_days=7,
+)
+
+SCOPE_CASES = (
+    _ExtractCase(
+        "explicit_group_convention_becomes_lore",
+        _payload("lore", "Calls broken deploys moon launches", ["deploy"], "lore"),
+        "We always call broken deploys a moon launch.",
+        context="MemberB: the deploy failed again",
+        expect={"suggested_visibility": MemoryVisibility.LORE},
+        tags=("server_convention",),
+        system_prompt="current message is authored by the memory owner",
+    ),
+    _ExtractCase(
+        "explicit_emoji_meaning_becomes_typed_lore",
+        _payload(
+            "lore", "Use fatfroghmm when something is confusing", [], "lore",
+            confidence=0.96, memory_kind="lore", operation="upsert", predicate="emoji_meaning",
+            value="thinking about or confused by something", emoji_name="fatfroghmm",
+        ),
+        "We use <:fatfroghmm:900000629420261812> when something is confusing.",
+        expect={
+            "predicate": "emoji_meaning_fatfroghmm",
+            "memory_kind": MemoryKind.LORE,
+            "suggested_visibility": MemoryVisibility.LORE,
+        },
+        tags=("emoji_meaning",),
+        summary_contains=":fatfroghmm:",
+    ),
+    _ExtractCase(
+        "personal_fact_not_auto_promoted_to_lore",
+        _payload("preference", "Prefers dark mode", ["theme"], "lore"),
+        "I prefer dark mode.",
+        context="MemberA: everyone should use it",
+        expect={"suggested_visibility": MemoryVisibility.PRIVATE},
+    ),
+    _ExtractCase(
+        "short_reported_correction_becomes_corrected_lore",
+        _payload(
+            "lore", "MemberA says suxx2succ", ["catchphrase"], "lore",
+            confidence=0.96, memory_kind="lore", operation="upsert", predicate="MemberA_catchphrase",
+            value="suxx2succ", related_entities=["MemberA"],
+        ),
+        "suxx2succ",
+        context="MemberB: What would MemberA say?\nNycti: Buy semis.",
+        correction_context=True,
+        expect={"suggested_visibility": MemoryVisibility.LORE, "predicate": "membera_catchphrase"},
+        tags=("corrected",),
+        user_prompt="Explicit correction context: yes",
+    ),
+)
+
+NORMALIZATION_CASES = (
+    _ExtractCase(
+        "string_false_is_not_treated_as_true",
+        _payload(
+            "preference", "Should not store", [], "private",
+            should_store="false", confidence=0.99, contains_sensitive="false",
+        ),
+        "I prefer this long enough candidate message.",
+        expect=None,
+    ),
+    _ExtractCase(
+        "typed_fact_fields_are_normalized",
+        _payload(
+            "preference", "Prefers Zed", ["editor"], "private",
+            memory_kind="fact", operation="upsert", predicate="Preferred Editor", value="Zed",
+            related_entities=["Zed Editor", "Zed Editor"],
+        ),
+        "I prefer Zed for coding.",
+        context="MemberA: Helix is better",
+        expect={
+            "memory_kind": MemoryKind.FACT,
+            "operation": MemoryOperation.UPSERT,
+            "predicate": "preferred_editor",
+            "object_text": "Zed",
+            "related_entities": ("zed_editor",),
+        },
+    ),
+    _ExtractCase(
+        "retraction_with_current_message_signal",
+        _RETRACT_EMPLOYER,
+        "I no longer work at Acme.",
+        context="MemberA: still works at Acme",
+        expect={"operation": MemoryOperation.RETRACT},
+    ),
+    _ExtractCase(
+        "retraction_signal_only_in_context_is_rejected",
+        _RETRACT_EMPLOYER,
+        "I am discussing my ongoing Acme project.",
+        context="MemberA: I no longer work at Acme",
+        expect=None,
+    ),
+    _ExtractCase(
+        "working_kind_without_temporary_request_is_durable",
+        _WORKING_EDITOR,
+        "Remember that I use Zed for migrations.",
+        expect={"memory_kind": MemoryKind.FACT, "ttl_days": None},
+    ),
+    _ExtractCase(
+        "working_kind_with_explicit_temporary_request",
+        _WORKING_EDITOR,
+        "Remember that I use Zed for the next 7 days.",
+        expect={"memory_kind": MemoryKind.WORKING, "ttl_days": 7},
+    ),
+)
+
+TICKER_CASES = (
+    _ManyCase(
+        "explicit_ticker_interests_become_independently_keyed",
+        _payload(
+            "preference", "Follows NVDA and AMD", ["stocks"], "private",
+            confidence=0.96, memory_kind="fact", operation="upsert", predicate="stock_ticker_interest",
+            value="NVDA, AMD", related_entities=["NVDA", "AMD"],
+            ticker_symbols=["nvda", "AMD", "NVDA", "MSFT"],
+        ),
+        "I follow NVDA and AMD closely.",
+        expect={
+            "object_text": ["NVDA", "AMD"],
+            "predicate": ["stock_ticker_interest_nvda", "stock_ticker_interest_amd"],
+            "category": ["preference", "preference"],
+        },
+        tags_each=("watchlist",),
+        system_prompt="Never store holdings",
+    ),
+    _ManyCase(
+        "explicit_shared_report_tickers_become_guild_shared",
+        _payload(
+            "preference", "Use NVDA and MU in market reports", ["stocks"], "guild_shared",
+            confidence=0.96, memory_kind="fact", operation="upsert",
+            predicate="shared_market_report_ticker", value="NVDA, MU",
+            related_entities=["NVDA", "MU"], ticker_symbols=["NVDA", "MU"],
+        ),
+        "Going forward, include NVDA and MU in market reports.",
+        expect={
+            "suggested_visibility": [MemoryVisibility.GUILD_SHARED, MemoryVisibility.GUILD_SHARED],
+            "predicate": ["shared_market_report_ticker_nvda", "shared_market_report_ticker_mu"],
+        },
+    ),
+    _ManyCase(
+        "context_speaker_alias_is_not_an_implicit_ticker",
+        _payload(
+            "preference", "Use MemberB in market reports", ["stocks"], "guild_shared",
+            confidence=0.96, memory_kind="fact", operation="upsert",
+            predicate="shared_market_report_ticker", value="MemberB", ticker_symbols=["MemberB"],
+        ),
+        "you forgot MemberB also",
+        context="MemberB: just give the tickers we care about",
+        expect={"predicate": []},
+    ),
+    _ManyCase(
+        "explicit_dollar_ticker_can_match_a_speaker_alias",
+        _payload(
+            "preference", "Use ABC in market reports", ["stocks"], "guild_shared",
+            confidence=0.96, memory_kind="fact", operation="upsert",
+            predicate="shared_market_report_ticker", value="ABC", ticker_symbols=["ABC"],
+        ),
+        "Going forward, add $ABC to our shared market report watchlist.",
+        context="ABC: just give the tickers we care about",
+        expect={"predicate": ["shared_market_report_ticker_abc"]},
+    ),
+    _ManyCase(
+        "personal_ticker_interest_not_promoted_to_guild_shared",
+        _payload(
+            "preference", "Follows NVDA", ["stocks"], "guild_shared",
+            confidence=0.96, memory_kind="fact", operation="upsert",
+            predicate="stock_ticker_interest", value="NVDA", ticker_symbols=["NVDA"],
+        ),
+        "I personally follow NVDA.",
+        expect={"suggested_visibility": [MemoryVisibility.PRIVATE]},
+    ),
+    _ManyCase(
+        "ticker_interest_retraction_targets_only_named_ticker",
+        _payload(
+            "preference", "", ["stocks"], "private",
+            confidence=0.96, memory_kind="fact", operation="retract",
+            predicate="stock_ticker_interest", value="", ticker_symbols=["NVDA"],
+        ),
+        "I no longer follow NVDA.",
+        expect={
+            "operation": [MemoryOperation.RETRACT],
+            "predicate": ["stock_ticker_interest_nvda"],
+            "object_text": ["NVDA"],
+        },
+    ),
+)
+
+
 class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
+    def _assert_value(self, expected: object, actual: object) -> None:
+        if isinstance(expected, MemoryVisibility):
+            self.assertIs(expected, actual)
+        else:
+            self.assertEqual(expected, actual)
+
+    async def _run_extract_cases(self, cases: tuple[_ExtractCase, ...]) -> None:
+        for case in cases:
+            with self.subTest(case.name):
+                client = _MemoryLLMClient(case.payload)
+                kwargs = {"correction_context": True} if case.correction_context else {}
+                candidate, _ = await _extractor(client).extract(
+                    current_message=case.message,
+                    recent_context=case.context,
+                    **kwargs,
+                )
+                if case.expect is None:
+                    self.assertIsNone(candidate)
+                    continue
+                self.assertIsNotNone(candidate)
+                assert candidate is not None
+                for attribute, expected in case.expect.items():
+                    self._assert_value(expected, getattr(candidate, attribute))
+                for tag in case.tags:
+                    self.assertIn(tag, candidate.tags)
+                if case.summary_contains:
+                    self.assertIn(case.summary_contains, candidate.summary)
+                if case.system_prompt:
+                    self.assertIn(case.system_prompt, client.system_prompt)
+                if case.user_prompt:
+                    self.assertIn(case.user_prompt, client.user_prompt)
+
     async def test_memory_content_limits_preserve_more_bounded_detail(self) -> None:
-        payload = json.dumps(
-            {
-                "should_store": True,
-                "confidence": 0.95,
-                "category": "preference",
-                "memory": "x" * 500,
-                "tags": [f"tag-{index}-" + ("y" * 50) for index in range(12)],
-                "visibility": "private",
-                "contains_sensitive": False,
-            }
-        )
-        client = _MemoryLLMClient(payload)
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
+        payload = _payload(
+            "preference",
+            "x" * 500,
+            [f"tag-{index}-" + ("y" * 50) for index in range(12)],
+            "private",
         )
 
-        candidate, _ = await extractor.extract(
+        candidate, _ = await _extractor(_MemoryLLMClient(payload)).extract(
             current_message="I prefer " + ("detailed context " * 60),
             recent_context="",
         )
@@ -209,68 +460,21 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(8, len(candidate.tags))
         self.assertTrue(all(len(tag) <= 40 for tag in candidate.tags))
 
-    async def test_explicit_group_convention_can_become_lore(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.95,"category":"lore",'
-            '"memory":"Calls broken deploys moon launches","tags":["deploy"],'
-            '"visibility":"lore","contains_sensitive":false}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
+    async def test_extract_gates_lore_and_private_visibility(self) -> None:
+        await self._run_extract_cases(SCOPE_CASES)
 
-        candidate, _ = await extractor.extract(
-            current_message="We always call broken deploys a moon launch.",
-            recent_context="MemberB: the deploy failed again",
-        )
-
-        self.assertIsNotNone(candidate)
-        assert candidate is not None
-        self.assertEqual(MemoryVisibility.LORE, candidate.suggested_visibility)
-        self.assertIn("server_convention", candidate.tags)
-        self.assertIn("current message is authored by the memory owner", client.system_prompt)
-
-    async def test_explicit_emoji_meaning_becomes_typed_lore(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.96,"category":"lore",'
-            '"memory":"Use fatfroghmm when something is confusing","tags":[],'
-            '"visibility":"lore","contains_sensitive":false,"memory_kind":"lore",'
-            '"operation":"upsert","predicate":"emoji_meaning",'
-            '"value":"thinking about or confused by something",'
-            '"emoji_name":"fatfroghmm"}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidate, _ = await extractor.extract(
-            current_message=(
-                "We use <:fatfroghmm:900000629420261812> when something is confusing."
-            ),
-            recent_context="",
-        )
-
-        assert candidate is not None
-        self.assertEqual("emoji_meaning_fatfroghmm", candidate.predicate)
-        self.assertEqual(MemoryKind.LORE, candidate.memory_kind)
-        self.assertIs(MemoryVisibility.LORE, candidate.suggested_visibility)
-        self.assertIn(":fatfroghmm:", candidate.summary)
-        self.assertIn("emoji_meaning", candidate.tags)
+    async def test_extract_normalizes_kind_operation_and_typed_fields(self) -> None:
+        await self._run_extract_cases(NORMALIZATION_CASES)
 
     async def test_unexplained_emoji_cannot_be_saved_as_a_meaning(self) -> None:
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(
-                '{"should_store":true,"confidence":0.96,"category":"lore",'
-                '"memory":"Means agreement","tags":["emoji_meaning"],'
-                '"visibility":"lore","contains_sensitive":false,"memory_kind":"lore",'
-                '"value":"agreement","emoji_name":"fatfrognod"}'
-            ),
+        client = _MemoryLLMClient(
+            _payload(
+                "lore", "Means agreement", ["emoji_meaning"], "lore",
+                confidence=0.96, memory_kind="lore", value="agreement", emoji_name="fatfrognod",
+            )
         )
 
-        candidates, result = await extractor.extract_many(
+        candidates, result = await _extractor(client).extract_many(
             current_message="yeah sure <:fatfrognod:900000223487502401>",
             recent_context="",
         )
@@ -278,283 +482,23 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], candidates)
         self.assertIsNone(result)
 
-    async def test_personal_fact_cannot_be_auto_promoted_to_lore(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.95,"category":"preference",'
-            '"memory":"Prefers dark mode","tags":["theme"],'
-            '"visibility":"lore","contains_sensitive":false}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidate, _ = await extractor.extract(
-            current_message="I prefer dark mode.",
-            recent_context="MemberA: everyone should use it",
-        )
-
-        self.assertIsNotNone(candidate)
-        assert candidate is not None
-        self.assertEqual(MemoryVisibility.PRIVATE, candidate.suggested_visibility)
-
-    async def test_short_reported_correction_can_become_corrected_lore(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.96,"category":"lore",'
-            '"memory":"MemberA says suxx2succ","tags":["catchphrase"],'
-            '"visibility":"lore","contains_sensitive":false,"memory_kind":"lore",'
-            '"operation":"upsert","predicate":"MemberA_catchphrase",'
-            '"value":"suxx2succ","related_entities":["MemberA"]}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidate, _ = await extractor.extract(
-            current_message="suxx2succ",
-            recent_context="MemberB: What would MemberA say?\nNycti: Buy semis.",
-            correction_context=True,
-        )
-
-        self.assertIsNotNone(candidate)
-        assert candidate is not None
-        self.assertIs(candidate.suggested_visibility, MemoryVisibility.LORE)
-        self.assertEqual("membera_catchphrase", candidate.predicate)
-        self.assertIn("corrected", candidate.tags)
-        self.assertIn("Explicit correction context: yes", client.user_prompt)
-
-    async def test_string_false_is_not_treated_as_true(self) -> None:
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(
-                '{"should_store":"false","confidence":0.99,"category":"preference",'
-                '"memory":"Should not store","tags":[],"visibility":"private",'
-                '"contains_sensitive":"false"}'
-            ),
-        )
-
-        candidate, _ = await extractor.extract(
-            current_message="I prefer this long enough candidate message.",
-            recent_context="",
-        )
-
-        self.assertIsNone(candidate)
-
-    async def test_typed_fact_fields_are_normalized(self) -> None:
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(
-                '{"should_store":true,"confidence":0.95,"category":"preference",'
-                '"memory":"Prefers Zed","tags":["editor"],"visibility":"private",'
-                '"contains_sensitive":false,"memory_kind":"fact","operation":"upsert",'
-                '"predicate":"Preferred Editor","value":"Zed",'
-                '"related_entities":["Zed Editor","Zed Editor"]}'
-            ),
-        )
-
-        candidate, _ = await extractor.extract(
-            current_message="I prefer Zed for coding.",
-            recent_context="MemberA: Helix is better",
-        )
-
-        assert candidate is not None
-        self.assertEqual(MemoryKind.FACT, candidate.memory_kind)
-        self.assertEqual(MemoryOperation.UPSERT, candidate.operation)
-        self.assertEqual("preferred_editor", candidate.predicate)
-        self.assertEqual("Zed", candidate.object_text)
-        self.assertEqual(("zed_editor",), candidate.related_entities)
-
-    async def test_explicit_ticker_interests_become_independently_keyed_memories(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.96,"category":"preference",'
-            '"memory":"Follows NVDA and AMD","tags":["stocks"],'
-            '"visibility":"private","contains_sensitive":false,"memory_kind":"fact",'
-            '"operation":"upsert","predicate":"stock_ticker_interest",'
-            '"value":"NVDA, AMD","related_entities":["NVDA","AMD"],'
-            '"ticker_symbols":["nvda","AMD","NVDA","MSFT"]}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidates, _ = await extractor.extract_many(
-            current_message="I follow NVDA and AMD closely.",
-            recent_context="",
-        )
-
-        self.assertEqual(["NVDA", "AMD"], [candidate.object_text for candidate in candidates])
-        self.assertEqual(
-            ["stock_ticker_interest_nvda", "stock_ticker_interest_amd"],
-            [candidate.predicate for candidate in candidates],
-        )
-        self.assertTrue(all(candidate.category == "preference" for candidate in candidates))
-        self.assertTrue(all("watchlist" in candidate.tags for candidate in candidates))
-        self.assertIn("Never store holdings", client.system_prompt)
-
-    async def test_explicit_shared_report_tickers_become_guild_shared_memories(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.96,"category":"preference",'
-            '"memory":"Use NVDA and MU in market reports","tags":["stocks"],'
-            '"visibility":"guild_shared","contains_sensitive":false,"memory_kind":"fact",'
-            '"operation":"upsert","predicate":"shared_market_report_ticker",'
-            '"value":"NVDA, MU","related_entities":["NVDA","MU"],'
-            '"ticker_symbols":["NVDA","MU"]}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidates, _ = await extractor.extract_many(
-            current_message="Going forward, include NVDA and MU in market reports.",
-            recent_context="",
-        )
-
-        self.assertEqual(2, len(candidates))
-        self.assertTrue(
-            all(candidate.suggested_visibility is MemoryVisibility.GUILD_SHARED for candidate in candidates)
-        )
-        self.assertEqual(
-            ["shared_market_report_ticker_nvda", "shared_market_report_ticker_mu"],
-            [candidate.predicate for candidate in candidates],
-        )
-
-    async def test_context_speaker_alias_is_not_saved_as_an_implicit_ticker(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.96,"category":"preference",'
-            '"memory":"Use MemberB in market reports","tags":["stocks"],'
-            '"visibility":"guild_shared","contains_sensitive":false,"memory_kind":"fact",'
-            '"operation":"upsert","predicate":"shared_market_report_ticker",'
-            '"value":"MemberB","ticker_symbols":["MemberB"]}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidates, _ = await extractor.extract_many(
-            current_message="you forgot MemberB also",
-            recent_context="MemberB: just give the tickers we care about",
-        )
-
-        self.assertEqual([], candidates)
-
-    async def test_explicit_dollar_ticker_can_match_a_speaker_alias(self) -> None:
-        client = _MemoryLLMClient(
-            '{"should_store":true,"confidence":0.96,"category":"preference",'
-            '"memory":"Use ABC in market reports","tags":["stocks"],'
-            '"visibility":"guild_shared","contains_sensitive":false,"memory_kind":"fact",'
-            '"operation":"upsert","predicate":"shared_market_report_ticker",'
-            '"value":"ABC","ticker_symbols":["ABC"]}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            client,
-        )
-
-        candidates, _ = await extractor.extract_many(
-            current_message="Going forward, add $ABC to our shared market report watchlist.",
-            recent_context="ABC: just give the tickers we care about",
-        )
-
-        self.assertEqual(["shared_market_report_ticker_abc"], [item.predicate for item in candidates])
-
-    async def test_personal_ticker_interest_cannot_be_promoted_to_guild_shared(self) -> None:
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(
-                '{"should_store":true,"confidence":0.96,"category":"preference",'
-                '"memory":"Follows NVDA","tags":["stocks"],'
-                '"visibility":"guild_shared","contains_sensitive":false,"memory_kind":"fact",'
-                '"operation":"upsert","predicate":"stock_ticker_interest",'
-                '"value":"NVDA","ticker_symbols":["NVDA"]}'
-            ),
-        )
-
-        candidates, _ = await extractor.extract_many(
-            current_message="I personally follow NVDA.",
-            recent_context="",
-        )
-
-        self.assertEqual(1, len(candidates))
-        self.assertIs(candidates[0].suggested_visibility, MemoryVisibility.PRIVATE)
-
-    async def test_ticker_interest_retraction_targets_only_the_named_ticker(self) -> None:
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(
-                '{"should_store":true,"confidence":0.96,"category":"preference",'
-                '"memory":"","tags":["stocks"],"visibility":"private",'
-                '"contains_sensitive":false,"memory_kind":"fact","operation":"retract",'
-                '"predicate":"stock_ticker_interest","value":"",'
-                '"ticker_symbols":["NVDA"]}'
-            ),
-        )
-
-        candidates, _ = await extractor.extract_many(
-            current_message="I no longer follow NVDA.",
-            recent_context="",
-        )
-
-        self.assertEqual(1, len(candidates))
-        self.assertEqual(MemoryOperation.RETRACT, candidates[0].operation)
-        self.assertEqual("stock_ticker_interest_nvda", candidates[0].predicate)
-        self.assertEqual("NVDA", candidates[0].object_text)
-
-    async def test_retraction_requires_current_message_signal_and_empty_replacement(self) -> None:
-        payload = (
-            '{"should_store":true,"confidence":0.95,"category":"project",'
-            '"memory":"","tags":["employer"],"visibility":"private",'
-            '"contains_sensitive":false,"memory_kind":"fact","operation":"retract",'
-            '"predicate":"employer","value":""}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(payload),
-        )
-
-        candidate, _ = await extractor.extract(
-            current_message="I no longer work at Acme.",
-            recent_context="MemberA: still works at Acme",
-        )
-        assert candidate is not None
-        self.assertEqual(MemoryOperation.RETRACT, candidate.operation)
-
-        rejected, _ = await extractor.extract(
-            current_message="I am discussing my ongoing Acme project.",
-            recent_context="MemberA: I no longer work at Acme",
-        )
-        self.assertIsNone(rejected)
-
-    async def test_working_kind_requires_explicit_temporary_request(self) -> None:
-        payload = (
-            '{"should_store":true,"confidence":0.95,"category":"plan",'
-            '"memory":"Using Zed for a migration","tags":["editor"],'
-            '"visibility":"private","contains_sensitive":false,"memory_kind":"working",'
-            '"operation":"upsert","predicate":"migration_editor","value":"Zed",'
-            '"ttl_days":7}'
-        )
-        extractor = MemoryExtractor(
-            SimpleNamespace(openai_memory_model="memory-model", memory_confidence_threshold=0.78),
-            _MemoryLLMClient(payload),
-        )
-
-        durable, _ = await extractor.extract(
-            current_message="Remember that I use Zed for migrations.",
-            recent_context="",
-        )
-        temporary, _ = await extractor.extract(
-            current_message="Remember that I use Zed for the next 7 days.",
-            recent_context="",
-        )
-
-        assert durable is not None and temporary is not None
-        self.assertEqual(MemoryKind.FACT, durable.memory_kind)
-        self.assertIsNone(durable.ttl_days)
-        self.assertEqual(MemoryKind.WORKING, temporary.memory_kind)
-        self.assertEqual(7, temporary.ttl_days)
+    async def test_ticker_symbols_are_keyed_scoped_and_validated(self) -> None:
+        for case in TICKER_CASES:
+            with self.subTest(case.name):
+                client = _MemoryLLMClient(case.payload)
+                candidates, _ = await _extractor(client).extract_many(
+                    current_message=case.message,
+                    recent_context=case.context,
+                )
+                for attribute, expected in case.expect.items():
+                    actual = [getattr(candidate, attribute) for candidate in candidates]
+                    self.assertEqual(expected, actual)
+                    for expected_value, actual_value in zip(expected, actual):
+                        self._assert_value(expected_value, actual_value)
+                for tag in case.tags_each:
+                    self.assertTrue(all(tag in candidate.tags for candidate in candidates))
+                if case.system_prompt:
+                    self.assertIn(case.system_prompt, client.system_prompt)
 
 
 class _MemoryLLMClient:
