@@ -4,7 +4,6 @@ import json
 import unittest
 
 from nycti.agent import Agent
-from nycti.agent_trace import AgentTrace
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_state import AgentPermissions, AgentRun
 from nycti.chat.loop_messages import append_tool_outcomes
@@ -89,10 +88,9 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
                 guild_id=None, channel_id=None, user_id=1, source_message_id=None,
                 permissions=AgentPermissions(),
                 run_id="fixture", step_index=1)
-            run = AgentRun(messages=[])
             metrics = {"server_rendered_reply_count": 1, "agent_stop_reason": "final_text",
                        "reply_generation_ms": 0, "agent_model_turn_count": 1, "agent_total_tokens": 0}
-            append_tool_outcomes(run, outcomes, metrics=metrics, trace=AgentTrace(enabled=False))
+            append_tool_outcomes(AgentRun(messages=[], metrics=metrics), outcomes)
             metrics["routing_called_tools"] = "market_report"
             metrics["routing_successful_tools"] = "market_report"
             result = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].direct_reply, metrics=metrics))

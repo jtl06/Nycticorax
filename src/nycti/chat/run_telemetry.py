@@ -11,7 +11,6 @@ from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
 
 if TYPE_CHECKING:
     from nycti.llm.types import LLMUsage
-    from nycti.agent_trace import AgentTrace
     from nycti.chat.run_state import AgentRun, ToolOutcome
     from nycti.db.session import Database
 
@@ -111,16 +110,15 @@ async def complete_agent_run(
     run: AgentRun,
     text: str,
     reasoning: list[str],
-    metrics: dict[str, int | str] | None,
-    trace: AgentTrace,
     guild_id: int | None,
     channel_id: int | None,
     user_id: int,
 ) -> tuple[AgentReply, list[str]]:
-    from nycti.chat.loop_messages import finish_run
-    from nycti.chat.run_state import AgentStep, StopReason
+    from nycti.agent_trace import render_trace
+    from nycti.chat.run_state import AgentStep, StopReason, ToolStatus
     from nycti.chat.routing_evaluation import record_runtime_routing_metrics
 
+    metrics = run.metrics
     if metrics is not None:
         metrics["_diagnostic_agent_messages_json"] = _serialize_diagnostic_messages(
             run.messages
@@ -128,7 +126,32 @@ async def complete_agent_run(
         metrics["_diagnostic_tool_fixtures_json"] = _serialize_tool_fixtures(
             run.outcomes
         )
-    finish_run(run, metrics, trace)
+    run.step = AgentStep.DONE
+    if metrics is not None:
+        metrics["agent_model_turn_count"] = run.model_turns
+        metrics["agent_tool_call_count"] = run.tool_calls
+        metrics["agent_tool_cost_units"] = run.tool_cost_units
+        metrics["agent_deep_research_call_count"] = run.deep_research_calls
+        metrics["agent_correction_count"] = run.corrections
+        metrics["agent_correction_categories"] = (
+            ", ".join(sorted(str(kind) for kind in run.correction_kinds)) or "(none)"
+        )
+        metrics["agent_continuation_count"] = run.continuations
+        metrics["agent_total_tokens"] = sum(
+            max(int(getattr(usage, "total_tokens", 0)), 0)
+            for usage in run.usage_records
+        )
+        metrics["agent_stop_reason"] = str(run.stop_reason or StopReason.FINAL_TEXT)
+        metrics["agent_final_status"] = run.final_status
+        metrics["agent_successful_tool_sequence"] = ", ".join(
+            outcome.tool_name
+            for outcome in run.outcomes
+            if outcome.status == ToolStatus.OK
+        ) or "(none)"
+        if run.final_failure_reason:
+            metrics["agent_final_failure_reason"] = run.final_failure_reason
+        if rendered := render_trace(run):
+            metrics["agent_trace"] = rendered
     routing_metrics = metrics if metrics is not None else {}
     record_runtime_routing_metrics(routing_metrics, run=run, answer_text=text)
     plan = run.answer_plan

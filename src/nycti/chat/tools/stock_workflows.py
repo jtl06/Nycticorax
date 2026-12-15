@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import re
 from typing import Any, Protocol
 
 from sqlalchemy import select
 
 from nycti.chat.run_state import ToolExecutionResult, ToolStatus
+from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.db.models import UserSettings
 from nycti.market_reports import build_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
@@ -43,68 +43,74 @@ def normalized_symbols(value: object) -> tuple[str, ...] | None:
     return tuple(result)
 
 
-def _payload(arguments: str, fields: set[str]) -> dict | None:
-    try:
-        value = json.loads(arguments)
-    except (TypeError, ValueError):
-        return None
-    return value if isinstance(value, dict) and not value.keys() - fields else None
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WatchlistArguments(ToolInput):
+    action: str = argument(choices=WATCHLIST_ACTIONS)
+    symbols: tuple[str, ...] = argument(
+        "Explicit symbols; empty/null for get/reset. Up to 40, never silently truncate.",
+        maximum=MAX_WATCHLIST_SYMBOLS, default=(),
+    )
+    finish: bool = argument(
+        "True only when the receipt completes the ENTIRE request. False if prices, research or other work remains.",
+        required=True, default=False,
+    )
+
+    strict_json = True
+
+    @classmethod
+    def normalize(cls, data):
+        raw = data.get("symbols")
+        symbols = normalized_symbols([] if raw is None else raw)
+        action = data.get("action")
+        if symbols is None or (action == "replace" and raw is None):
+            raise ValueError("symbols")
+        if (action in ("get", "reset") and symbols) or (action in ("add", "remove") and not symbols):
+            raise ValueError("action")
+        data["symbols"] = symbols
 
 
-@dataclass(frozen=True)
-class WatchlistArguments:
-    action: str
-    symbols: tuple[str, ...]
-    finish: bool = False
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MarketReportArguments(ToolInput):
+    symbols: tuple[str, ...] = argument(
+        "Empty/null uses the saved watchlist; otherwise quote exactly these symbols.",
+        maximum=MAX_WATCHLIST_SYMBOLS, default=(),
+    )
+    session: str = argument(choices=MARKET_SESSIONS, default="latest")
+    view: str = argument(
+        "Default quotes. Other views calculate and render numeric basket analysis.",
+        choices=MARKET_VIEWS, default="quotes",
+    )
+    period: str = argument(
+        "Analysis range, default 1mo. Price returns are not dividend-reinvested returns.",
+        choices=PERIODS, default="1mo",
+    )
+    display: str = argument(
+        "Default image; choose text only when the user requests a text list.",
+        choices=MARKET_DISPLAYS, default="image",
+    )
+    finish: bool = argument(
+        "True for a price-only update: send the report without another model call. False if additional "
+        "analysis/work remains.",
+        required=True, default=False,
+    )
+
+    strict_json = True
+
+    @classmethod
+    def normalize(cls, data):
+        raw = data.get("symbols")
+        symbols = normalized_symbols([] if raw is None else raw)
+        if symbols is None:
+            raise ValueError("symbols")
+        data["symbols"] = symbols
+
+    def __post_init__(self):
+        if self.view != "quotes" and (len(self.symbols) > ANALYSIS_MAX_SYMBOLS or self.session not in ("latest", "regular")):
+            raise ValueError("analysis requires a bounded regular-session basket")
 
 
-def parse_watchlist(arguments: str) -> WatchlistArguments | None:
-    value = _payload(arguments, {"action", "symbols", "finish"})
-    if value is None or value.get("action") not in WATCHLIST_ACTIONS:
-        return None
-    raw_symbols = value.get("symbols")
-    symbols = normalized_symbols([] if raw_symbols is None else raw_symbols)
-    finish = value.get("finish", False)
-    if symbols is None or not isinstance(finish, bool):
-        return None
-    action = value["action"]
-    if action == "replace" and raw_symbols is None:
-        return None
-    if (action in {"get", "reset"} and symbols) or (action in {"add", "remove"} and not symbols):
-        return None
-    return WatchlistArguments(action, symbols, finish)
-
-
-@dataclass(frozen=True)
-class MarketReportArguments:
-    symbols: tuple[str, ...]
-    session: str
-    finish: bool = False
-    display: str = "image"
-    view: str = "quotes"
-    period: str = "1mo"
-
-
-def parse_market_report(arguments: str) -> MarketReportArguments | None:
-    value = _payload(arguments, {"symbols", "session", "finish", "display", "view", "period"})
-    if value is None:
-        return None
-    raw_symbols = value.get("symbols")
-    symbols = normalized_symbols([] if raw_symbols is None else raw_symbols)
-    session = value.get("session") or "latest"
-    finish = value.get("finish", False)
-    display = value.get("display") if value.get("display") is not None else "image"
-    if symbols is None or not isinstance(finish, bool) or session not in MARKET_SESSIONS or display not in MARKET_DISPLAYS:
-        return None
-    view = value["view"] if value.get("view") is not None else "quotes"
-    period = value["period"] if value.get("period") is not None else "1mo"
-    if view not in MARKET_VIEWS:
-        return None
-    if period not in PERIODS:
-        return None
-    if view != "quotes" and (len(symbols) > ANALYSIS_MAX_SYMBOLS or session not in {"latest", "regular"}):
-        return None
-    return MarketReportArguments(symbols, session, finish, display, view, period)
+parse_market_report = MarketReportArguments.parse
+parse_watchlist = WatchlistArguments.parse
 
 
 class StockWorkflowMixin:

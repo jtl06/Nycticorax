@@ -18,6 +18,7 @@ from typing import TypeAlias
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from nycti.agent_trace import diagnostic_steps
 from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
 from nycti.yahoo.models import YahooMarketSnapshot
@@ -1050,15 +1051,7 @@ def _has_image_path_suffix(url: str) -> bool:
 def _successful_image_provenance(
     metrics: Mapping[str, int | str],
 ) -> frozenset[str]:
-    serialized = metrics.get("_diagnostic_agent_steps_json")
-    if not isinstance(serialized, str) or not serialized.strip():
-        return frozenset()
-    try:
-        steps = json.loads(serialized)
-    except json.JSONDecodeError:
-        return frozenset()
-    if not isinstance(steps, list):
-        return frozenset()
+    steps = diagnostic_steps(metrics.get("_diagnostic_agent_steps_json"))
     urls: set[str] = set()
     for step in steps:
         if (

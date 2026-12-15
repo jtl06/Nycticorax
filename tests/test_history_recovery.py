@@ -12,8 +12,10 @@ from tool_fakes import offline_executor
 from nycti.chat.tools.parsing import parse_price_history_arguments
 from nycti.chat.tools.history import HistoryResult
 from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
-from nycti.chat.finalization import finalize_run
-from nycti.agent_trace import AgentTrace
+from nycti.chat.orchestrator import ChatOrchestrator
+from nycti.chat.run_state import AgentBudget
+from nycti.config import Settings
+from nycti.llm.types import LLMChatTurn, LLMUsage
 from nycti.twelvedata.client import TwelveDataClient
 from nycti.twelvedata.models import TwelveDataHTTPError, TwelveDataRateLimitError
 from nycti.yahoo.client import YahooFinanceClient, YahooFinanceDataError
@@ -152,17 +154,31 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_final_failure_or_raw_market_output_never_leaks_quote_dump(self):
         raw = "Twelve Data market quote for: AAA\nLast price: USD 100\nInstrument: NASDAQ"
-        for model in (AsyncMock(side_effect=TimeoutError()), AsyncMock(return_value=SimpleNamespace(
-                text=raw, reasoning_content="", raw_text=raw, response_output_items=[]))):
-            run = AgentRun(messages=[], request_text="find the top 10 market cap stonk now")
-            run.outcomes.append(ToolOutcome(call_id="q", tool_name="quote", arguments='{}',
-                status=ToolStatus.OK, content=raw))
-            answer, _ = await finalize_run(run=run, call_model=model, chat_model="fixture",
-                final_max_tokens=500, continuation_max_tokens=200, metrics={}, trace=AgentTrace(enabled=False))
-            self.assertLess(len(answer), 150)
-            self.assertNotIn("Instrument:", answer)
-            self.assertNotIn("market quote for:", answer)
-            self.assertEqual("fallback", run.final_status)
+        usage = LLMUsage("chat_reply", "fixture", 1, 1, 2, 0)
+        call = SimpleNamespace(id="q", name="quote", arguments='{"symbols":["AAA"]}')
+        for final in (TimeoutError(), LLMChatTurn(raw, raw, usage, [], "", "stop")):
+            client = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=[
+                LLMChatTurn("", "", usage, [call], "", "tool_calls"), final,
+            ]))
+            tools = SimpleNamespace(run=AsyncMock(return_value=[
+                ToolOutcome(call.id, call.name, call.arguments, ToolStatus.OK, raw),
+            ]))
+            engine = ChatOrchestrator(
+                settings=Settings("test", "test", "sqlite:///:memory:"), llm_client=client,
+                tool_runner=tools, agent_budget=AgentBudget(max_model_turns=1),
+            )
+            reply, _ = await engine.run_chat_with_tools(
+                chat_model="fixture", messages=[], request_text="find the top 10 market cap stonk now",
+                guild_id=None, channel_id=None, user_id=1, source_message_id=None, metrics={},
+            )
+            self.assertLess(len(reply.text), 150)
+            self.assertNotIn("Instrument:", reply.text)
+            self.assertNotIn("market quote for:", reply.text)
+            self.assertEqual("fallback", reply.status)
+            self.assertEqual(["chat_reply", "chat_reply_final"],
+                             [step.feature for step in reply.steps if step.feature])
+            tools.run.assert_awaited_once()
+
 
     async def test_shared_cooldown_blocks_quote_and_history_until_retry_window(self):
         clock = [0.0]

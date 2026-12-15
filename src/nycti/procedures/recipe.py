@@ -19,17 +19,11 @@ def argument_field_names(arguments: str) -> tuple[str, ...]:
 def execution_recipe_from_steps(raw_steps: object) -> tuple[str, ...]:
     """Build a value-free tool recipe from serialized agent step telemetry."""
 
-    if isinstance(raw_steps, str):
-        try:
-            raw_steps = json.loads(raw_steps)
-        except json.JSONDecodeError:
-            return ()
-    if not isinstance(raw_steps, list):
-        return ()
+    from nycti.agent_trace import diagnostic_steps
 
     batches: dict[int, list[str]] = {}
-    for raw in raw_steps:
-        if not isinstance(raw, Mapping) or not raw.get("tool_name"):
+    for raw in diagnostic_steps(raw_steps):
+        if not raw.get("tool_name"):
             continue
         if str(raw.get("status", "")).casefold() != "ok":
             continue

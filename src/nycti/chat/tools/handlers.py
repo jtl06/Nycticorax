@@ -9,6 +9,7 @@ from nycti.chat.action_confirmation import ActionProposal, render_action_proposa
 from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.history import HistoryResult
 from nycti.chat.tools.parsing import (
+    ImageSearchArguments, IssueArguments, PythonArguments, QuoteArguments,
     AnnualPerformanceToolArguments,
     BrowserExtractToolArguments,
     ChannelContextToolArguments,
@@ -82,10 +83,11 @@ class RegisteredToolHandlerMixin:
 
     async def _handle_stock_quote(
         self,
-        symbols: list[str],
+        payload: QuoteArguments,
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
+        symbols = list(payload.symbols)
         results = await self._execute_stock_quote_tool(symbols=symbols)
         successes = sum(item.success for item in results)
         quote_status = "ok" if successes == len(symbols) else "mixed" if successes else results[0].status
@@ -192,11 +194,11 @@ class RegisteredToolHandlerMixin:
 
     async def _handle_image_search(
         self,
-        query: str,
+        payload: ImageSearchArguments,
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
-        result = await self._execute_image_search_tool(query=query)
+        result = await self._execute_image_search_tool(query=payload.query)
         result.metrics.update(image_search_ms=elapsed_ms(started_at), image_search_query_count=1)
         return result
 
@@ -244,18 +246,18 @@ class RegisteredToolHandlerMixin:
 
     async def _handle_python(
         self,
-        code: str,
+        payload: PythonArguments,
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         started_at = time.perf_counter()
-        result = await self._execute_python_tool(code=code)
+        result = await self._execute_python_tool(code=payload.code)
         result.metrics.update(python_exec_ms=elapsed_ms(started_at), python_exec_count=1,
                               python_exec_status=result.status.value)
         return result
 
     async def _handle_report_issue(
         self,
-        reason: str,
+        payload: IssueArguments,
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
         if context.guild_id is None or context.channel_id is None or context.source_message_id is None:
@@ -285,7 +287,7 @@ class RegisteredToolHandlerMixin:
                 message_id=context.source_message_id,
             ),
             feedback_user_id=context.user_id,
-            feedback_text=f"Nycti self-report: {reason}",
+            feedback_text=f"Nycti self-report: {payload.reason}",
             allow_latest=True,
         )
         metrics = {

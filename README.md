@@ -475,7 +475,12 @@ use synthetic speakers and supplied context; CLI runs use a temporary SQLite dat
 - `src/nycti/runtime.py`: builds the agent with provider clients, tools and telemetry
 - `src/nycti/agent.py`: shared foreground request, context and image preparation, reply assembly
 - `src/nycti/bot.py`: Discord trigger gate and reply lifecycle
-- `src/nycti/chat/orchestrator.py`: bounded agent state machine
+- `src/nycti/chat/orchestrator.py`: one request-scoped turn engine. Only work turns can call tools.
+  Recovery uses the reserved deadline; an optional continuation retains the usable draft on failure.
+- `src/nycti/chat/tools/registry.py`: binds each handler to its typed payload, capability and execution budget.
+  Define fields on the payload for both provider schemas and local validation; keep cross-field checks in the payload.
+- `src/nycti/agent_trace.py`: projects ordered run steps into counters and the compact trace.
+  Provider attempts are separate from logical model turns so retry time is not counted twice.
 - `src/nycti/chat/run_state.py`: typed run, budget, exposure, correction, and outcome contracts
 - `src/nycti/chat/tool_eligibility.py`: budget selection plus nonbinding tool-promotion hints
 - `src/nycti/chat/action_confirmation.py`: exact proposals and short-lived single-use capabilities

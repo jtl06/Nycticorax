@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from nycti.chat.tools import parsing
+from nycti.chat.tools import parsing, schemas
 from nycti.chat.tools.market import MarketResult
 from nycti.chat.tools.stock_workflows import parse_market_report
 from nycti.market_analysis import analyze_series, build_market_analysis, period_start
@@ -173,7 +173,7 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
         for parser, payload in ((parsing.parse_web_search_arguments, '{"queries":["a"]}'),
                                 (parsing.parse_price_history_arguments, '{"symbol":"AAA"}'),
                                 (parsing.parse_annual_performance_arguments, '{"symbols":["AAA"]}')):
-            with patch.object(parsing, "parse_json_object_payload", wraps=parsing.parse_json_object_payload) as decode:
+            with patch.object(schemas, "parse_json_object_payload", wraps=schemas.parse_json_object_payload) as decode:
                 self.assertIsNotNone(parser(payload))
                 self.assertEqual(1, decode.call_count)
 

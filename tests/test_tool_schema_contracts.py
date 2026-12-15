@@ -8,6 +8,7 @@ from nycti.chat.tools.registry import TOOL_SPECS
 class ToolSchemaContractTests(unittest.TestCase):
     def test_integer_boundaries_are_the_same_for_schema_and_parser(self):
         for name, key, required in (
+            ("price_hist", "outputsize", {"symbol": "AAPL"}),
             ("annual_perf", "start_year", {"symbols": ["AAPL"]}),
             ("channel_ctx", "multiplier", {"mode": "raw"}),
         ):
@@ -50,4 +51,17 @@ class ToolSchemaContractTests(unittest.TestCase):
                         self.assertIn("null", schema["type"], f"missing semantic required {name}.{field}")
                         payload[field] = None
                 self.assertEqual(set(properties), set(payload))
-                self.assertIsNotNone(spec.parse_arguments(json.dumps(payload)))
+                self.assertIsInstance(spec.parse_arguments(json.dumps(payload)), spec.inputs)
+                self.assertEqual(list(properties), spec.parameters["required"])
+                self.assertFalse(spec.parameters["additionalProperties"])
+
+    def test_malformed_write_inputs_never_become_action_arguments(self):
+        for name, payload in (
+            ("watchlist", {"action": " replace ", "finish": True}),
+            ("watchlist", {"action": "replace", "symbols": None}),
+            ("watchlist", {"action": "reset", "user_id": "123"}),
+            ("send_msg", {"channel": "alerts", "message": {"nested": "value"}}),
+            ("reminder", {"message": "check", "remind_at": False}),
+        ):
+            with self.subTest(name=name, payload=payload):
+                self.assertIsNone(TOOL_SPECS[name].parse_arguments(json.dumps(payload)))

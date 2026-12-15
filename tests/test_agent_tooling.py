@@ -1,6 +1,7 @@
 import unittest
 
-from nycti.agent_trace import AgentTrace
+from nycti.agent_trace import render_trace
+from nycti.chat.run_state import AgentRun, AgentStep
 from nycti.chat.orchestrator_support import (
     extract_ticker_candidates,
     format_available_tool_guidance,
@@ -21,14 +22,18 @@ GUILD_TOOL_NAMES = {"reminder", "report_issue", "send_msg", "watchlist"}
 
 class AgentTraceTests(unittest.TestCase):
     def test_agent_trace_renders_compact_spans(self) -> None:
-        trace = AgentTrace(enabled=True)
-        trace.add("tool:web_search", elapsed_ms=123, attrs={"model": "cheap", "empty": ""})
-
-        rendered = trace.render()
-
-        self.assertIn("tool:web_search: 123ms", rendered)
+        metrics = {}
+        run = AgentRun(messages=[], metrics=metrics)
+        run.add_step_record(state=AgentStep.MODEL, feature="chat_reply_provider_attempt", latency_ms=80, status="ok")
+        run.add_step_record(state=AgentStep.MODEL, feature="chat_reply", active_model="cheap",
+                            latency_ms=123, status="ok", total_tokens=42)
+        rendered = render_trace(run)
+        self.assertIn("chat_turn: 123ms", rendered)
         self.assertIn("model=cheap", rendered)
-        self.assertNotIn("empty", rendered)
+        self.assertNotIn("provider_attempt", rendered)
+        self.assertEqual(123, metrics["chat_llm_ms"])
+        self.assertEqual(42, metrics["chat_total_tokens"])
+        self.assertEqual(1, metrics["provider_attempt_count"])
 
 
 class ToolRegistryTests(unittest.TestCase):

@@ -5,7 +5,7 @@ import re
 
 from nycti.formatting import parse_json_object_payload
 from nycti.chat.tools.market_pages import market_page_url
-from nycti.chat.tools.schemas import Argument
+from nycti.chat.tools.schemas import ToolInput, argument
 
 MAX_MEMORY_OWNERS = 8
 MEMORY_SCOPES = ("private", "guild_shared", "lore")
@@ -16,93 +16,7 @@ MAX_QUOTE_SYMBOLS = 10
 MAX_HISTORY_SYMBOLS = 20
 HISTORY_MODES = ("recent", "extrema")
 MAX_ANNUAL_SYMBOLS = 5
-START_YEAR = Argument(
-    "integer", "First calendar year; defaults to six years before the current year.", minimum=1970, maximum=2100,
-)
-CONTEXT_MULTIPLIER = Argument("integer", minimum=1, maximum=3)
 CONTEXT_MODES = ("raw", "summary")
-
-
-@dataclass(frozen=True, slots=True)
-class ReminderToolArguments:
-    message: str
-    remind_at: str
-
-
-@dataclass(frozen=True, slots=True)
-class ChannelMessageToolArguments:
-    channel: str
-    message: str
-
-
-@dataclass(frozen=True, slots=True)
-class UrlExtractToolArguments:
-    url: str
-    query: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class BrowserExtractToolArguments:
-    url: str
-    query: str | None
-    headed: bool
-
-
-@dataclass(frozen=True, slots=True)
-class YouTubeTranscriptToolArguments:
-    url: str
-    query: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class PriceHistoryToolArguments:
-    symbol: str
-    mode: str
-    interval: str
-    outputsize: int
-    start_date: str | None
-    end_date: str | None
-    symbols: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class AnnualPerformanceToolArguments:
-    symbols: tuple[str, ...]
-    start_year: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class ChannelContextToolArguments:
-    mode: str
-    multiplier: int
-    expand: bool
-
-
-@dataclass(frozen=True, slots=True)
-class WebSearchToolArguments:
-    queries: tuple[str, ...]
-    topic: str | None
-    time_range: str | None
-    country: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class DeepResearchToolArguments:
-    question: str
-    focus: str | None
-
-@dataclass(frozen=True, slots=True)
-class MemorySearchToolArguments:
-    query: str
-    owner_user_ids: tuple[int, ...] | None
-    visibility_scopes: tuple[str, ...] | None
-
-
-def parse_tool_query_argument(arguments: str, *, field: str = "query") -> str | None:
-    payload = _parse_required_string_fields(arguments, field)
-    if payload is None:
-        return None
-    return payload[field]
 
 
 def parse_tool_query_list_arguments(
@@ -133,87 +47,6 @@ def _query_list(payload: dict[str, object], *, field: str = "query",
         if len(normalized) >= max_items:
             break
     return normalized or None
-
-
-def parse_web_search_arguments(arguments: str, *, max_items: int = MAX_WEB_QUERIES) -> WebSearchToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    queries = _query_list(payload, max_items=max_items) if payload is not None else None
-    if payload is None or not queries:
-        return None
-    topic = (_optional_string(payload, "topic") or "").casefold() or None
-    time_range = (_optional_string(payload, "time_range") or "").casefold() or None
-    country = (_optional_string(payload, "country") or "").casefold() or None
-    if topic is not None and topic not in WEB_TOPICS:
-        return None
-    if time_range is not None and time_range not in WEB_TIME_RANGES:
-        return None
-    if country is not None and (len(country) > 80 or topic not in {None, "general"}):
-        return None
-    return WebSearchToolArguments(
-        queries=tuple(queries),
-        topic=topic,
-        time_range=time_range,
-        country=country,
-    )
-
-
-def parse_deep_research_arguments(arguments: str) -> DeepResearchToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None or set(payload) - {"question", "focus"}:
-        return None
-    question = _optional_string(payload, "question") or ""
-    if not question:
-        return None
-    focus = _optional_string(payload, "focus")
-    return DeepResearchToolArguments(question=question[:4_000], focus=focus[:500] if focus else None)
-
-
-def parse_memory_search_arguments(arguments: str) -> MemorySearchToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    query = _optional_string(payload, "query") or ""
-    if not query:
-        return None
-
-    raw_owner_ids = payload.get("owner_user_ids")
-    owner_user_ids: tuple[int, ...] | None = None
-    if raw_owner_ids is not None:
-        if not isinstance(raw_owner_ids, list) or len(raw_owner_ids) > MAX_MEMORY_OWNERS:
-            return None
-        parsed_owner_ids: list[int] = []
-        for value in raw_owner_ids:
-            try:
-                owner_user_id = int(value)
-            except (TypeError, ValueError):
-                return None
-            if owner_user_id <= 0:
-                return None
-            if owner_user_id not in parsed_owner_ids:
-                parsed_owner_ids.append(owner_user_id)
-        owner_user_ids = tuple(parsed_owner_ids)
-
-    raw_scopes = payload.get("visibility_scopes")
-    visibility_scopes: tuple[str, ...] | None = None
-    if raw_scopes is not None:
-        if not isinstance(raw_scopes, list) or len(raw_scopes) > len(MEMORY_SCOPES):
-            return None
-        parsed_scopes: list[str] = []
-        for value in raw_scopes:
-            if not isinstance(value, str):
-                return None
-            normalized = value.strip().casefold()
-            if normalized not in MEMORY_SCOPES:
-                return None
-            if normalized not in parsed_scopes:
-                parsed_scopes.append(normalized)
-        visibility_scopes = tuple(parsed_scopes)
-
-    return MemorySearchToolArguments(
-        query=" ".join(query.split())[:2_000],
-        owner_user_ids=owner_user_ids,
-        visibility_scopes=visibility_scopes,
-    )
 
 
 def parse_tool_symbol_list_arguments(
@@ -249,167 +82,6 @@ def _argument_values(payload: dict[str, object], field: str, plural: str) -> lis
     return values
 
 
-def parse_price_history_arguments(arguments: str) -> PriceHistoryToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    raw_symbols = payload.get("symbols")
-    if payload.get("symbol") is not None and not isinstance(payload["symbol"], str):
-        return None
-    if raw_symbols is not None and (not isinstance(raw_symbols, list)
-            or any(not isinstance(item, str) or not item.strip() for item in raw_symbols)):
-        return None
-    if raw_symbols and payload.get("symbol"):
-        return None
-    symbols = _symbol_list(payload, max_items=MAX_HISTORY_SYMBOLS + 1)
-    if not symbols or len(symbols) > MAX_HISTORY_SYMBOLS:
-        return None
-    mode = (_optional_string(payload, "mode") or "recent").casefold()
-    if mode not in HISTORY_MODES:
-        return None
-    interval = _optional_string(payload, "interval") or "1day"
-    outputsize_raw = _optional_string(payload, "outputsize") or ""
-    if outputsize_raw:
-        try:
-            outputsize = int(outputsize_raw)
-        except ValueError:
-            return None
-        if outputsize < 1 or outputsize > 30:
-            return None
-    else:
-        outputsize = 5
-    start_date = _optional_string(payload, "start_date")
-    end_date = _optional_string(payload, "end_date")
-    return PriceHistoryToolArguments(
-        symbol=symbols[0],
-        mode=mode,
-        interval=interval,
-        outputsize=outputsize,
-        start_date=start_date,
-        end_date=end_date,
-        symbols=tuple(symbols),
-    )
-
-
-def parse_annual_performance_arguments(arguments: str) -> AnnualPerformanceToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    symbols = _symbol_list(payload, max_items=MAX_ANNUAL_SYMBOLS) if payload is not None else None
-    if payload is None or not symbols:
-        return None
-    raw_start_year = _optional_string(payload, "start_year")
-    start_year = START_YEAR.parse_integer(raw_start_year) if raw_start_year else None
-    if raw_start_year and start_year is None:
-        return None
-    return AnnualPerformanceToolArguments(symbols=tuple(symbols), start_year=start_year)
-
-
-def parse_channel_context_arguments(arguments: str) -> ChannelContextToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    mode = (_optional_string(payload, "mode") or "").lower()
-    if mode not in CONTEXT_MODES:
-        return None
-    multiplier = CONTEXT_MULTIPLIER.parse_integer(_optional_string(payload, "multiplier") or "1")
-    if multiplier is None:
-        return None
-    expand = _optional_bool(payload.get("expand"))
-    if expand is None:
-        return None
-    return ChannelContextToolArguments(mode=mode, multiplier=multiplier, expand=expand)
-
-
-def parse_python_exec_arguments(arguments: str) -> str | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    code = payload.get("code")
-    if not isinstance(code, str):
-        return None
-    cleaned = code.strip()
-    if not cleaned:
-        return None
-    return cleaned[:6000]
-
-
-def parse_create_reminder_arguments(arguments: str) -> ReminderToolArguments | None:
-    payload = _parse_required_string_fields(arguments, "message", "remind_at")
-    if payload is None:
-        return None
-    return ReminderToolArguments(
-        message=payload["message"],
-        remind_at=payload["remind_at"],
-    )
-
-
-def parse_send_channel_message_arguments(arguments: str) -> ChannelMessageToolArguments | None:
-    payload = _parse_required_string_fields(arguments, "channel", "message")
-    if payload is None:
-        return None
-    return ChannelMessageToolArguments(
-        channel=payload["channel"],
-        message=payload["message"],
-    )
-
-
-def parse_extract_url_arguments(arguments: str) -> UrlExtractToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    url = _optional_string(payload, "url") or ""
-    source = payload.get("market_source")
-    symbol = payload.get("symbol")
-    if source is not None:
-        if url or not isinstance(source, str) or not isinstance(symbol, str):
-            return None
-        url = market_page_url(source, symbol) or ""
-    elif symbol is not None:
-        return None
-    if not url:
-        return None
-    query = _optional_string(payload, "query")
-    return UrlExtractToolArguments(url=url, query=query)
-
-
-def parse_browser_extract_arguments(arguments: str) -> BrowserExtractToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    url = _optional_string(payload, "url") or ""
-    if not url:
-        return None
-    query = _optional_string(payload, "query")
-    headed = _optional_bool(payload.get("headed"))
-    if headed is None:
-        return None
-    return BrowserExtractToolArguments(url=url, query=query, headed=headed)
-
-
-def parse_youtube_transcript_arguments(arguments: str) -> YouTubeTranscriptToolArguments | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    url = _optional_string(payload, "url") or ""
-    if not url:
-        return None
-    query = _optional_string(payload, "query")
-    return YouTubeTranscriptToolArguments(url=url, query=query)
-
-
-def _parse_required_string_fields(arguments: str, *fields: str) -> dict[str, str] | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-
-    parsed: dict[str, str] = {}
-    for field in fields:
-        value = _optional_string(payload, field)
-        if not value:
-            return None
-        parsed[field] = value
-    return parsed
-
-
 def _optional_string(payload: dict[str, object], field: str) -> str | None:
     value = payload.get(field)
     if value is None:
@@ -417,7 +89,7 @@ def _optional_string(payload: dict[str, object], field: str) -> str | None:
     return str(value).strip() or None
 
 
-def _optional_bool(value: object) -> bool | None:
+def _boolean(value: object) -> bool:
     if value is None:
         return False
     if isinstance(value, bool):
@@ -428,8 +100,249 @@ def _optional_bool(value: object) -> bool | None:
             return True
         if normalized in {"false", "0", "no", ""}:
             return False
-    return None
+    raise ValueError("invalid boolean")
 
 
 def _split_symbol_tokens(value: str) -> list[str]:
     return [token.strip() for token in re.split(r"[\s,]+", value) if token.strip()]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeepResearchToolArguments(ToolInput):
+    question: str = argument("Complete, self-contained web research question.")
+    focus: str | None = argument("Optional scope or source preference.", default=None)
+
+    strict_json = True
+
+    @classmethod
+    def normalize(cls, data):
+        data["question"] = (_optional_string(data, "question") or "")[:4000]
+        data["focus"] = (_optional_string(data, "focus") or "")[:500] or None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MemorySearchToolArguments(ToolInput):
+    query: str = argument("A focused semantic and lexical memory query.")
+    owner_user_ids: tuple[int, ...] | None = argument(
+        "Optional Discord user IDs to narrow owners, or null for all visible owners.",
+        maximum=MAX_MEMORY_OWNERS, default=None,
+    )
+    visibility_scopes: tuple[str, ...] | None = argument(
+        "Optional visibility scopes to search, or null for all allowed scopes.",
+        choices=MEMORY_SCOPES, maximum=len(MEMORY_SCOPES), default=None,
+    )
+
+    @classmethod
+    def normalize(cls, data):
+        data["query"] = " ".join((_optional_string(data, "query") or "").split())[:2000]
+        owners = data.get("owner_user_ids")
+        if owners is not None:
+            if not isinstance(owners, list) or len(owners) > MAX_MEMORY_OWNERS:
+                raise ValueError("owner_user_ids")
+            ids = tuple(dict.fromkeys(int(str(owner)) for owner in owners))
+            if any(owner <= 0 for owner in ids):
+                raise ValueError("owner_user_ids")
+            data["owner_user_ids"] = ids
+        scopes = data.get("visibility_scopes")
+        if scopes is not None:
+            if not isinstance(scopes, list) or len(scopes) > len(MEMORY_SCOPES):
+                raise ValueError("visibility_scopes")
+            data["visibility_scopes"] = tuple(dict.fromkeys(str(scope).strip().casefold() for scope in scopes))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WebSearchToolArguments(ToolInput):
+    queries: tuple[str, ...] = argument(
+        "One to four independent focused searches to run in parallel.",
+        minimum=1, maximum=MAX_WEB_QUERIES,
+    )
+    topic: str | None = argument(
+        "Search category, or null. Use finance for current market/sector/company catalysts and news for "
+        "other changing public events.",
+        choices=WEB_TOPICS, default=None,
+    )
+    time_range: str | None = argument(
+        "Freshness window, or null. Use null for historical facts or an explicit past date.",
+        choices=WEB_TIME_RANGES, default=None,
+    )
+    country: str | None = argument(
+        "Optional English country name to boost local sources, such as china. Available only with "
+        "topic=general. Write the query itself in the requested local language.", default=None,
+    )
+
+    @classmethod
+    def normalize(cls, data):
+        data["queries"] = _query_list(data)
+        for key in ("topic", "time_range", "country"):
+            data[key] = (_optional_string(data, key) or "").casefold() or None
+        if data["country"] and (len(data["country"]) > 80 or data["topic"] not in (None, "general")):
+            raise ValueError("country")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class QuoteArguments(ToolInput):
+    symbols: tuple[str, ...] = argument(
+        "One to ten symbols or FX pairs to quote, such as AAPL, SPY, ES, or USD/JPY. Batch both public "
+        "companies for a market-cap comparison.",
+        minimum=1, maximum=MAX_QUOTE_SYMBOLS,
+    )
+
+    @classmethod
+    def normalize(cls, data):
+        data["symbols"] = _symbol_list(data)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PriceHistoryToolArguments(ToolInput):
+    symbol: str = argument("One market symbol such as SPY, AAPL, or NVDA.", default=None)
+    symbols: tuple[str, ...] = argument(
+        "Batch of market symbols; use instead of symbol for multi-stock requests.",
+        maximum=MAX_HISTORY_SYMBOLS, default=None,
+    )
+    mode: str = argument(
+        "recent returns bounded candles; extrema returns compact processed long-range highs/lows.",
+        choices=HISTORY_MODES, default="recent",
+    )
+    interval: str = argument(
+        "Candle interval for recent mode; defaults to 1day. Extrema always processes daily bars.", default="1day",
+    )
+    outputsize: int = argument(
+        "Recent-mode candle count from 1 to 30; defaults to 5. Ignored by extrema mode.", default=5, minimum=1, maximum=30,
+    )
+    start_date: str | None = argument("Optional inclusive start date or datetime.", default=None)
+    end_date: str | None = argument("Optional inclusive end date or datetime.", default=None)
+
+    @classmethod
+    def normalize(cls, data):
+        batch, single = data.get("symbols"), data.get("symbol")
+        if single is not None and not isinstance(single, str):
+            raise ValueError("symbol")
+        if batch is not None and (not isinstance(batch, list) or (batch and single)
+                                  or any(not isinstance(item, str) or not item.strip() for item in batch)):
+            raise ValueError("symbols")
+        symbols = _symbol_list(data, max_items=MAX_HISTORY_SYMBOLS + 1)
+        if not symbols:
+            raise ValueError("symbols")
+        data.update(symbol=symbols[0], symbols=symbols, mode=(_optional_string(data, "mode") or "recent").casefold())
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AnnualPerformanceToolArguments(ToolInput):
+    symbols: tuple[str, ...] = argument(
+        "Symbols to compare, such as JEPI and SPX.",
+        minimum=1, maximum=MAX_ANNUAL_SYMBOLS,
+    )
+    start_year: int | None = argument(
+        "First calendar year; defaults to six years before the current year.", minimum=1970, maximum=2100, default=None,
+    )
+
+    @classmethod
+    def normalize(cls, data):
+        data["symbols"] = _symbol_list(data, max_items=MAX_ANNUAL_SYMBOLS)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChannelContextToolArguments(ToolInput):
+    mode: str = argument(choices=CONTEXT_MODES)
+    multiplier: int = argument(minimum=1, maximum=3, default=1)
+    expand: bool = argument("Use a wider per-message line cap when exact wording is needed.", default=False)
+
+    @classmethod
+    def normalize(cls, data):
+        data["mode"] = (_optional_string(data, "mode") or "").casefold()
+        data["expand"] = _boolean(data.get("expand"))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ImageSearchArguments(ToolInput):
+    query: str = argument("The focused image search query.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UrlExtractToolArguments(ToolInput):
+    url: str = argument("The exact public URL.", default=None)
+    query: str | None = argument("Optional extraction focus.", default=None)
+    market_source: str | None = argument(choices=("stockscan", "stockanalysis"), default=None)
+    symbol: str | None = argument("US stock ticker for market_source; mutually exclusive with url.", default=None)
+
+    @classmethod
+    def normalize(cls, data):
+        source, symbol = data.get("market_source"), data.get("symbol")
+        url = _optional_string(data, "url")
+        if source is not None:
+            if url or not isinstance(source, str) or not isinstance(symbol, str):
+                raise ValueError("market_source")
+            data["market_source"] = source.strip().casefold()
+            data["url"] = market_page_url(source, symbol)
+        elif symbol is not None:
+            raise ValueError("symbol")
+        if not _optional_string(data, "url"):
+            raise ValueError("url")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BrowserExtractToolArguments(ToolInput):
+    url: str = argument("The exact public URL.")
+    query: str | None = argument("Optional extraction focus.", default=None)
+    headed: bool = argument("Use a headed browser only when explicitly needed and allowed.", default=False)
+
+    @classmethod
+    def normalize(cls, data):
+        data["headed"] = _boolean(data.get("headed"))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class YouTubeTranscriptToolArguments(ToolInput):
+    url: str = argument("The exact YouTube video URL.")
+    query: str | None = argument("Optional transcript focus.", default=None)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PythonArguments(ToolInput):
+    code: str = argument("Assign the final value to result or print output.")
+
+    @classmethod
+    def normalize(cls, data):
+        if isinstance(data.get("code"), str):
+            data["code"] = data["code"].strip()[:6000]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IssueArguments(ToolInput):
+    reason: str = argument("A concise description of what was wrong with the previous response.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReminderToolArguments(ToolInput):
+    message: str = argument("The short reminder text.")
+    remind_at: str = argument("ISO 8601 local date or date-time.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChannelMessageToolArguments(ToolInput):
+    channel: str = argument("Known channel alias or numeric channel ID.")
+    message: str = argument("The message to send.")
+
+
+# Existing replay and analysis callers use the same decoders as the runtime.
+parse_web_search_arguments = WebSearchToolArguments.parse
+parse_deep_research_arguments = DeepResearchToolArguments.parse
+parse_memory_search_arguments = MemorySearchToolArguments.parse
+parse_price_history_arguments = PriceHistoryToolArguments.parse
+parse_annual_performance_arguments = AnnualPerformanceToolArguments.parse
+parse_channel_context_arguments = ChannelContextToolArguments.parse
+parse_create_reminder_arguments = ReminderToolArguments.parse
+parse_send_channel_message_arguments = ChannelMessageToolArguments.parse
+parse_extract_url_arguments = UrlExtractToolArguments.parse
+parse_browser_extract_arguments = BrowserExtractToolArguments.parse
+parse_youtube_transcript_arguments = YouTubeTranscriptToolArguments.parse
+
+
+def parse_python_exec_arguments(arguments: str) -> str | None:
+    payload = PythonArguments.parse(arguments)
+    return payload.code if payload else None
+
+
+def parse_tool_query_argument(arguments: str) -> str | None:
+    payload = ImageSearchArguments.parse(arguments)
+    return payload.query if payload else None

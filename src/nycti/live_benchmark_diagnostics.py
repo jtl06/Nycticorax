@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import json
 
+from nycti.agent_trace import diagnostic_steps
+
 _NONE_METRIC_VALUES = frozenset({"", "(none)", "none", "null", "n/a"})
 
 
@@ -55,15 +57,7 @@ def extract_successful_tools(metrics: Mapping[str, int | str]) -> tuple[str, ...
             if value
         )
 
-    serialized = metrics.get("_diagnostic_agent_steps_json")
-    if not isinstance(serialized, str) or not serialized.strip():
-        return ()
-    try:
-        steps = json.loads(serialized)
-    except json.JSONDecodeError:
-        return ()
-    if not isinstance(steps, list):
-        return ()
+    steps = diagnostic_steps(metrics.get("_diagnostic_agent_steps_json"))
     return tuple(
         str(step["tool_name"])
         for step in steps

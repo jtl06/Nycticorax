@@ -4,15 +4,11 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
-from nycti.chat.orchestrator_support import (
-    append_raw_tool_trace,
-    increment_metric,
-)
+from nycti.chat.orchestrator_support import append_raw_tool_trace
 from nycti.llm.provider_policy import ProviderErrorKind, classify_provider_error
 from nycti.timing import elapsed_ms
 
 if TYPE_CHECKING:
-    from nycti.agent_trace import AgentTrace
     from nycti.chat.run_state import AgentRun
     from nycti.llm.client import LLMChatTurn, OpenAIClient
 
@@ -26,8 +22,7 @@ async def call_agent_model(
     temperature: float,
     tools: list[dict[str, object]] | None,
     timeout_seconds: float,
-    metrics: dict[str, int | str] | None,
-    trace: AgentTrace,
+    messages: list[dict[str, object]],
 ) -> LLMChatTurn:
     started_at = time.perf_counter()
     reasoning_effort_override = _reasoning_effort_override(run)
@@ -42,7 +37,7 @@ async def call_agent_model(
                 feature=feature,
                 max_tokens=max_tokens,
                 temperature=temperature,
-                messages=run.messages,
+                messages=messages,
                 tools=tools,
                 use_native_tools=True,
                 reasoning_effort_override=reasoning_effort_override,
@@ -64,7 +59,6 @@ async def call_agent_model(
             feature=feature,
             requested_model=chat_model,
             attempts=getattr(exc, "nycti_provider_attempts", []),
-            metrics=metrics,
         )
         run.add_step_record(
             state=run.step,
@@ -80,14 +74,6 @@ async def call_agent_model(
                 "error": " ".join(str(exc).split())[:240],
             },
         )
-        trace.add(
-            "chat_failure",
-            elapsed_ms=turn_ms,
-            attrs={"feature": feature, "error_kind": error_kind},
-        )
-        if metrics is not None:
-            increment_metric(metrics, "chat_llm_ms", turn_ms)
-            increment_metric(metrics, "chat_cancelled_turn_count" if cancelled else "chat_provider_failure_count")
         raise
     run.model_turns += 1
     run.usage_records.append(turn.usage)
@@ -97,36 +83,11 @@ async def call_agent_model(
         feature=feature,
         requested_model=chat_model,
         attempts=getattr(turn, "provider_attempts", []),
-        metrics=metrics,
-    )
-    trace.add(
-        {
-            "chat_reply_final": "chat_final",
-            "chat_reply_continuation": "chat_continuation",
-        }.get(feature, "chat_turn"),
-        elapsed_ms=turn_ms,
-        attrs={
-            "model": turn.usage.model,
-            "feature": turn.usage.feature,
-            "tokens": turn.usage.total_tokens,
-            "tool_calls": len(turn.tool_calls),
-        },
     )
     cached = int(getattr(turn.usage, "cached_prompt_tokens", 0))
     reasoning = int(getattr(turn.usage, "reasoning_tokens", 0))
-    if metrics is not None:
-        increment_metric(metrics, "chat_llm_ms", turn_ms)
-        increment_metric(metrics, "chat_prompt_tokens", turn.usage.prompt_tokens)
-        increment_metric(metrics, "chat_cached_prompt_tokens", cached)
-        increment_metric(metrics, "chat_reasoning_tokens", reasoning)
-        increment_metric(metrics, "chat_visible_output_tokens", max(turn.usage.completion_tokens - reasoning, 0))
-        increment_metric(metrics, "chat_completion_tokens", turn.usage.completion_tokens)
-        increment_metric(metrics, "chat_total_tokens", turn.usage.total_tokens)
-        metrics["active_chat_model"] = turn.usage.model
-        metrics["active_chat_provider"] = str(
-            getattr(turn.usage, "provider", "") or "unknown"
-        )
-        append_raw_tool_trace(metrics, turn.raw_text)
+    if run.metrics is not None:
+        append_raw_tool_trace(run.metrics, turn.raw_text)
     run.add_step_record(
         state=run.step,
         feature=feature,
@@ -135,7 +96,7 @@ async def call_agent_model(
         provider=str(getattr(turn.usage, "provider", "")),
         attempt=int(getattr(turn.usage, "attempt", 1)),
         status="ok",
-        latency_ms=elapsed_ms(started_at),
+        latency_ms=turn_ms,
         prompt_tokens=turn.usage.prompt_tokens,
         completion_tokens=turn.usage.completion_tokens,
         total_tokens=turn.usage.total_tokens,
@@ -170,21 +131,9 @@ def _record_provider_attempts(
     feature: str,
     requested_model: str,
     attempts: object,
-    metrics: dict[str, int | str] | None,
 ) -> None:
     if not isinstance(attempts, list):
         return
-    if metrics is not None:
-        for metric_name, attribute in (
-            ("provider_request_ms", "request_ms"),
-            ("provider_parse_ms", "parse_ms"),
-        ):
-            metrics[metric_name] = int(metrics.get(metric_name, 0)) + sum(
-                int(getattr(attempt, attribute, 0)) for attempt in attempts
-            )
-        metrics["provider_attempt_count"] = int(
-            metrics.get("provider_attempt_count", 0)
-        ) + len(attempts)
     for attempt in attempts:
         run.add_step_record(
             state=run.step,

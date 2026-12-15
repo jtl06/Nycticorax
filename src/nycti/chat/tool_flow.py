@@ -2,17 +2,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-import hashlib
 import time
 
-from nycti.agent_trace import AgentTrace
+from nycti.chat.tool_budget import BudgetedToolCall, ToolBudgetSelection
+from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_skipped_tool_result, append_tool_outcomes
 from nycti.chat.orchestrator_support import increment_metric, tool_call_signature
-from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
+from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome
 from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
 from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
-from nycti.procedures.recipe import argument_field_names
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
 from nycti.timing import elapsed_ms
 
@@ -65,29 +64,26 @@ def select_fresh_tool_calls(
     return fresh_calls
 
 
-def record_executable_tool_calls(run: AgentRun, tool_calls: Sequence[object]) -> None:
-    for tool_call in tool_calls:
-        name = str(getattr(tool_call, "name", ""))
-        arguments = str(getattr(tool_call, "arguments", ""))
-        run.seen_tool_signatures.add(tool_call_signature(name, arguments))
+def record_executable_tool_calls(run: AgentRun, calls: Sequence[BudgetedToolCall]) -> None:
+    run.seen_tool_signatures.update(tool_call_signature(c.name, c.arguments) for c in calls)
 
 
 async def execute_tool_batch(
     *,
     run: AgentRun,
-    tool_runner: object,
-    executable_calls: Sequence[object],
-    budget_selection: object,
+    tool_runner: ToolRunner,
+    budget_selection: ToolBudgetSelection,
     guild_id: int | None,
     channel_id: int | None,
     user_id: int,
     source_message_id: int | None,
-    request_text: str,
-    metrics: dict[str, int | str] | None,
-    trace: AgentTrace,
     progress: ResponseProgressReporter | None,
 ) -> list[ToolOutcome] | None:
+    metrics = run.metrics
+    executable_calls = budget_selection.executable
+    record_executable_tool_calls(run, executable_calls)
     run.step = AgentStep.TOOLS
+    run.attempted_tools.update(call.name for call in executable_calls)
     symbols = {
         symbol for call in executable_calls if getattr(call, "name", "") in {"quote", "market_report"}
         for symbol in (parse_tool_symbol_list_arguments(str(getattr(call, "arguments", "")), max_items=40) or ())
@@ -115,9 +111,6 @@ async def execute_tool_batch(
         )
     except TimeoutError:
         budget_selection.record_execution(run)
-        run.attempted_tools.update(
-            str(getattr(tool_call, "name", "")) for tool_call in executable_calls
-        )
         append_unresolved_tool_results(
             run,
             executable_calls,
@@ -138,13 +131,7 @@ async def execute_tool_batch(
 
     reconciled = reconcile_tool_outcomes(executable_calls, outcomes, metrics=metrics)
     budget_selection.record_execution(run, reconciled)
-    run.attempted_tools.update(
-        str(getattr(tool_call, "name", "")) for tool_call in executable_calls
-    )
-    run.successful_tools.update(
-        outcome.tool_name for outcome in reconciled if outcome.status == ToolStatus.OK
-    )
-    append_tool_outcomes(run, reconciled, metrics=metrics, trace=trace)
+    append_tool_outcomes(run, reconciled)
     append_unresolved_tool_results(
         run,
         executable_calls,
@@ -155,21 +142,7 @@ async def execute_tool_batch(
             "Continue from the other available context."
         ),
     )
-    append_evidence_guidance(run, metrics=metrics, request_text=request_text)
-    for outcome in reconciled:
-        run.add_step_record(
-            state=AgentStep.TOOLS,
-            tool_name=outcome.tool_name,
-            argument_hash=hashlib.sha256(outcome.arguments.encode()).hexdigest(),
-            status=str(outcome.status),
-            latency_ms=outcome.latency_ms,
-            details={
-                "retryable": outcome.retryable,
-                "provenance": list(outcome.provenance),
-                "batch_index": run.model_turns,
-                "argument_fields": list(argument_field_names(outcome.arguments)),
-            },
-        )
+    append_evidence_guidance(run, metrics=metrics, request_text=run.request_text)
     return reconciled
 
 

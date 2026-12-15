@@ -4,10 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from nycti.chat.model_runner import _reasoning_effort_override
-from nycti.chat.orchestrator_support import (
-    agent_run_output_budgets,
-    output_budget_for_run,
-)
+from nycti.chat.orchestrator_support import agent_output_budget
 from nycti.chat.run_state import AgentBudget, AgentRun, AnswerPlan, AnswerProfile
 
 
@@ -30,22 +27,13 @@ class PostToolPolicyTests(unittest.TestCase):
         self.assertEqual("high", _reasoning_effort_override(run))
 
     def test_grounded_post_tool_budget_keeps_high_reasoning_reserve(self) -> None:
-        metrics: dict[str, int | str] = {}
-        initial, post_tool = agent_run_output_budgets(
-            SimpleNamespace(max_completion_tokens=700),
-            answer_profile=AnswerProfile.GROUNDED,
+        budget = agent_output_budget(
+            SimpleNamespace(max_completion_tokens=700), answer_profile=AnswerProfile.GROUNDED,
             hidden_reasoning_effort="high",
-            metrics=metrics,
         )
-        run = _run(AnswerProfile.GROUNDED, override=None)
-
-        self.assertEqual(4096, initial.reply_tokens)
-        self.assertIs(initial, post_tool)
-        self.assertIs(initial, output_budget_for_run(run, initial=initial, post_tool=post_tool))
-
-        run.successful_tools.add("web")
-        self.assertIs(post_tool, output_budget_for_run(run, initial=initial, post_tool=post_tool))
-        self.assertNotIn("answer_post_tool_followup_token_budget", metrics)
+        self.assertEqual(4096, budget.reply_tokens)
+        self.assertEqual(6144, budget.tool_followup_tokens)
+        self.assertEqual(6144, budget.final_tokens)
 
 
 def _run(profile: AnswerProfile, *, override: str | None) -> AgentRun:

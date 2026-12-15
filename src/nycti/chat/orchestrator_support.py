@@ -5,7 +5,6 @@ import json
 import re
 from typing import TYPE_CHECKING
 
-from nycti.agent_trace import AgentTrace
 from nycti.chat.run_state import AgentOutputBudget, AnswerPlan, AnswerProfile
 from nycti.chat.tools.schemas import (
     ANNUAL_PERFORMANCE_TOOL_NAME,
@@ -24,7 +23,6 @@ from nycti.formatting import extract_think_content
 from nycti.llm.responses_adapter import should_use_responses_api
 
 if TYPE_CHECKING:
-    from nycti.chat.run_state import AgentRun
     from nycti.config import Settings
     from nycti.llm.client import LLMChatTurn
 
@@ -106,18 +104,6 @@ def collect_reasoning(turn: LLMChatTurn) -> list[str]:
         parts.append(turn.reasoning_content)
     parts.extend(extract_think_content(turn.raw_text))
     return parts
-
-
-def tool_names(tools: list[dict[str, object]]) -> set[str]:
-    names: set[str] = set()
-    for tool in tools:
-        function = tool.get("function")
-        if not isinstance(function, dict):
-            continue
-        name = function.get("name")
-        if isinstance(name, str) and name:
-            names.add(name)
-    return names
 
 
 def constrain_answer_plan_to_runtime(
@@ -456,27 +442,6 @@ def record_output_budget_metrics(
     metrics["answer_continuation_token_budget"] = budget.continuation_tokens
 
 
-def agent_run_output_budgets(
-    settings: Settings,
-    *,
-    answer_profile: AnswerProfile,
-    hidden_reasoning_effort: str | None,
-    metrics: dict[str, int | str] | None,
-) -> tuple[AgentOutputBudget, AgentOutputBudget]:
-    initial = agent_output_budget(
-        settings,
-        answer_profile,
-        hidden_reasoning_effort=hidden_reasoning_effort,
-    )
-    post_tool = initial
-    record_output_budget_metrics(metrics, initial)
-    if metrics is not None and post_tool != initial:
-        metrics["answer_post_tool_followup_token_budget"] = post_tool.tool_followup_tokens
-        metrics["answer_post_tool_final_token_budget"] = post_tool.final_tokens
-        metrics["answer_post_tool_continuation_token_budget"] = post_tool.continuation_tokens
-    return initial, post_tool
-
-
 def configured_hidden_reasoning_effort(
     settings: Settings,
     *,
@@ -492,15 +457,6 @@ def configured_hidden_reasoning_effort(
     return answer_plan.reasoning_effort_override or str(
         getattr(settings, "openai_reasoning_effort", "") or ""
     )
-
-
-def output_budget_for_run(
-    run: AgentRun,
-    *,
-    initial: AgentOutputBudget,
-    post_tool: AgentOutputBudget,
-) -> AgentOutputBudget:
-    return post_tool if run.successful_tools else initial
 
 
 def should_continue_answer(turn: LLMChatTurn, *, max_tokens: int) -> bool:
@@ -540,14 +496,6 @@ def first_result_line(result: str) -> str:
         if cleaned:
             return truncate_text(cleaned, 120)
     return "(empty)"
-
-
-def write_agent_trace(metrics: dict[str, int | str] | None, trace: AgentTrace) -> None:
-    if metrics is None:
-        return
-    rendered = trace.render()
-    if rendered:
-        metrics["agent_trace"] = rendered
 
 
 def append_raw_tool_trace(metrics: dict[str, int | str], raw_text: str) -> None:

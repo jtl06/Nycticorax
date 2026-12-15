@@ -7,6 +7,7 @@ import json
 import time
 from typing import Mapping
 
+from nycti.agent_trace import diagnostic_steps
 from nycti.agent import AgentRequest
 from nycti.bot_support import BENCHMARK_USER_ID, BENCHMARK_USER_NAME
 from nycti.runtime import isolated_agent
@@ -87,11 +88,7 @@ def build_smoke_result(
     depth: str,
     metrics: Mapping[str, int | str],
 ) -> dict[str, object]:
-    raw_steps = metrics.get("_diagnostic_agent_steps_json", "[]")
-    try:
-        steps = json.loads(raw_steps) if isinstance(raw_steps, str) else raw_steps
-    except (json.JSONDecodeError, TypeError):
-        steps = []
+    steps = diagnostic_steps(metrics.get("_diagnostic_agent_steps_json"))
     public_metrics = {
         key: value
         for key, value in metrics.items()

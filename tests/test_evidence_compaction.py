@@ -1,7 +1,6 @@
 import json
 import unittest
 
-from nycti.agent_trace import AgentTrace
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_tool_outcomes
@@ -18,13 +17,13 @@ class EvidenceCompactionTests(unittest.TestCase):
     def test_repeated_blocks_compact_but_changed_prices_failures_and_raw_facts_survive(self):
         run = AgentRun(messages=[])
         metrics = {}
+        run.metrics = metrics
         repeated = "A source block with dated background facts. " * 20
         first = outcome("first", repeated + "\n\nNVDA 100 USD at close, November 13",
                         provenance=("https://example.com/first",))
         second = outcome("second", repeated + "\n\nNVDA 102 USD overnight vs close 100",
                          provenance=("https://example.com/second",))
-        trace = AgentTrace(enabled=False)
-        append_tool_outcomes(run, [first, second], metrics=metrics, trace=trace)
+        append_tool_outcomes(run, [first, second])
         self.assertEqual(first.content, run.messages[0]["content"])
         self.assertNotIn(repeated, run.messages[1]["content"])
         self.assertIn("see tool call first", run.messages[1]["content"])
@@ -35,13 +34,13 @@ class EvidenceCompactionTests(unittest.TestCase):
                          set(build_evidence_ledger(run.outcomes).provenance_urls))
         failed = outcome("failed", repeated)
         failed.status = ToolStatus.ERROR
-        append_tool_outcomes(run, [failed], metrics=metrics, trace=trace)
+        append_tool_outcomes(run, [failed])
         self.assertEqual(failed.model_content(), run.messages[-1]["content"])
 
     def test_fenced_results_and_distinct_long_facts_are_never_truncated(self):
         for content in ("```text\n" + "x" * 1000 + "\n```", "distinct fact " * 2000):
             run = AgentRun(messages=[])
-            append_tool_outcomes(run, [outcome("a", content)], metrics=None, trace=AgentTrace(enabled=False))
+            append_tool_outcomes(run, [outcome("a", content)])
             self.assertEqual(content.strip(), run.messages[0]["content"])
 
     def test_many_rounds_have_one_guidance_block_and_valid_responses_pairs(self):
@@ -53,8 +52,7 @@ class EvidenceCompactionTests(unittest.TestCase):
                 {"type": "reasoning", "id": f"r{index}", "encrypted_content": f"opaque{index}"},
                 {"type": "function_call", "call_id": call_id, "name": "web", "arguments": "{}"}]})
             append_tool_outcomes(run, [outcome(call_id, shared + f"\n\nUnique observation {index}: USD {100+index}",
-                provenance=(f"https://example.com/source/{index}",))],
-                metrics=None, trace=AgentTrace(enabled=False))
+                provenance=(f"https://example.com/source/{index}",))])
             append_evidence_guidance(run, metrics=None)
         guidance = [m for m in run.messages if str(m.get("content", "")).startswith("Evidence ledger")]
         self.assertEqual(1, len(guidance))

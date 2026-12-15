@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-14 - Unified agent engine
+- Use a single request-scoped engine for normal model turns, tool batches, bounded recovery and optional continuation.
+- Generate the 17 native tool schemas and decoders from typed handler inputs. Advertise the existing 1-30 history limit.
+- Derive model metrics and compact Discord traces from the ordered run events used by diagnostics and SQLite.
+
 ## 2026-12-14 - Shared market batches and tool results
 - Share ordered, bounded market lookups across watchlists, performance, valuations and history.
 - Determine tool outcomes from returned data, not display text. Use transcript excerpts when the summary model is offline.

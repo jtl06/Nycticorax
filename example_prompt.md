@@ -174,7 +174,7 @@ price_hist:
   symbols: ['array', 'null'] (max 20)
   mode: ['string', 'null'] (recent | extrema | None)
   interval: ['string', 'null']
-  outputsize: ['integer', 'null']
+  outputsize: ['integer', 'null'] (1-30)
   start_date: ['string', 'null']
   end_date: ['string', 'null']
 

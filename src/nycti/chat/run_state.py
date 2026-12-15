@@ -163,6 +163,7 @@ class AgentRun:
     permissions: AgentPermissions = field(default_factory=AgentPermissions)
     answer_plan: AnswerPlan | None = None
     evidence_mode: EvidenceMode = EvidenceMode.INTERNAL
+    metrics: dict[str, int | str] | None = field(default=None, repr=False, kw_only=True)
     run_id: str = field(default_factory=lambda: uuid4().hex)
     started_at: float = field(default_factory=time.perf_counter)
     step: AgentStep = AgentStep.MODEL
@@ -187,8 +188,26 @@ class AgentRun:
     _ledger: tuple[tuple[ToolOutcome, ...], EvidenceLedger] | None = field(default=None, init=False, repr=False)
 
     def record_outcome(self, outcome: ToolOutcome) -> None:
+        import hashlib
+        from nycti.procedures.recipe import argument_field_names
+
+        if outcome.status == ToolStatus.OK:
+            self.successful_tools.add(outcome.tool_name)
         self.outcomes.append(outcome)
         self.usage_records.extend(outcome.usage_records)
+        self.add_step_record(
+            state=AgentStep.TOOLS,
+            tool_name=outcome.tool_name,
+            argument_hash=hashlib.sha256(outcome.arguments.encode()).hexdigest(),
+            status=str(outcome.status),
+            latency_ms=outcome.latency_ms,
+            details={
+                "retryable": outcome.retryable,
+                "provenance": list(outcome.provenance),
+                "batch_index": self.model_turns,
+                "argument_fields": list(argument_field_names(outcome.arguments)),
+            },
+        )
 
     @property
     def evidence(self) -> EvidenceLedger:
@@ -239,12 +258,12 @@ class AgentRun:
         return True
 
     def add_step_record(self, **values: Any) -> None:
-        self.step_records.append(
-            AgentStepRecord(
-                step_index=len(self.step_records) + 1,
-                **values,
-            )
-        )
+        record = AgentStepRecord(step_index=len(self.step_records) + 1, **values)
+        self.step_records.append(record)
+        if self.metrics is not None:
+            from nycti.agent_trace import project_step
+
+            project_step(record, self.metrics)
 
     def elapsed_ms(self) -> int:
         return max(round((time.perf_counter() - self.started_at) * 1000), 0)

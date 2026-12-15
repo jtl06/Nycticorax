@@ -3,7 +3,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 
-from nycti.agent_trace import AgentTrace
 from nycti.chat.model_runner import call_agent_model
 from nycti.chat.run_state import AgentRun
 from nycti.llm.client import OpenAIClient
@@ -42,10 +41,11 @@ class ModelRunnerDeadlineTests(unittest.IsolatedAsyncioTestCase):
         client.fallback_client.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fallback)))
         run = AgentRun(messages=[{"role": "user", "content": "market report"}])
         metrics = {}
+        run.metrics = metrics
         turn = await call_agent_model(
             llm_client=client, run=run, chat_model="gpt-5.6-primary", feature="chat_reply",
             max_tokens=100, temperature=0.4, tools=None, timeout_seconds=0.5,
-            metrics=metrics, trace=AgentTrace(enabled=True),
+            messages=run.messages,
         )
         self.assertEqual("A grounded answer.", turn.text)
         self.assertTrue(cancelled.is_set())
@@ -62,11 +62,11 @@ class ModelRunnerDeadlineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         metrics = {}
-        run = AgentRun(messages=[])
+        run = AgentRun(messages=[], metrics=metrics)
         task = asyncio.create_task(call_agent_model(
             llm_client=SimpleNamespace(complete_chat_turn=pending), run=run,
             chat_model="test", feature="chat_reply", max_tokens=100, temperature=0.4,
-            tools=None, timeout_seconds=10, metrics=metrics, trace=AgentTrace(enabled=True),
+            tools=None, timeout_seconds=10, messages=run.messages,
         ))
         await entered.wait()
         task.cancel()
