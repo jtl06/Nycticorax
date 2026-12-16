@@ -36,18 +36,17 @@ def collect_snapshot(connection: Connection, *, guild_id: int, hours: int, limit
     ).order_by(Feedback.created_at.desc()).limit(limit))
 
     window = (Run.guild_id == guild_id, Run.created_at >= since)
-    # SQLite has no built-in percentile_cont. Interpolate the same bounded sample on either backend.
+    # Interpolate deciles from a bounded SQLite sample.
     samples = defaultdict(list)
     times = connection.execute(select(Run.final_status, Run.stop_reason, Run.latency_ms)
                                .where(*window).order_by(Run.created_at.desc()).limit(MAX_SAMPLE))
     for status, reason, latency in times:
         samples[status, reason].append(latency)
     run_summary = []
-    for (status, reason), values in samples.items():
+    for (status, reason), values in sorted(samples.items(), key=lambda item: len(item[1]), reverse=True):
         deciles = quantiles(values if len(values) > 1 else values * 2, n=10, method="inclusive")
         run_summary.append(dict(final_status=status, stop_reason=reason, runs=len(values),
                                 p50_ms=deciles[4], p90_ms=deciles[8]))
-    run_summary.sort(key=lambda item: item["runs"], reverse=True)
     slow_runs = rows(select(Run.run_id, Run.created_at, Run.final_status, Run.stop_reason, Run.latency_ms,
                             Run.model_turn_count, Run.tool_call_count, Run.correction_count)
                      .where(*window).order_by(Run.latency_ms.desc()).limit(limit))

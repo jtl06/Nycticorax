@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-16 - SQLite startup
+- Install SQLAlchemy 2.0 with its async dependencies so clean deployments can start without the retired browser package.
+
 ## 2026-12-16 - Personal and server memory, simpler deployment
 - Learn separate facts from one message without saving the original excerpt. Reuse known attributes for corrections, keep temporary notes time-limited and embed new facts in one batch.
 - Include ongoing projects sooner. Read multiple server conventions, prefer newer confirmations, and avoid repeating the same fact for mentions, search and summaries.
