@@ -485,7 +485,7 @@ use synthetic speakers and supplied context; CLI runs use a temporary SQLite dat
 - `src/nycti/agent_trace.py`: projects ordered run steps into counters and the compact trace.
   Provider attempts are separate from logical model turns so retry time is not counted twice.
 - `src/nycti/chat/run_state.py`: typed run, budget, exposure, correction, and outcome contracts
-- `src/nycti/chat/tool_eligibility.py`: budget selection plus nonbinding tool-promotion hints
+- `src/nycti/chat/execution_plan.py`: combines profile defaults, available tools and request restrictions into one model and budget decision. No extra model call.
 - `src/nycti/chat/action_confirmation.py`: exact proposals and short-lived single-use capabilities
 - `src/nycti/chat/tool_runner.py`: concurrent execution and typed outcomes
 - `src/nycti/chat/tools/executor.py`: dispatches typed requests to domain functions. The action service owns

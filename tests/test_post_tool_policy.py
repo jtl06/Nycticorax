@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from nycti.chat.model_runner import _reasoning_effort_override
-from nycti.chat.orchestrator_support import agent_output_budget
+from nycti.chat.execution_plan import agent_output_budget
 from nycti.chat.run_state import AgentBudget, AgentRun, AnswerPlan, AnswerProfile
 
 

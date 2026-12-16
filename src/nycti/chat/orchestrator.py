@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 import time
 from typing import TYPE_CHECKING
@@ -16,15 +16,10 @@ from nycti.chat.loop_messages import (
 )
 from nycti.chat.model_runner import ChatModel, call_agent_model
 from nycti.chat.orchestrator_support import (
-    agent_output_budget, record_output_budget_metrics,
     join_continuation_parts, should_continue_answer,
     looks_like_raw_tool_dump, looks_like_tool_call_markup,
-    answer_model_for_profile,
     collect_reasoning,
-    configured_hidden_reasoning_effort,
-    constrain_answer_plan_to_runtime,
     format_available_tool_guidance,
-    format_tool_schemas,
     increment_metric,
     quote_verification_prompt_for_price_answer,
 )
@@ -40,7 +35,7 @@ from nycti.chat.run_state import (
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter, complete_agent_run
 from nycti.chat.tool_flow import ToolSession
 from nycti.chat.tool_runner import ToolRunner
-from nycti.chat.tool_eligibility import select_answer_plan
+from nycti.chat.execution_plan import resolve_execution_plan
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
 if TYPE_CHECKING:
     from nycti.config import Settings
@@ -76,74 +71,45 @@ class ChatOrchestrator:
         progress: ResponseProgressReporter | None = None,
         tool_allowlist: frozenset[str] | None = None,
     ) -> tuple[AgentReply, list[str]]:
-        answer_plan, permissions = select_answer_plan(
-            request_text=request_text,
-            context_text=request_context_text,
-            guild_id=guild_id,
-            default_budget=self.agent_budget,
-            depth_override=depth_override,
-        )
         active_tool_runner = tool_runner or self.tool_runner
-        answer_plan = constrain_answer_plan_to_runtime(
-            answer_plan, active_tool_runner,
+        plan = resolve_execution_plan(
+            self.settings, request_text=request_text, context_text=request_context_text,
             guild_id=guild_id, channel_id=channel_id, source_message_id=source_message_id,
+            default_budget=self.agent_budget, depth_override=depth_override, default_model=chat_model,
+            provider_name=getattr(getattr(self.llm_client, "provider_capabilities", None), "name", ""),
+            tool_runner=active_tool_runner, tool_allowlist=tool_allowlist,
         )
-        if tool_allowlist is not None:
-            answer_plan = replace(
-                answer_plan, eligible_tool_names=answer_plan.eligible_tool_names & tool_allowlist,
-                promoted_tool_names=tuple(n for n in answer_plan.promoted_tool_names if n in tool_allowlist),
-            )
-        chat_model = answer_model_for_profile(self.settings, answer_plan.profile, chat_model)
         foreground: ChatModel = self.llm_client
         if (self.foreground_factory is not None and guild_id is not None
-                and chat_model == self.settings.openai_chat_model and tool_runner is None):
+                and plan.model == self.settings.openai_chat_model and tool_runner is None):
             foreground = self.foreground_factory()
         run = AgentRun(
             messages=list(messages), metrics=metrics,
             request_text=request_text,
-            budget=answer_plan.budget,
-            permissions=permissions,
-            answer_plan=answer_plan, evidence_mode=evidence_mode,
+            budget=plan.answer.budget,
+            permissions=plan.permissions,
+            answer_plan=plan.answer, evidence_mode=evidence_mode,
             started_at=request_started_at if request_started_at is not None else time.perf_counter(),
         )
-        hidden_reasoning_effort = configured_hidden_reasoning_effort(
-            self.settings, llm_client=self.llm_client,
-            chat_model=chat_model, answer_plan=answer_plan)
-        output_budget = agent_output_budget(
-            self.settings, answer_profile=answer_plan.profile,
-            hidden_reasoning_effort=hidden_reasoning_effort,
-        )
-        record_output_budget_metrics(metrics, output_budget)
         tools = ToolSession(
             run=run, runner=active_tool_runner, guild_id=guild_id, channel_id=channel_id,
             user_id=user_id, source_message_id=source_message_id, progress=progress,
         )
         if tools.names:
             tool_guidance = format_available_tool_guidance(
-                available_tool_names=tools.names, answer_profile=answer_plan.profile,
-                promoted_tool_names=answer_plan.promoted_tool_names,
+                available_tool_names=tools.names, answer_profile=plan.answer.profile,
+                promoted_tool_names=plan.answer.promoted_tool_names,
                 market_watchlist_symbols=market_watchlist_symbols,
                 required_quote_symbols=required_quote_symbols,
             )
             run.messages.append({"role": "user", "content": tool_guidance})
         if metrics is not None:
-            metrics["_diagnostic_tool_schemas_json"] = format_tool_schemas(tools.schemas)
-            metrics["chat_model"] = chat_model
+            plan.record(metrics, tools.schemas)
             metrics["agent_run_id"] = run.run_id
-            metrics["answer_profile"] = str(answer_plan.profile)
-            metrics["answer_profile_reason"] = answer_plan.selection_reason
-            metrics["answer_profile_explicit"] = "yes" if answer_plan.explicit_override else "no"
-            metrics["answer_reasoning_effort_override"] = (
-                answer_plan.reasoning_effort_override or "configured-default"
-            )
-            metrics["answer_timeout_seconds"] = str(answer_plan.budget.total_timeout_seconds)
-            metrics.setdefault("tool_call_count", 0)
-            metrics["exposed_tool_count"] = len(tools.names)
-            metrics["exposed_tools"] = ", ".join(sorted(tools.names)) or "(none)"
             metrics["market_watchlist_symbols"] = ", ".join(market_watchlist_symbols)
             metrics["required_quote_symbols"] = ", ".join(required_quote_symbols)
         engine = TurnEngine(
-            run=run, model=chat_model, client=foreground, budget=output_budget, tools=tools,
+            run=run, model=plan.model, client=foreground, budget=plan.output, tools=tools,
             progress=progress, context=request_context_text,
             watchlist=market_watchlist_symbols, required=required_quote_symbols,
         )

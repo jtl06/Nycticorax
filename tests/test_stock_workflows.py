@@ -172,7 +172,8 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_report_receipt_roundtrip_scopes_public_context_and_fetches_again(self):
         from datetime import timedelta
-        from nycti.feedback import ResponseDiagnosticSnapshot, ResponseDiagnosticCache, persist_response_diagnostic_snapshot
+        from nycti.feedback import ResponseDiagnosticCache
+        from nycti.feedback_store import ResponseDiagnosticSnapshot, persist_response_diagnostic_snapshot
         from nycti.market_receipts import RECEIPT_KEY, RECEIPTS_KEY, merge_report_receipt, visible_report_context
 
         result = await self.call("market_report", {"symbols": ["NVDA", "AMD"], "session": "latest", "finish": True})

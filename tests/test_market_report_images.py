@@ -18,7 +18,7 @@ from nycti.market_models import MarketReport, QuoteRow
 from nycti.market_reports import render_market_report
 from nycti.yahoo.models import YahooMarketSnapshot
 from nycti.market_receipts import report_receipt
-from nycti.message_context import MessageContextCollector
+from nycti.context_assembly import ContextAssemblyInput, collect_image_refs
 
 
 def sample_report():
@@ -144,19 +144,15 @@ class MarketReportImageTests(unittest.TestCase):
 
     def test_receipt_avoids_vision_for_own_chart_not_other_images(self):
         bot = SimpleNamespace(user=SimpleNamespace(id=9, display_name="Nycti"))
-        collector = object.__new__(MessageContextCollector)
-        collector.bot = bot
-        collector.max_context_image_count = 3
         attachment = SimpleNamespace(url="https://example.invalid/chart.png", filename="nycti-watchlist-1-1.png", content_type="image/png")
         own = SimpleNamespace(id=100, author=bot.user, attachments=[attachment], embeds=[])
         current = SimpleNamespace(id=101, content="explain this chart",
                                   author=SimpleNamespace(id=3, display_name="User"), attachments=[], embeds=[])
-        options = dict(message=current, history_messages=[own], reply_chain_messages=[],
-                       linked_messages=[], anchor_context_messages=[])
-        self.assertFalse(collector._collect_image_refs(**options, covered_report_ids={100}))
-        self.assertTrue(collector._collect_image_refs(**options))  # No receipt: keep the image as evidence.
+        inputs = ContextAssemblyInput(current, [own], [], [], [], bot_user_id=9, line_limit=5, image_limit=3)
+        self.assertFalse(collect_image_refs(inputs, covered_report_ids={100}))
+        self.assertTrue(collect_image_refs(inputs))  # No receipt: keep the image as evidence.
         own.author = current.author
-        self.assertTrue(collector._collect_image_refs(**options, covered_report_ids={100}))
+        self.assertTrue(collect_image_refs(inputs, covered_report_ids={100}))
 
 
 class MarketReportImageDeliveryTests(unittest.IsolatedAsyncioTestCase):

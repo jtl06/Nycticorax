@@ -5,9 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import nycti.message_context as message_context_module
-from nycti.message_context import (
-    MessageContextCollector,
-    clean_trigger_content,
+from nycti.message_context import MessageContextCollector, clean_trigger_content
+from nycti.context_assembly import (
+    ContextAssemblyInput,
+    assemble_context,
+    collect_image_refs,
     collect_message_members,
     dedupe_image_refs,
     dedupe_lines,
@@ -145,6 +147,27 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("read this file", lines[0])
         self.assertIn("Attached files: example content", lines[0])
 
+    def test_pure_assembly_bounds_lines_and_keeps_extras_without_discord(self) -> None:
+        now = datetime(2026, 10, 11, tzinfo=timezone.utc)
+        reply = _message(1, "reply point", now, None)
+        current = _message(12, "current ask", now, None)
+        current.author = SimpleNamespace(id=7, display_name="user")
+        current.attachments = [SimpleNamespace(content_type="image/png", filename="a.png", url="https://cdn/a.png")]
+        inputs = ContextAssemblyInput(
+            message=current, history=[_message(10, "older", now, None), _message(11, "newer", now, None)],
+            replies=[reply], linked=[], anchors=[], bot_user_id=None, line_limit=2, image_limit=1,
+        )
+
+        result = assemble_context(inputs, report_receipts=["receipt"], attachment_lines=["file text"])
+
+        self.assertEqual(
+            ["[reply depth 1] [2026-10-11 00:00 UTC] user: reply point", "user: current ask\nreceipt\nfile text"],
+            result.lines,
+        )
+        self.assertEqual(["https://cdn/a.png"], result.image_urls)
+        self.assertEqual(["- image 1: current message from user"], result.image_lines)
+        self.assertEqual([current.author], result.members)
+
     def test_collect_message_members_dedupes_authors_and_mentions(self) -> None:
         MemberA = SimpleNamespace(id=123, display_name="MemberA")
         MemberC = SimpleNamespace(id=456, display_name="MemberC")
@@ -245,20 +268,16 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_vision_only_reads_unrelated_images_on_visual_callback(self) -> None:
-        collector = MessageContextCollector(
-            bot=SimpleNamespace(), channel_context_limit=5, max_reply_chain_depth=2,
-            max_linked_message_count=2, max_context_image_count=3, anchor_context_per_side=1,
-        )
         def item(mid, content="", attached=True):
             image = SimpleNamespace(content_type="image/png", filename="chart.png", url=f"https://cdn/{mid}")
             return SimpleNamespace(id=mid, content=content, attachments=[image] if attached else [],
                                    author=SimpleNamespace(display_name="MemberA"))
 
         def urls(current, chain=(), links=()):
-            return [url for _, url in collector._collect_image_refs(
-                message=current, history_messages=[item(2), item(1)], reply_chain_messages=list(chain),
-                linked_messages=list(links), anchor_context_messages=[item(0)],
-            )]
+            inputs = ContextAssemblyInput(
+                current, [item(2), item(1)], chain, links, [item(0)], bot_user_id=None, line_limit=5, image_limit=3,
+            )
+            return [url for _, url in collect_image_refs(inputs)]
 
         self.assertEqual([], urls(item(4, "how is MU?", False)))
         self.assertEqual(["https://cdn/2"], urls(item(4, "explain the screenshot", False)))

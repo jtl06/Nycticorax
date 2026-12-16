@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 import re
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import AgentOutputBudget, AnswerPlan, AnswerProfile
+from nycti.chat.run_state import AnswerProfile
 from nycti.chat.tools.schemas import (
     ANNUAL_PERFORMANCE_TOOL_NAME,
     BROWSER_EXTRACT_TOOL_NAME,
@@ -20,23 +19,10 @@ from nycti.chat.tools.schemas import (
     WEB_SEARCH_TOOL_NAME,
 )
 from nycti.formatting import extract_think_content
-from nycti.llm.responses_adapter import should_use_responses_api
 
 if TYPE_CHECKING:
-    from nycti.config import Settings
     from nycti.llm.client import LLMChatTurn
 
-MIN_CHAT_REPLY_COMPLETION_TOKENS = 700
-MIN_TOOL_FOLLOWUP_COMPLETION_TOKENS = 1400
-MIN_FINAL_REPLY_COMPLETION_TOKENS = 2000
-MIN_HIGH_REASONING_REPLY_TOKENS = 4096
-MIN_HIGH_REASONING_TOOL_FOLLOWUP_TOKENS = 6144
-MIN_HIGH_REASONING_FINAL_TOKENS = 6144
-MIN_HIGH_REASONING_CONTINUATION_TOKENS = 2048
-QUICK_REPLY_COMPLETION_TOKENS = 700
-QUICK_TOOL_FOLLOWUP_COMPLETION_TOKENS = 1200
-QUICK_FINAL_REPLY_COMPLETION_TOKENS = 1400
-QUICK_CONTINUATION_TOKENS = 500
 LENGTH_CONTINUATION_TOKEN_MARGIN = 0.92
 ACTION_TOOL_NAMES = {
     CREATE_REMINDER_TOOL_NAME,
@@ -82,61 +68,12 @@ TICKER_STOPWORDS = {
 }
 
 
-def answer_model_for_profile(
-    settings: Settings,
-    profile: AnswerProfile,
-    default_model: str,
-) -> str:
-    setting_name = {
-        AnswerProfile.QUICK: "openai_quick_model",
-        AnswerProfile.DEEP: "openai_deep_model",
-    }.get(profile, "")
-    return str(getattr(settings, setting_name, None) or default_model)
-
-
-def format_tool_schemas(tools: list[dict[str, object]]) -> str:
-    return json.dumps(tools, ensure_ascii=True, indent=2, sort_keys=True)
-
-
 def collect_reasoning(turn: LLMChatTurn) -> list[str]:
     parts: list[str] = []
     if turn.reasoning_content:
         parts.append(turn.reasoning_content)
     parts.extend(extract_think_content(turn.raw_text))
     return parts
-
-
-def constrain_answer_plan_to_runtime(
-    answer_plan: AnswerPlan,
-    tool_runner: object,
-    *,
-    guild_id: int | None,
-    channel_id: int | None,
-    source_message_id: int | None,
-) -> AnswerPlan:
-    availability = getattr(
-        getattr(tool_runner, "executor", None),
-        "available_tool_names",
-        None,
-    )
-    if not callable(availability):
-        return answer_plan
-    runtime_names = availability(
-        guild_id=guild_id,
-        channel_id=channel_id,
-        source_message_id=source_message_id,
-    )
-    unavailable_promoted = tuple(
-        name for name in answer_plan.promoted_tool_names if name not in runtime_names
-    )
-    return replace(
-        answer_plan,
-        eligible_tool_names=answer_plan.eligible_tool_names.intersection(runtime_names),
-        promoted_tool_names=tuple(
-            name for name in answer_plan.promoted_tool_names if name in runtime_names
-        ),
-        unavailable_promoted_tool_names=unavailable_promoted,
-    )
 
 
 def format_available_tool_guidance(
@@ -388,75 +325,6 @@ def tool_call_signature(name: str, arguments: str) -> str:
     except json.JSONDecodeError:
         parsed = normalized_arguments
     return f"{name}:{json.dumps(parsed, sort_keys=True, separators=(',', ':'))}"
-
-
-def chat_reply_max_tokens(settings: Settings) -> int:
-    return max(settings.max_completion_tokens, MIN_CHAT_REPLY_COMPLETION_TOKENS)
-
-
-def agent_output_budget(
-    settings: Settings,
-    answer_profile: AnswerProfile | None = None,
-    *,
-    hidden_reasoning_effort: str | None = None,
-) -> AgentOutputBudget:
-    if answer_profile == AnswerProfile.QUICK:
-        return AgentOutputBudget(
-            reply_tokens=QUICK_REPLY_COMPLETION_TOKENS,
-            tool_followup_tokens=QUICK_TOOL_FOLLOWUP_COMPLETION_TOKENS,
-            final_tokens=QUICK_FINAL_REPLY_COMPLETION_TOKENS,
-            continuation_tokens=QUICK_CONTINUATION_TOKENS,
-        )
-    reply_tokens = chat_reply_max_tokens(settings)
-    if hidden_reasoning_effort == "high":
-        reply_tokens = max(reply_tokens, MIN_HIGH_REASONING_REPLY_TOKENS)
-        return AgentOutputBudget(
-            reply_tokens=reply_tokens,
-            tool_followup_tokens=max(
-                reply_tokens,
-                MIN_HIGH_REASONING_TOOL_FOLLOWUP_TOKENS,
-            ),
-            final_tokens=max(reply_tokens, MIN_HIGH_REASONING_FINAL_TOKENS),
-            continuation_tokens=max(
-                MIN_HIGH_REASONING_CONTINUATION_TOKENS,
-                min(reply_tokens, 4096),
-            ),
-        )
-    return AgentOutputBudget(
-        reply_tokens=reply_tokens,
-        tool_followup_tokens=max(reply_tokens, MIN_TOOL_FOLLOWUP_COMPLETION_TOKENS),
-        final_tokens=max(reply_tokens, MIN_FINAL_REPLY_COMPLETION_TOKENS),
-        continuation_tokens=max(500, min(reply_tokens, 700)),
-    )
-
-
-def record_output_budget_metrics(
-    metrics: dict[str, int | str] | None,
-    budget: AgentOutputBudget,
-) -> None:
-    if metrics is None:
-        return
-    metrics["answer_reply_token_budget"] = budget.reply_tokens
-    metrics["answer_tool_followup_token_budget"] = budget.tool_followup_tokens
-    metrics["answer_final_token_budget"] = budget.final_tokens
-    metrics["answer_continuation_token_budget"] = budget.continuation_tokens
-
-
-def configured_hidden_reasoning_effort(
-    settings: Settings,
-    *,
-    llm_client: object,
-    chat_model: str,
-    answer_plan: AnswerPlan,
-) -> str | None:
-    provider_name = str(
-        getattr(getattr(llm_client, "provider_capabilities", None), "name", "")
-    )
-    if not should_use_responses_api(provider_name=provider_name, model=chat_model):
-        return None
-    return answer_plan.reasoning_effort_override or str(
-        getattr(settings, "openai_reasoning_effort", "") or ""
-    )
 
 
 def should_continue_answer(turn: LLMChatTurn, *, max_tokens: int) -> bool:

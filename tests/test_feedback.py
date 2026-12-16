@@ -16,6 +16,11 @@ from nycti.db.models import (
     ResponseDiagnosticSnapshotRecord,
 )
 from nycti.db.session import Database
+from nycti.feedback_store import (
+    load_persisted_response_diagnostic_snapshot,
+    load_report_receipts,
+    persist_response_diagnostic_snapshot,
+)
 from nycti.feedback import (
     ResponseDiagnosticCache,
     ResponseDiagnosticSnapshot,
@@ -24,8 +29,6 @@ from nycti.feedback import (
     feedback_has_correction_detail,
     handle_bad_bot_feedback,
     is_bad_bot_feedback,
-    load_persisted_response_diagnostic_snapshot,
-    persist_response_diagnostic_snapshot,
     record_response_feedback,
     redact_diagnostic_secrets,
 )
@@ -470,6 +473,21 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
             send.assert_awaited_once()
         finally:
             await database.close()
+
+    async def test_report_lookup_requires_each_exact_message_scope(self):
+        from nycti.market_receipts import RECEIPTS_KEY
+
+        database = await _FeedbackDatabase.create()
+        self.addAsyncCleanup(database.close)
+        now = datetime.now(timezone.utc)
+        snapshot = _snapshot(captured_at=now)
+        snapshot.bot_message_ids = (10, 11, 12)
+        snapshot.metrics = {RECEIPTS_KEY: '[{"rows":[]}]', "other": "private diagnostics"}
+        await persist_response_diagnostic_snapshot(database, snapshot=snapshot, enabled=True)
+        scopes = {10: (1, 2), 11: (1, 99), 12: (99, 2)}
+        self.assertEqual({10: snapshot.metrics[RECEIPTS_KEY]},
+                         await load_report_receipts(database, scopes=scopes, now=now, enabled=True))
+        self.assertEqual({}, await load_report_receipts(database, scopes=scopes, now=now, enabled=False))
 
     def test_secret_redaction_handles_bearer_and_assignments(self) -> None:
         rendered = redact_diagnostic_secrets(

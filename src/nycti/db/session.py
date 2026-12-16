@@ -156,6 +156,8 @@ class Database:
             ResponseDiagnosticSnapshotRecord,
         )
 
+        from nycti.feedback_store import redacted_snapshot_payload
+
         legacy_rows = list(
             (
                 await connection.execute(
@@ -227,7 +229,7 @@ class Database:
                 await connection.execute(
                     insert(ResponseDiagnosticSnapshotRecord).values(
                         source_message_id=source_message_id,
-                        **_legacy_snapshot_record_values(snapshot),
+                        **redacted_snapshot_payload(snapshot),
                     )
                 )
                 existing_source_ids.add(source_message_id)
@@ -258,7 +260,7 @@ def _parse_legacy_response_diagnostic(
     *,
     now: datetime,
 ):
-    from nycti.feedback import LATEST_FEEDBACK_MAX_AGE, ResponseDiagnosticSnapshot
+    from nycti.feedback_store import LATEST_FEEDBACK_MAX_AGE, ResponseDiagnosticSnapshot
 
     try:
         payload = json.loads(value)
@@ -303,14 +305,6 @@ def _parse_legacy_response_diagnostic(
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
-
-
-def _legacy_snapshot_record_values(snapshot) -> dict[str, object]:
-    # Reapply current redaction while converting a legacy payload so a manually
-    # modified AppState row cannot bypass the structured store's privacy boundary.
-    from nycti.feedback import _redacted_snapshot_payload
-
-    return _redacted_snapshot_payload(snapshot)
 
 
 def _required_string(payload: dict[str, object], key: str) -> str:

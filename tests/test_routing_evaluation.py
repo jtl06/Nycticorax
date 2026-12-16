@@ -12,12 +12,29 @@ from nycti.chat.routing_evaluation import (
     observe_static_routes,
     record_runtime_routing_metrics,
 )
-from nycti.chat.run_state import AgentRun, EvidenceMode, ToolOutcome, ToolStatus
-from nycti.chat.orchestrator_support import constrain_answer_plan_to_runtime
+from nycti.chat.run_state import AgentBudget, AgentRun, EvidenceMode, ToolOutcome, ToolStatus
+from nycti.chat.execution_plan import constrain_answer_plan_to_runtime, resolve_execution_plan
 from nycti.chat.tool_eligibility import select_answer_plan
 
 
 class RoutingCorpusTests(unittest.TestCase):
+    def test_runtime_availability_and_follow_up_restrictions_are_distinct(self):
+        executor = SimpleNamespace(available_tool_names=lambda **_: {"web", "url_extract", "send_msg"})
+        settings = SimpleNamespace(openai_deep_model="gpt-5.6-terra", max_completion_tokens=700)
+        for allowed in (frozenset(), frozenset({"web", "send_msg"})):
+            with self.subTest(allowed=allowed):
+                plan = resolve_execution_plan(
+                    settings, request_text="deep: https://youtu.be/example", context_text="",
+                    guild_id=None, channel_id=1, source_message_id=2, default_budget=AgentBudget(),
+                    depth_override=None, default_model="default", provider_name="openai",
+                    tool_runner=SimpleNamespace(executor=executor), tool_allowlist=allowed,
+                )
+                self.assertEqual(plan.model, "gpt-5.6-terra")
+                self.assertEqual(plan.output.reply_tokens, 4096)
+                self.assertEqual(plan.answer.eligible_tool_names, allowed & {"web"})
+                self.assertEqual(plan.answer.promoted_tool_names, ())
+                self.assertEqual(plan.answer.unavailable_promoted_tool_names, ("deep_research", "yt_transcript"))
+
     def test_labeled_corpus_has_no_static_exposure_or_promotion_regressions(self) -> None:
         cases = load_routing_corpus()
 

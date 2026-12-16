@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import LiveBenchmarkAttemptRecord
-from nycti.feedback import redact_diagnostic_secrets
+from nycti.diagnostics import redact_diagnostic_secrets
 
 LIVE_BENCHMARK_RETENTION = timedelta(days=90)
 FAILURE_ARTIFACT_BYTE_LIMIT = 240_000

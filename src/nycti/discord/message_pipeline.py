@@ -28,11 +28,8 @@ from nycti.error_debug import (
     send_provider_recovery_debug,
     send_reply_generation_error_debug,
 )
-from nycti.feedback import (
-    ResponseDiagnosticSnapshot,
-    is_bad_bot_feedback,
-    persist_response_diagnostic_snapshot,
-)
+from nycti.feedback import is_bad_bot_feedback
+from nycti.feedback_store import ResponseDiagnosticSnapshot, persist_response_diagnostic_snapshot
 from nycti.formatting import append_debug_block, format_latency_debug_block
 from nycti.message_context import clean_trigger_content
 from nycti.progress import ResponseProgressPhase

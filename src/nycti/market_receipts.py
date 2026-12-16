@@ -4,16 +4,12 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
-import logging
 import math
 from typing import Any
-
-from sqlalchemy import select
 
 RECEIPT_KEY = "_market_report_receipt_json"
 RECEIPTS_KEY = "_market_report_receipts_json"
 MAX_RECEIPTS = 3
-LOGGER = logging.getLogger(__name__)
 
 
 def report_receipt(report, *, display: str = "text") -> str:
@@ -35,9 +31,9 @@ def merge_report_receipt(metrics: dict, value: str) -> None:
     metrics[RECEIPTS_KEY] = json.dumps(receipts[-MAX_RECEIPTS:])
 
 
-def _public_receipts(metrics: dict) -> list[dict]:
+def _public_receipts(value: object) -> list[dict]:
     try:
-        raw = json.loads(str(metrics.get(RECEIPTS_KEY, "[]")))
+        raw = json.loads(str(value))
     except (TypeError, ValueError):
         return []
     if not isinstance(raw, list):
@@ -73,23 +69,15 @@ async def visible_report_context(bot, messages, *, now: datetime | None = None,
     for mid, message in candidates.items():
         snapshot = cache.find(channel_id=message.channel.id, reference_message_id=mid, now=now) if cache else None
         if snapshot is not None and snapshot.guild_id == message.guild.id:
-            payloads[mid] = _public_receipts(snapshot.metrics)
-    missing = [mid for mid in candidates if mid not in payloads]
-    database = getattr(bot, "database", None)
-    enabled = getattr(getattr(bot, "settings", None), "persist_bad_bot_diagnostics", False)
-    if missing and enabled and database is not None:
-        from nycti.db.models import ResponseDiagnosticMessageRecord as Link, ResponseDiagnosticSnapshotRecord as Snapshot
-        try:
-            async with database.session() as session:
-                rows = (await session.execute(select(Link.bot_message_id, Snapshot.guild_id, Snapshot.channel_id, Snapshot.metrics)
-                    .join(Snapshot, Snapshot.source_message_id == Link.source_message_id)
-                    .where(Link.bot_message_id.in_(missing), Snapshot.expires_at > now))).all()
-            for mid, guild_id, channel_id, metrics in rows:
-                message = candidates[mid]
-                if guild_id == message.guild.id and channel_id == message.channel.id:
-                    payloads[mid] = _public_receipts(metrics)
-        except Exception:
-            LOGGER.warning("Could not load public market receipts.", exc_info=True)
+            payloads[mid] = _public_receipts(snapshot.metrics.get(RECEIPTS_KEY, "[]"))
+    missing = {mid: (message.guild.id, message.channel.id)
+               for mid, message in candidates.items() if mid not in payloads}
+    if missing and getattr(getattr(bot, "settings", None), "persist_bad_bot_diagnostics", False):
+        from nycti.feedback_store import load_report_receipts
+
+        stored = await load_report_receipts(getattr(bot, "database", None), scopes=missing, now=now, enabled=True)
+        for mid, receipt in stored.items():
+            payloads[mid] = _public_receipts(receipt)
     lines = []
     seen = set()
     for mid in candidates:

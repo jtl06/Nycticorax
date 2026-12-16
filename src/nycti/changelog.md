@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-15 - Request planning and Discord context
+- Resolve the model, tool restrictions and token budgets together before running the agent.
+- Separate Discord context assembly from permission-checked reads, and feedback storage from notifications.
+
 ## 2026-12-15 - Memory context and provider evidence
 - Skip redundant permission and member lookups when no embedding is needed. Recheck permissions after external calls.
 - Include embedding wait time once in both memory and latency diagnostics.

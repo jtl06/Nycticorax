@@ -32,11 +32,8 @@ from nycti.discord.rate_limits import (
     try_discord_request,
 )
 from nycti.discord.registration import register_bot_commands
-from nycti.feedback import (
-    ResponseDiagnosticCache,
-    handle_bad_bot_feedback,
-    prune_expired_response_diagnostics,
-)
+from nycti.feedback import ResponseDiagnosticCache, handle_bad_bot_feedback
+from nycti.feedback_store import prune_expired_response_diagnostics
 from nycti.formatting import format_discord_message_link, render_custom_emoji_aliases
 from nycti.live_benchmark_storage import prune_expired_live_benchmark_attempts
 from nycti.message_context import MessageContextCollector

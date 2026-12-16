@@ -1,13 +1,15 @@
-"""Fetch, permission-check and format bounded Discord context for one triggered message."""
+"""Fetch and permission-check bounded Discord context for one triggered message.
+
+Deterministic formatting, budgeting and image selection live in `nycti.context_assembly`.
+"""
 from __future__ import annotations
 
 import asyncio
 import re
 import time
-from collections.abc import Awaitable, Iterable
-from datetime import datetime, timedelta, timezone
+from collections.abc import Awaitable
+from datetime import datetime, timezone
 from typing import Any, TypeVar
-from urllib.parse import urlparse
 
 try:
     import discord
@@ -31,24 +33,27 @@ except ModuleNotFoundError:  # pragma: no cover - test environments may not inst
 
     discord = _DiscordStub()
 
+from nycti.context_assembly import (
+    DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
+    ContextAssemblyInput,
+    assemble_context,
+    expand_user_mentions,
+    format_message_line,
+    is_within_recent_context_window,
+    message_created_at,
+    message_has_visible_content,
+)
 from nycti.discord.channel_access import member_can_view_channel
 from nycti.discord.invocation import strip_explicit_name_prefix
-from nycti.formatting import extract_image_attachment_urls, parse_discord_message_links
+from nycti.formatting import parse_discord_message_links
 from nycti.market_receipts import visible_report_context
-from nycti.market_report_images import IMAGE_PREFIX
 from nycti.text_attachments import collect_text_attachments
 from nycti.timing import elapsed_ms
 
 T = TypeVar("T")
 
-DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT = 280
 EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT = 560
-DEFAULT_RECENT_CONTEXT_MAX_AGE = timedelta(hours=24)
 _FETCH_ERRORS = (discord.NotFound, discord.Forbidden, discord.HTTPException)
-_VISUAL_CALLBACK_RE = re.compile(
-    r"\b(?:that|this|last|above|previous|the)\s+(?:image|photo|pic|picture|screenshot|chart|meme)\b", re.I,
-)
-_REPORT_SYMBOL_RE = re.compile(r"^- (?:[^\w\n]+ )?([A-Z^][A-Z0-9.^=/:-]{0,19}): ", re.MULTILINE)
 
 
 class MessageContextCollector:
@@ -92,25 +97,19 @@ class MessageContextCollector:
     ) -> tuple[list[str], list[str], list[str], list[object]]:
         metrics = timing_metrics
         started_at = time.perf_counter()
-        bot_id = _bot_user_id(self.bot)
         async with asyncio.TaskGroup() as group:
             # Recent history and the reply chain are independent Discord reads.
             history_task = group.create_task(_timed(self._fetch_context_messages(message.channel, before=message)))
             reply_task = group.create_task(_timed(self._collect_reply_chain_messages(message)))
             replies, reply_fetch_ms = await reply_task
             attachment_task = group.create_task(collect_text_attachments([message, *replies]))
-            stage = time.perf_counter()
-            reply_lines = _format_lines(
-                ((f"reply depth {depth}", item) for depth, item in enumerate(replies, start=1)), bot_user_id=bot_id,
-            )
-            _record(metrics, "ctx_reply_ms", stage, offset_ms=reply_fetch_ms)
+            _record(metrics, "ctx_reply_ms", time.perf_counter(), offset_ms=reply_fetch_ms)
 
             stage = time.perf_counter()
             linked = await self._collect_linked_messages(
                 message, reply_chain_messages=replies,
                 requester=requester if requester is not None else message.author,
             )
-            linked_lines = _format_lines(("linked message", item) for item in linked)
             _record(metrics, "ctx_links_ms", stage)
 
             history, history_fetch_ms = await history_task
@@ -118,79 +117,29 @@ class MessageContextCollector:
             anchors = await self._collect_anchor_context_messages(
                 message, anchor_messages=[*replies, *linked], known_messages=history,
             )
-            anchor_lines = _format_lines(("anchor context", item) for item in anchors)
             _record(metrics, "ctx_anchor_ms", stage)
 
         stage = time.perf_counter()
-        recent = [item for item in history if is_within_recent_context_window(item, reference=message)]
-        recent_lines = [
-            format_message_line(item, bot_user_id=bot_id) for item in recent if message_has_visible_content(item)
-        ]
-        if message_has_visible_content(message):
-            recent_lines.append(format_message_line(message))
+        inputs = ContextAssemblyInput(
+            message=message, history=history, replies=replies, linked=linked, anchors=anchors,
+            bot_user_id=_bot_user_id(self.bot), line_limit=self.channel_context_limit,
+            image_limit=self.max_context_image_count,
+        )
+        recent = inputs.recent
         _record(metrics, "ctx_recent_ms", stage, offset_ms=history_fetch_ms)
 
         stage = time.perf_counter()
-        context_lines = _select_context_lines(
-            self.channel_context_limit, direct=reply_lines + linked_lines, anchor=anchor_lines, recent=recent_lines,
-        )
         covered_report_ids: set[int] = set()
         receipts = await visible_report_context(
             self.bot, [*replies, *linked, *reversed(recent)], covered_message_ids=covered_report_ids,
         )
-        # Receipts and attachment text ride on the last line so they never consume the message budget.
-        for extra_lines in (receipts, attachment_task.result()):
-            if extra_lines and context_lines:
-                context_lines[-1] += "\n" + "\n".join(extra_lines)
-            else:
-                context_lines.extend(extra_lines)
-        image_refs = dedupe_image_refs(
-            self._collect_image_refs(
-                message=message, history_messages=history, reply_chain_messages=replies,
-                linked_messages=linked, anchor_context_messages=anchors, covered_report_ids=covered_report_ids,
-            ),
-            max_count=self.max_context_image_count,
+        assembled = assemble_context(
+            inputs, report_receipts=receipts, attachment_lines=attachment_task.result(),
+            covered_report_ids=covered_report_ids,
         )
-        image_lines = [f"- image {index}: {label}" for index, (label, _) in enumerate(image_refs, start=1)]
-        members = collect_message_members([message, *history, *replies, *linked, *anchors])
         _record(metrics, "ctx_msg_format_ms", stage)
         _record(metrics, "ctx_discord_ms", started_at)
-        return context_lines, [url for _, url in image_refs], image_lines, members
-
-    def _collect_image_refs(
-        self,
-        *,
-        message: discord.Message,
-        history_messages: list[discord.Message],
-        reply_chain_messages: list[discord.Message],
-        linked_messages: list[discord.Message],
-        anchor_context_messages: list[discord.Message],
-        covered_report_ids: set[int] | None = None,
-    ) -> list[tuple[str, str]]:
-        sources: list[tuple[str, Any]] = [
-            ("current message", message),
-            *((f"reply depth {depth}", item) for depth, item in enumerate(reply_chain_messages, start=1)),
-            *(("linked message", item) for item in linked_messages),
-        ]
-        # Only fall back to an unrelated message for an explicit visual callback.
-        if _VISUAL_CALLBACK_RE.search(getattr(message, "content", "")):
-            nearby = sorted(history_messages + anchor_context_messages, key=lambda item: item.id, reverse=True)
-            sources.extend(("recent context", item) for item in nearby)
-        bot_id = _bot_user_id(self.bot)
-        refs: list[tuple[str, str]] = []
-        for label, item in sources:
-            if label == "recent context" and refs:
-                break
-            # A permission-checked receipt already carries our own chart's exact values; skip re-reading it.
-            skip_urls: set[str] = set()
-            if getattr(item, "id", None) in (covered_report_ids or set()) and _author_id(item) == bot_id:
-                skip_urls = {attachment.url for attachment in getattr(item, "attachments", ())
-                             if getattr(attachment, "filename", "").startswith(IMAGE_PREFIX)}
-            refs.extend(
-                ref for ref in image_refs_for_message(item, label=label, image_limit=self.max_context_image_count)
-                if ref[1] not in skip_urls
-            )
-        return refs
+        return assembled.lines, assembled.image_urls, assembled.image_lines, assembled.members
 
     async def _fetch_context_messages(
         self,
@@ -360,24 +309,6 @@ class MessageContextCollector:
         return list(getattr(self.bot, "cached_messages", ()) or ())
 
 
-def _select_context_lines(limit: int, *, direct: list[str], anchor: list[str], recent: list[str]) -> list[str]:
-    """Pin reply/link lines and their neighbors, reserving one slot for the newest recent line."""
-    direct, anchor, recent = dedupe_lines(direct), dedupe_lines(anchor), dedupe_lines(recent)
-    pinned_budget = max(limit - (1 if recent else 0), 0)
-    direct_budget = min(len(direct), pinned_budget - 1 if anchor and pinned_budget > 1 else pinned_budget)
-    pinned = dedupe_lines(direct[:direct_budget] + anchor[: max(pinned_budget - direct_budget, 0)])
-    remaining = limit - len(pinned)
-    return dedupe_lines(pinned + (recent[-remaining:] if remaining > 0 else []))
-
-
-def _format_lines(labeled: Iterable[tuple[str, Any]], *, bot_user_id: int | None = None) -> list[str]:
-    return [
-        format_message_line(item, prefix=label, include_timestamp=True, bot_user_id=bot_user_id)
-        for label, item in labeled
-        if message_has_visible_content(item)
-    ]
-
-
 async def _timed(awaitable: Awaitable[T]) -> tuple[T, int]:
     started_at = time.perf_counter()
     result = await awaitable
@@ -416,10 +347,6 @@ async def _fetch_or_none(owner: object, method: str, object_id: int) -> Any:
 
 def _bot_user_id(bot: object) -> int | None:
     return getattr(getattr(bot, "user", None), "id", None)
-
-
-def _author_id(message: object) -> object:
-    return getattr(getattr(message, "author", None), "id", None)
 
 
 def _guild_id(source: object, *, via_channel: bool = True) -> Any:
@@ -479,83 +406,6 @@ def clean_trigger_content(
     return " ".join(content.split())
 
 
-def message_has_visible_content(message: discord.Message) -> bool:
-    return bool(message.content.strip() or message.attachments or getattr(message, "embeds", []))
-
-
-def format_message_line(
-    message: discord.Message,
-    *,
-    prefix: str | None = None,
-    include_timestamp: bool = False,
-    content_char_limit: int = DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
-    bot_user_id: int | None = None,
-) -> str:
-    content = expand_user_mentions(" ".join(message.content.split()), getattr(message, "mentions", []))
-    if not content and message.attachments:
-        content = f"[{len(message.attachments)} attachment(s)]"
-    if embed_preview := _format_embed_preview(message):
-        content = f"{content} [embed: {embed_preview}]" if content else f"[embed: {embed_preview}]"
-    limit = max(content_char_limit, 16)
-    if len(content) > limit:
-        content = f"{content[: max(limit - 3, 1)]}..."
-    created_at = message_created_at(message) if include_timestamp else None
-    label = (f"[{prefix}] " if prefix else "") + (f"[{created_at:%Y-%m-%d %H:%M} UTC] " if created_at else "")
-    scope = ""
-    if (bot_user_id is not None and _author_id(message) == bot_user_id
-            and message.content.startswith(("Quotes:", "Quotes ("))):
-        # Preserve public rendered row identities when the prose preview is truncated.
-        if symbols := _REPORT_SYMBOL_RE.findall(message.content):
-            scope = " [visible report symbols: " + ", ".join(dict.fromkeys(symbols[:40])) + "]"
-    return f"{label}{message.author.display_name}: {content}{scope}"
-
-
-def expand_user_mentions(text: str, mentions: list[object] | tuple[object, ...]) -> str:
-    for user in mentions:
-        user_id = getattr(user, "id", None)
-        if user_id is not None:
-            text = re.sub(rf"<@!?{re.escape(str(user_id))}>", f"@{_mention_label(user)} (user_id={user_id})", text)
-    return text
-
-
-def _mention_label(user: object) -> str:
-    for attribute in ("display_name", "global_name", "name"):
-        if value := getattr(user, attribute, None):
-            return str(value)
-    return str(getattr(user, "id", "unknown"))
-
-
-def dedupe_lines(lines: list[str]) -> list[str]:
-    return list(dict.fromkeys(lines))
-
-
-def image_refs_for_message(message: discord.Message, *, label: str, image_limit: int) -> list[tuple[str, str]]:
-    return [
-        (f"{label} from {message.author.display_name}", url)
-        for url in extract_image_attachment_urls(message.attachments, limit=image_limit)
-    ]
-
-
-def dedupe_image_refs(image_refs: list[tuple[str, str]], *, max_count: int) -> list[tuple[str, str]]:
-    deduped: dict[str, str] = {}
-    for label, url in image_refs:
-        if url and url not in deduped:
-            deduped[url] = label
-            if len(deduped) >= max_count:
-                break
-    return [(label, url) for url, label in deduped.items()]
-
-
-def collect_message_members(messages: list[object]) -> list[object]:
-    members: dict[int, object] = {}
-    for message in messages:
-        for member in [getattr(message, "author", None), *getattr(message, "mentions", [])]:
-            user_id = getattr(member, "id", None)
-            if isinstance(user_id, int):
-                members.setdefault(user_id, member)
-    return list(members.values())
-
-
 async def fetch_older_context_lines(
     channel: discord.abc.Messageable,
     *,
@@ -575,40 +425,3 @@ async def fetch_older_context_lines(
         for item in history[:-recent_limit][-limit:]
         if message_has_visible_content(item)
     ]
-
-
-def is_within_recent_context_window(message: object, *, reference: object) -> bool:
-    created_at, reference_created_at = message_created_at(message), message_created_at(reference)
-    if created_at is None or reference_created_at is None:
-        return True
-    return created_at >= reference_created_at - DEFAULT_RECENT_CONTEXT_MAX_AGE
-
-
-def message_created_at(message: object) -> datetime | None:
-    created_at = getattr(message, "created_at", None)
-    if not isinstance(created_at, datetime):
-        return None
-    return created_at.replace(tzinfo=timezone.utc) if created_at.tzinfo is None else created_at.astimezone(timezone.utc)
-
-
-def _format_embed_preview(message: discord.Message, *, max_embeds: int = 2, max_chars: int = 180) -> str:
-    previews = []
-    for embed in list(getattr(message, "embeds", []) or [])[:max_embeds]:
-        url = _embed_text(getattr(embed, "url", None))
-        domain = urlparse(url).netloc.lower().removeprefix("www.") if url else ""
-        header = " - ".join(part for part in (
-            _embed_text(getattr(getattr(embed, "provider", None), "name", None)) or domain,
-            _embed_text(getattr(getattr(embed, "author", None), "name", None)),
-        ) if part)
-        body = " — ".join(part for part in (
-            _embed_text(getattr(embed, "title", None)), _embed_text(getattr(embed, "description", None)),
-        ) if part)
-        text = f"{header}: {body}" if header and body else body or header
-        if text:
-            previews.append(text[:117].rstrip() + "..." if len(text) > 120 else text)
-    joined = " | ".join(previews)
-    return joined[: max_chars - 3].rstrip() + "..." if len(joined) > max_chars else joined
-
-
-def _embed_text(value: object) -> str:
-    return "" if value is None else " ".join(str(value).split())
