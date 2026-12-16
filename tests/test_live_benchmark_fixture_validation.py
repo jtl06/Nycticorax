@@ -5,7 +5,7 @@ import json
 import re
 import unittest
 
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti_benchmarks.contracts import LiveBenchmarkExecution, LiveBenchmarkStatus
 from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest

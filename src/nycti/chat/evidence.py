@@ -8,7 +8,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from nycti.llm.tool_calls import argument_digest
-from nycti.chat.run_state import ToolOutcome, ToolStatus
+from nycti.chat.tool_io import ToolOutcome, ToolStatus
 from nycti.chat.tools.parsing import QuoteArguments
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,

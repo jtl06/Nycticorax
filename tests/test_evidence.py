@@ -4,7 +4,7 @@ import unittest
 
 from tool_fakes import tool_outcome
 from nycti.chat.evidence import EvidenceItem, EvidenceLedger, build_evidence_ledger
-from nycti.chat.run_state import ToolOutcome, ToolStatus
+from nycti.chat.tool_io import ToolOutcome, ToolStatus
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,
     REPORT_RESPONSE_ISSUE_TOOL_NAME,

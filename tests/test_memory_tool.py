@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import unittest
 
-from nycti.chat.run_state import ToolStatus
+from nycti.chat.tool_io import ToolStatus
 from nycti.chat.tools.memory import memory_search
 from nycti.chat.tools.parsing import MemorySearchToolArguments
 

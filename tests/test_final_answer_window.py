@@ -3,7 +3,8 @@ from unittest.mock import patch
 
 import pytest
 
-from nycti.chat.run_state import AgentRun, ToolStatus
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolStatus
 from tool_fakes import tool_outcome
 
 

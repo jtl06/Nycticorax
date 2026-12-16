@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands
 
 from nycti.changelog_service import ChangelogService
-from nycti.chat.run_state import AnswerProfile
+from nycti.chat.contracts import AnswerProfile
 from nycti.runtime import Runtime, build_application
 from nycti.debug_summary import DAILY_LOG_SUMMARY_CHECK_SECONDS, post_daily_logs_summary_if_due
 from nycti.diagnostics import DiagnosticRequest, send_plsfix_diagnostics

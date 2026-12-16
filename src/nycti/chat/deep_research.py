@@ -22,7 +22,7 @@ from nycti.chat.research_evidence import (
     select_sources,
     source_payload,
 )
-from nycti.chat.run_state import ToolExecutionResult, ToolOutcome, ToolStatus
+from nycti.chat.tool_io import ToolExecutionResult, ToolOutcome, ToolStatus
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.chat.search_policy import web_search_options_for_query
 from nycti.llm.payloads import parse_json_object_payload

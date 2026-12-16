@@ -14,7 +14,8 @@ from nycti.agent import AgentRequest
 from nycti.diagnostics import is_plsfix_request
 from nycti.discord.common import is_configured_guild
 from nycti.discord.invocation import InvocationReason
-from nycti.chat.run_state import AgentReply, StopReason, WriteReceipts
+from nycti.chat.contracts import AgentReply, StopReason
+from nycti.chat.tool_io import WriteReceipts
 from nycti.request_control import RequestBusy, RequestCancelled
 from nycti.discord.progress import DiscordResponseProgress, _send_typing_while_pending, _try_send_typing_once
 from nycti.discord.reply_delivery import DiscordReplyDelivery, edit_progress_or_reply, send_message_reply_chunks

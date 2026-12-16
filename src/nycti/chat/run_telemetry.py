@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Callable
 
 from nycti.agent_trace import step_fields
 from nycti.background_worker import BoundedBackgroundWorker
-from nycti.chat.run_state import AgentStepRecord, RequestScope
+from nycti.chat.contracts import AgentStepRecord
+from nycti.chat.tool_io import RequestScope
 
 if TYPE_CHECKING:
     from nycti.chat.run_state import AgentRun

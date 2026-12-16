@@ -2,10 +2,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from nycti.chat.run_state import AgentBudget, AgentRun, AnswerPlan, AnswerProfile, RequestScope, ToolStatus
-from tool_fakes import tool_outcome
-from nycti.chat.tool_budget import select_tool_calls_for_run
-from nycti.chat.tool_flow import ToolSession, select_fresh_tool_calls
+from nycti.chat.contracts import AgentBudget, AnswerPlan, AnswerProfile
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import RequestScope, ToolStatus
+from tool_fakes import RecordingTools, chat_turn, reply_to, tool_outcome
+from nycti.chat.tool_plan import plan_tool_batch
+from nycti.chat.tool_flow import ToolSession
 from nycti.llm.tool_calls import LLMToolCall
 
 
@@ -29,6 +31,27 @@ class ToolSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(spent.schemas)
         self.assertEqual(other.names, {"web"})
         self.assertEqual([item["function"]["name"] for item in other.schemas], ["web"])
+
+    async def test_mixed_batch_accounts_for_every_call_but_only_spends_on_the_admitted_read(self):
+        plan = AnswerPlan(AnswerProfile.GROUNDED, frozenset({"web", "deep_research"}), AgentBudget(max_tool_calls=1))
+        run = AgentRun(messages=[], answer_plan=plan, budget=plan.budget, metrics={})
+        runner = RecordingTools(lambda call: reply_to(call, "verified"))
+        session = ToolSession(run=run, runner=runner, scope=RequestScope(user_id=1), progress=None)
+        calls = [
+            LLMToolCall("save", "watchlist", '{"action":"reset"}'),
+            LLMToolCall("deep", "deep_research", "{}"),
+            LLMToolCall("read", "web", '{"query":"earnings"}'),
+            LLMToolCall("dup", "web", '{ "query": "earnings" }'),
+        ]
+
+        await session.handle(chat_turn("", *calls))
+
+        self.assertEqual([calls[2]], runner.calls)
+        self.assertEqual((1, 1, 0), (run.tool_calls, run.tool_cost_units, run.deep_research_calls))
+        self.assertCountEqual([call.id for call in calls], [m["tool_call_id"] for m in run.messages if m["role"] == "tool"])
+        self.assertEqual(1, run.metrics["unauthorized_tool_call_count"])
+        self.assertEqual(1, run.metrics["duplicate_tool_call_count"])
+        self.assertEqual({"web"}, run.successful_tools)
 
     async def test_ambiguous_ids_block_side_effects_and_do_not_corrupt_the_transcript(self):
         for ids in [("same", "same"), ("", "valid"), ("  ", "valid"), (1, "valid")]:
@@ -74,7 +97,7 @@ class ToolSelectionTests(unittest.TestCase):
         report = LLMToolCall("report", "market_report", "{}")
         save = LLMToolCall("save", "watchlist", '{"action":"reset"}')
         for calls in ([report, save], [save, report]):
-            selection = select_tool_calls_for_run(calls, run)
+            selection = plan_tool_batch(run, calls, {"market_report", "watchlist"})
             self.assertEqual(selection.executable, (save,))
             self.assertEqual([call for call, _ in selection.skipped], [report])
             self.assertEqual(selection.cost_units, 1)
@@ -83,19 +106,15 @@ class ToolSelectionTests(unittest.TestCase):
         run = AgentRun(messages=[])
         first = LLMToolCall(id="one", name="web", arguments='{"query":"earnings"}')
         duplicate = LLMToolCall(id="two", name="web", arguments=first.arguments)
-        metrics = {}
-
-        def select(calls):
-            return select_fresh_tool_calls(
-                run, calls, available_tool_names={"web"}, metrics=metrics,
-            )
-
-        self.assertEqual([first], select([first, duplicate]))
+        batch = plan_tool_batch(run, [first, duplicate], {"web"})
+        self.assertEqual((first,), batch.executable)
+        self.assertEqual(duplicate, batch.rejected[0][0])
         self.assertFalse(run.tool_attempts)
-        # A call skipped by the budget remains eligible on a later turn.
-        self.assertEqual([first], select([first]))
-        select_tool_calls_for_run([first], run).reserve(run)
-        self.assertEqual([], select([duplicate]))
+        self.assertFalse(run.messages)
+        # Planning has no effects until dispatch reserves a batch.
+        self.assertEqual((first,), plan_tool_batch(run, [first], {"web"}).executable)
+        batch.reserve(run)
+        self.assertFalse(plan_tool_batch(run, [duplicate], {"web"}).executable)
 
     def test_only_transient_read_errors_allow_one_new_attempt(self):
         for name, retryable, invalid, allowed in (
@@ -106,44 +125,40 @@ class ToolSelectionTests(unittest.TestCase):
                 run = AgentRun(messages=[])
                 error = tool_outcome("a", name, "{}", ToolStatus.ERROR, "failed", retryable=retryable,
                                      metrics={"invalid_tool_arguments_count": int(invalid)})
-                select_tool_calls_for_run([error.call], run).reserve(run)
+                plan_tool_batch(run, [error.call], {name}).reserve(run)
                 run.record_outcome(error)
                 second = LLMToolCall("b", name, "{}")
                 third = LLMToolCall("c", name, "{}")
-                options = dict(available_tool_names={name}, metrics={})
-                self.assertEqual([second] if allowed else [], select_fresh_tool_calls(run, [second, third], **options))
+                batch = plan_tool_batch(run, [second, third], {name})
+                self.assertEqual((second,) if allowed else (), batch.executable)
                 if allowed:
-                    select_tool_calls_for_run([second], run).reserve(run)
+                    batch.reserve(run)
                     self.assertEqual((2, 2), (run.tool_calls, run.tool_cost_units))
-                    self.assertFalse(select_fresh_tool_calls(run, [third], **options))
+                    self.assertFalse(plan_tool_batch(run, [third], {name}).executable)
 
     def test_feedback_is_recorded_once_even_if_arguments_change(self):
         run = AgentRun(messages=[])
         calls = [LLMToolCall(str(i), "report_issue", f'{{"reason":"issue {i}"}}') for i in range(3)]
-        options = dict(available_tool_names={"report_issue"}, metrics={})
-        first = select_fresh_tool_calls(run, calls[:2], **options)
-        self.assertEqual(calls[:1], first)
-        select_tool_calls_for_run(first, run).reserve(run)
-        self.assertFalse(select_fresh_tool_calls(run, calls[2:], **options))
-        self.assertEqual(2, options["metrics"]["duplicate_tool_call_count"])
-        self.assertEqual(["1", "2"], [m["tool_call_id"] for m in run.messages])
+        first = plan_tool_batch(run, calls[:2], {"report_issue"})
+        self.assertEqual((calls[0],), first.executable)
+        first.reserve(run)
+        second = plan_tool_batch(run, calls[2:], {"report_issue"})
+        self.assertFalse(second.executable)
+        self.assertEqual([(calls[1], "duplicate_tool_call_count"), (calls[2], "duplicate_tool_call_count")],
+                         [(call, metric) for call, _, metric in first.rejected + second.rejected])
 
     def test_rejected_ambiguous_payload_does_not_block_a_valid_correction(self):
         run = AgentRun(messages=[])
         ambiguous = LLMToolCall("bad", "watchlist", '{"action":"get","action":"reset","finish":true}')
         valid = LLMToolCall("ok", "watchlist", '{"action":"reset","finish":true}')
         duplicate = LLMToolCall("again", "watchlist", '{ "finish": true, "action": "reset" }')
-        select_tool_calls_for_run([ambiguous], run).reserve(run)
-        self.assertEqual([valid], select_fresh_tool_calls(
-            run, [valid, duplicate], available_tool_names={"watchlist"}, metrics={},
-        ))
+        plan_tool_batch(run, [ambiguous], {"watchlist"}).reserve(run)
+        self.assertEqual((valid,), plan_tool_batch(run, [valid, duplicate], {"watchlist"}).executable)
         self.assertNotIn("reset", str(run.tool_attempts))
 
     def test_similar_queries_can_refine_dates_and_subjects(self) -> None:
         run = AgentRun(messages=[])
         first = LLMToolCall(id="one", name="web", arguments='{"query":"NVIDIA earnings 2025"}')
-        select_tool_calls_for_run([first], run).reserve(run)
+        plan_tool_batch(run, [first], {"web"}).reserve(run)
         refinement = LLMToolCall(id="two", name="web", arguments='{"query":"NVIDIA earnings 2026"}')
-        self.assertEqual([refinement], select_fresh_tool_calls(
-            run, [refinement], available_tool_names={"web"}, metrics={},
-        ))
+        self.assertEqual((refinement,), plan_tool_batch(run, [refinement], {"web"}).executable)

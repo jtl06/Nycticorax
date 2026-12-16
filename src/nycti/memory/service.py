@@ -11,18 +11,16 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, delete, desc, func, or_, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nycti.db.models import Memory, UserSettings
+from nycti.db.models import Memory
 from nycti.llm.types import EmbeddingResult, LLMResult, MemoryModel
 from nycti.memory.consolidation import MemoryConsolidator
 from nycti.memory.extractor import MemoryCandidate, MemoryExtractor
-from nycti.memory.filtering import contains_sensitive_pattern, tokenize
 from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
     MemoryKind,
@@ -31,14 +29,10 @@ from nycti.memory.lifecycle import (
     build_memory_retrieval_plan,
     build_subject_key,
     coerce_enum,
-    normalize_predicate,
 )
-from nycti.memory.profile import (
-    clean_profile_markdown,
-    strip_noncaller_profile_lines,
-    strip_sensitive_profile_lines,
-)
-from nycti.memory.queries import MemoryAccess, load_candidates, opted_in, unexpired, valid_at
+from nycti.memory.maintenance import stale_memories
+from nycti.memory.profile import MemoryPreferences, MemoryPromptSettings
+from nycti.memory.queries import MemoryAccess, current_values, load_extraction_keys, unexpired
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.snapshots import MemorySnapshotBlocks, prompt_snapshot
 from nycti.memory.visibility import (
@@ -54,7 +48,6 @@ from nycti.memory.writes import (
     is_sensitive_candidate,
     load_write_targets,
 )
-from nycti.timezones import DEFAULT_TIMEZONE_NAME, resolve_timezone_name
 from nycti.usage import record_usage
 from nycti.timing import elapsed_ms
 
@@ -63,20 +56,11 @@ DURABLE_MEMORY_RETENTION_MULTIPLIER = 2
 _PRIVATE = MemoryVisibility.PRIVATE
 
 
-@dataclass(frozen=True, slots=True)
-class MemoryPromptSettings:
-    user_id: int
-    timezone_name: str
-    memory_enabled: bool
-    personal_profile_md: str
-    market_watchlist: tuple[str, ...] | None
-
-
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class MemoryService:
+class MemoryService(MemoryPreferences):
     def __init__(
         self,
         extractor: MemoryExtractor,
@@ -95,82 +79,6 @@ class MemoryService:
         value = getattr(getattr(self.extractor, "settings", None), name, None)
         return default if value is None else value
 
-    # -- opt-in and per-user settings ----------------------------------------------------
-
-    async def _user_settings(self, session: AsyncSession, user_id: int) -> UserSettings:
-        settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
-        if settings is None:
-            settings = UserSettings(user_id=user_id, memory_enabled=False, timezone_name=DEFAULT_TIMEZONE_NAME)
-            session.add(settings)
-            await session.flush()
-        return settings
-
-    async def is_enabled(self, session: AsyncSession, user_id: int) -> bool:
-        return bool(await session.scalar(select(UserSettings.memory_enabled).where(UserSettings.user_id == user_id)))
-
-    async def get_enabled_user_ids(
-        self, session: AsyncSession, *, user_ids: Iterable[int] | None,
-    ) -> tuple[int, ...]:
-        stmt = select(UserSettings.user_id).where(UserSettings.memory_enabled.is_(True))
-        if user_ids is not None:
-            wanted = tuple(dict.fromkeys(user_ids))
-            if not wanted:
-                return ()
-            stmt = stmt.where(UserSettings.user_id.in_(wanted))
-        return tuple((await session.scalars(stmt)).all())
-
-    async def set_enabled(self, session: AsyncSession, user_id: int, enabled: bool) -> bool:
-        settings = await self._user_settings(session, user_id)
-        settings.memory_enabled = enabled
-        await session.flush()
-        return settings.memory_enabled
-
-    async def get_prompt_settings(self, session: AsyncSession, user_id: int) -> MemoryPromptSettings:
-        """Load prompt-facing user settings with one database lookup."""
-        settings = await self._user_settings(session, user_id)
-        watchlist = settings.market_watchlist
-        return MemoryPromptSettings(
-            user_id=user_id, market_watchlist=tuple(watchlist) if watchlist is not None else None,
-            timezone_name=resolve_timezone_name(settings.timezone_name),
-            memory_enabled=settings.memory_enabled,
-            personal_profile_md=settings.personal_profile_md.strip(),
-        )
-
-    async def get_timezone_name(self, session: AsyncSession, user_id: int) -> str:
-        return (await self.get_prompt_settings(session, user_id)).timezone_name
-
-    async def set_timezone_name(self, session: AsyncSession, user_id: int, timezone_name: str) -> str:
-        settings = await self._user_settings(session, user_id)
-        settings.timezone_name = resolve_timezone_name(timezone_name)
-        await session.flush()
-        return settings.timezone_name
-
-    async def get_personal_profile_md(self, session: AsyncSession, user_id: int) -> str:
-        return (await self.get_prompt_settings(session, user_id)).personal_profile_md
-
-    async def apply_personal_profile_update(
-        self, session: AsyncSession, *, user_id: int, profile_md: str, expected_profile: str | None = None,
-    ) -> bool:
-        """Persist an explicit profile edit after opt-in and optimistic-state checks."""
-        settings = await self._user_settings(session, user_id)
-        if not settings.memory_enabled or (
-            expected_profile is not None and settings.personal_profile_md.strip() != expected_profile.strip()
-        ):
-            return False
-        cleaned = strip_sensitive_profile_lines(strip_noncaller_profile_lines(clean_profile_markdown(profile_md)))
-        if not cleaned:
-            return False
-        settings.personal_profile_md = cleaned
-        await session.flush()
-        return True
-
-    async def clear_personal_profile(self, session: AsyncSession, user_id: int) -> bool:
-        settings = await self._user_settings(session, user_id)
-        had_profile = bool(settings.personal_profile_md.strip())
-        settings.personal_profile_md = ""
-        await session.flush()
-        return had_profile
-
     # -- hybrid recall -------------------------------------------------------------------
 
     async def recall_for_prompt(
@@ -180,18 +88,15 @@ class MemoryService:
         timings: dict[str, int] | None = None, related_user_ids: Iterable[int] = (),
     ) -> tuple[MemorySnapshotBlocks, list[Memory]]:
         """Build the stable profile and query-specific hits from one bounded, authorized read."""
-        settings = settings or await self.get_prompt_settings(session, user_id)
-        if settings.user_id != user_id or not settings.memory_enabled:
+        settings = await self._enabled_prompt_settings(session, user_id, settings)
+        if settings is None:
             return MemorySnapshotBlocks(), []
         now = now or _now()
-        candidates = await load_candidates(
-            session, MemoryAccess(user_id, guild_id), now,
-            include_history=include_history, include_embeddings=bool(query_embedding),
-        )
-        matches = self.retriever.rank(
-            candidates, now=now, query=query.strip(), query_embedding=query_embedding, limit=limit,
+        candidates, matches = await self.retriever.load_ranked(
+            session, MemoryAccess(user_id, guild_id), now=now, query=query.strip() or None,
+            query_embedding=query_embedding, limit=limit, include_history=include_history,
             related_user_ids=related_user_ids,
-        ) if query.strip() else []
+        )
         if matches:
             await session.flush()
 
@@ -261,8 +166,8 @@ class MemoryService:
         self, session: AsyncSession, *, user_id: int, expected: dict[int, str],
     ) -> dict[int, str]:
         """Recheck the owner, exact text and open validity window before sending a batch."""
-        rows = await session.execute(opted_in(select(Memory.id, Memory.summary, Memory.embedding)).where(
-            Memory.id.in_(expected), Memory.user_id == user_id, valid_at(_now()),
+        rows = await session.execute(current_values(_now(), Memory.id, Memory.summary, Memory.embedding).where(
+            Memory.id.in_(expected), Memory.user_id == user_id,
         ))
         # Both SQL NULL and a JSON null represent a missing vector.
         return {key: summary for key, summary, vector in rows if vector is None and expected[key] == summary}
@@ -290,17 +195,7 @@ class MemoryService:
         """Return a few existing attribute names, not values, to link corrections across turns."""
         if not await self.is_enabled(session, user_id):
             return None
-        access = MemoryAccess(user_id, guild_id, frozenset({_PRIVATE, MemoryVisibility.LORE}), private_guild_bound=True)
-        stmt = opted_in(select(Memory.visibility, Memory.predicate)).where(
-            valid_at(_now()), or_(*access.pools()), Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE]),
-        ).order_by(Memory.last_confirmed_at.desc(), Memory.id.desc()).limit(64)
-        keys = dict.fromkeys(
-            f"{scope}:{key}" for scope, key in await session.execute(stmt)
-            if key and not key.startswith(("legacy_", "stock_ticker_interest_", "emoji_meaning_"))
-            and key == normalize_predicate(key, fallback="") and not contains_sensitive_pattern(key.replace("_", " "))
-        )
-        words = set(tokenize(message))
-        return tuple(sorted(keys, key=lambda key: -len(words.intersection(tokenize(key))))[:8])
+        return await load_extraction_keys(session, user_id=user_id, guild_id=guild_id, message=message, now=_now())
 
     async def generate_memory_candidates(
         self, *, current_message: str, recent_context: str, correction_context: bool = False,
@@ -366,7 +261,7 @@ class MemoryService:
         return memory
 
     async def list_memories(self, session: AsyncSession, user_id: int, limit: int = 10) -> list[Memory]:
-        stmt = select(Memory).where(Memory.user_id == user_id).order_by(desc(Memory.created_at)).limit(limit)
+        stmt = select(Memory).where(Memory.user_id == user_id).order_by(Memory.created_at.desc()).limit(limit)
         return list((await session.scalars(stmt)).all())
 
     async def delete_memory(self, session: AsyncSession, user_id: int, memory_id: int) -> bool:
@@ -384,8 +279,8 @@ class MemoryService:
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
         settings: MemoryPromptSettings | None = None,
     ) -> ActiveMarketWatchlist:
-        settings = settings or await self.get_prompt_settings(session, user_id)
-        if settings.user_id != user_id or not settings.memory_enabled:
+        settings = await self._enabled_prompt_settings(session, user_id, settings)
+        if settings is None:
             return ActiveMarketWatchlist()
         return await resolve_watchlist(
             session, user_id=user_id, guild_id=guild_id, explicit=settings.market_watchlist, now=now,
@@ -397,51 +292,15 @@ class MemoryService:
         self, session: AsyncSession, *, now: datetime, never_retrieved_older_than_days: int,
         stale_retrieved_older_than_days: int,
     ) -> int:
-        never_retrieved_days = max(never_retrieved_older_than_days, 1)
-        stale_retrieved_days = max(stale_retrieved_older_than_days, 1)
-        activity_at = func.coalesce(Memory.last_confirmed_at, Memory.updated_at, Memory.created_at)
-
-        def aged_out(multiplier: int) -> Any:
-            """Unused rows past the creation window, or retrieved rows past the stale window."""
-            created_cutoff = now - timedelta(days=never_retrieved_days * multiplier)
-            retrieved_cutoff = now - timedelta(days=stale_retrieved_days * multiplier)
-            return or_(
-                and_(
-                    Memory.times_retrieved <= 0,
-                    Memory.last_retrieved_at.is_(None),
-                    activity_at < created_cutoff,
-                ),
-                and_(
-                    Memory.last_retrieved_at.is_not(None),
-                    Memory.last_retrieved_at < retrieved_cutoff,
-                    activity_at < retrieved_cutoff,
-                ),
-            )
-
-        durable = or_(
-            and_(
-                Memory.memory_kind.in_([MemoryKind.FACT.value, MemoryKind.LORE.value, MemoryKind.SUMMARY.value]),
-                Memory.category.not_in(["plan", "routine"]),
-            ),
-            func.coalesce(Memory.reinforcement_count, 1) >= 2,
-        )
         await session.execute(
             update(Memory)
             .where(Memory.status == ACTIVE_MEMORY_STATUS, ~unexpired(now))
             .values(status=MemoryStatus.EXPIRED.value, updated_at=now)
         )
-        result = await session.execute(delete(Memory).where(or_(
-            and_(
-                Memory.status != ACTIVE_MEMORY_STATUS,
-                func.coalesce(Memory.updated_at, Memory.created_at) < now - timedelta(days=stale_retrieved_days),
-            ),
-            and_(
-                Memory.status == ACTIVE_MEMORY_STATUS,
-                or_(
-                    and_(durable, aged_out(DURABLE_MEMORY_RETENTION_MULTIPLIER)),
-                    and_(~durable, aged_out(1)),
-                ),
-            ),
+        result = await session.execute(delete(Memory).where(stale_memories(
+            now, durable_multiplier=DURABLE_MEMORY_RETENTION_MULTIPLIER,
+            never_retrieved_days=never_retrieved_older_than_days,
+            stale_retrieved_days=stale_retrieved_older_than_days,
         )))
         return int(getattr(result, "rowcount", 0) or 0)
 

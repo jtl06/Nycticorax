@@ -13,7 +13,8 @@ from nycti.chat.context import (
 from nycti.chat.context_session import prepare_chat_context
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentReply, AnswerProfile, EvidenceMode, IsolatedUserData, RequestScope, WriteReceipts
+from nycti.chat.contracts import AgentReply, AnswerProfile, EvidenceMode
+from nycti.chat.tool_io import IsolatedUserData, RequestScope, WriteReceipts
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
 from nycti.config import Settings

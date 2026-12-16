@@ -55,14 +55,29 @@ class MemoryRetriever:
         """Rank the requester-visible candidates; only selected rows record a retrieval."""
         owners = None if owner_user_ids is None else tuple(dict.fromkeys(int(owner) for owner in owner_user_ids))
         access = MemoryAccess(requester_user_id, guild_id, normalize_visibility_scopes(visibility_scopes), owners)
-        now = datetime.now(timezone.utc)
-        memories = await load_candidates(
-            session, access, now, include_history=include_history,
-            include_embeddings=bool(query_embedding),
+        _, selected = await self.load_ranked(
+            session, access, now=datetime.now(timezone.utc), query=query.strip(), query_embedding=query_embedding,
+            limit=limit, include_history=include_history,
         )
-        selected = self.rank(memories, now=now, query=query.strip(), query_embedding=query_embedding, limit=limit)
         await session.flush()
         return selected
+
+    async def load_ranked(
+        self, session: AsyncSession, access: MemoryAccess, *, now: datetime, query: str | None,
+        query_embedding: list[float] | None, limit: int | None, include_history: bool,
+        related_user_ids: Iterable[int] = (),
+    ) -> tuple[list[Memory], list[Memory]]:
+        """Load once for both ranking and snapshots. Snapshot-only reads don't record retrievals."""
+        memories = await load_candidates(
+            session, access, now, include_history=include_history, include_embeddings=bool(query_embedding),
+        )
+        if query is None:
+            return memories, []
+        selected = self.rank(
+            memories, now=now, query=query, query_embedding=query_embedding, limit=limit,
+            related_user_ids=related_user_ids,
+        )
+        return memories, selected
 
     def rank(
         self, memories: list[Memory], *, now: datetime, query: str,

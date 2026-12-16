@@ -26,6 +26,7 @@ from nycti.memory.lifecycle import (
     normalize_memory_operation,
     normalize_predicate,
     normalize_related_entities,
+    valid_working_ttl,
 )
 
 MAX_FACTS_PER_MESSAGE = 3
@@ -132,246 +133,196 @@ class MemoryExtractor:
                 )},
             ],
         )
-        payload = parse_json_object_payload(result.text)
-        if (not payload or not coerce_json_bool(payload.get("should_store"))
-                or coerce_json_bool(payload.get("contains_sensitive")) is not False):
-            return [], result
-
-        facts = payload.get("facts", [payload])
-        if not isinstance(facts, list) or not 1 <= len(facts) <= MAX_FACTS_PER_MESSAGE:
-            return [], result
-        author_text = " ".join(current_message.split())
-        temporary = has_explicit_working_memory_directive(author_text)
-        accepted: dict[tuple[MemoryVisibility, str], MemoryCandidate] = {}
-        for fact in facts:
-            if not isinstance(fact, dict):
-                continue
-            if ("contains_sensitive" in fact and coerce_json_bool(fact["contains_sensitive"]) is not False
-                    or "should_store" in fact and coerce_json_bool(fact["should_store"]) is not True):
-                continue
-            evidence = fact.get("evidence", author_text if fact is payload else "")
-            if not isinstance(evidence, str):
-                continue
-            clause = " ".join(evidence.split())
-            if not clause or clause not in author_text:
-                continue
-            # Never authorize sharing or retraction from a neighboring assertion.
-            if (len(facts) > 1 and clause == author_text) or re.search(r"[.!?;]\s+\S", clause):
-                continue
-            if temporary and not has_explicit_working_memory_directive(clause):
-                continue
-            correction = correction_context and len(facts) == 1
-            if should_skip_memory_extraction(clause, correction_context=correction)[0]:
-                continue
-            for candidate in self._classify_fact(fact, clause, recent_context, correction):
-                accepted.setdefault((candidate.suggested_visibility, candidate.predicate), candidate)
-        return list(accepted.values())[:MAX_CANDIDATES_PER_MESSAGE], result
-
-    def _classify_fact(
-        self, payload: dict[str, object], current_message: str, recent_context: str, correction_context: bool,
-    ) -> list[MemoryCandidate]:
-        category = str(payload.get("category", "")).strip().lower()
-        memory = payload.get("memory", "")
-        if not isinstance(memory, str):
-            return []
-        summary = re.sub(r"\s+", " ", memory.strip())
-        confidence = model_confidence(payload.get("confidence"))
-        raw_tags = payload.get("tags", [])
-        if confidence is None or not isinstance(raw_tags, list):
-            return []
-        tags = [tag.strip().lower() for tag in raw_tags if isinstance(tag, str) and tag.strip()]
-        requested_visibility = str(payload.get("visibility", MemoryVisibility.PRIVATE.value)).strip().lower()
-        if (
-            requested_visibility == MemoryVisibility.LORE.value
-            and category == "lore"
-            and (
-                has_guild_lore_signal(current_message)
-                or correction_context
-            )
-        ):
-            suggested_visibility = MemoryVisibility.LORE
-        elif (
-            requested_visibility == MemoryVisibility.GUILD_SHARED.value
-            and category in {"preference", "project"}
-            and has_guild_shared_configuration_signal(current_message)
-        ):
-            suggested_visibility = MemoryVisibility.GUILD_SHARED
-        else:
-            suggested_visibility = MemoryVisibility.PRIVATE
-        memory_kind = normalize_memory_kind(payload.get("memory_kind"), category=category)
-        operation = normalize_memory_operation(payload.get("operation"))
-        if operation is MemoryOperation.RETRACT and (
-            not has_memory_retraction_signal(current_message) or bool(summary)
-        ):
-            return []
-        temporary = has_explicit_working_memory_directive(current_message)
-        if temporary and operation is MemoryOperation.UPSERT:
-            if suggested_visibility is not MemoryVisibility.PRIVATE:
-                return []
-            memory_kind = MemoryKind.WORKING
-        elif suggested_visibility is MemoryVisibility.LORE:
-            memory_kind = MemoryKind.LORE
-        elif memory_kind is MemoryKind.WORKING and operation is MemoryOperation.UPSERT:
-            memory_kind = MemoryKind.FACT
-        predicate = normalize_predicate(
-            payload.get("predicate"),
-            fallback=(tags[0] if tags else summary),
+        candidates = _extract_candidates(
+            parse_json_object_payload(result.text), current_message, recent_context,
+            correction_context=correction_context, threshold=self.settings.memory_confidence_threshold,
         )
-        object_text = re.sub(
-            r"\s+",
-            " ",
-            str(payload.get("value", "") or summary).strip(),
-        )[:MAX_MEMORY_VALUE_CHARS]
-        related_entities = normalize_related_entities(payload.get("related_entities"))
-        ttl_days = self._coerce_ttl_days(payload.get("ttl_days"))
-        if memory_kind is not MemoryKind.WORKING:
-            ttl_days = None
-        elif ttl_days is None and operation is MemoryOperation.UPSERT:
-            return []
-        if (
-            category not in ALLOWED_MEMORY_CATEGORIES
-            or confidence < self.settings.memory_confidence_threshold
-            or (not summary and operation is not MemoryOperation.RETRACT)
-            or contains_transient_memory_pattern(summary)
-        ):
-            return []
+        return candidates, result
 
-        excerpt = current_message.strip()
-        if len(excerpt) > MAX_MEMORY_SOURCE_EXCERPT_CHARS:
-            excerpt = f"{excerpt[: MAX_MEMORY_SOURCE_EXCERPT_CHARS - 3]}..."
 
-        if correction_context and "corrected" not in tags:
-            tags.insert(0, "corrected")
-        tags = _label_lore_tags(
-            tags,
-            category=category,
-            visibility=suggested_visibility,
-            current_message=current_message,
+def _extract_candidates(
+    payload: dict[str, object] | None, message: str, recent_context: str, *,
+    correction_context: bool, threshold: float,
+) -> list[MemoryCandidate]:
+    """One model judgment per message, independent evidence and policy per fact."""
+    if (not payload or coerce_json_bool(payload.get("should_store")) is not True
+            or coerce_json_bool(payload.get("contains_sensitive")) is not False):
+        return []
+    facts = payload.get("facts", [payload])
+    if not isinstance(facts, list) or not 1 <= len(facts) <= MAX_FACTS_PER_MESSAGE:
+        return []
+
+    author_text = " ".join(message.split())
+    temporary = has_explicit_working_memory_directive(author_text)
+    multiple = len(facts) > 1
+    correction = correction_context and not multiple
+    accepted: dict[tuple[MemoryVisibility, str], MemoryCandidate] = {}
+    for fact in facts:
+        if not isinstance(fact, dict):
+            continue
+        # Only the original single-object format may omit an evidence span.
+        evidence = fact.get("evidence", author_text if fact is payload else "")
+        clause = _author_clause(evidence, author_text, multiple=multiple, correction=correction)
+        if not clause:
+            continue
+        short_lived = has_explicit_working_memory_directive(clause)
+        if temporary and not short_lived:
+            continue
+        candidate = _candidate(fact, clause, correction=correction, threshold=threshold, temporary=short_lived)
+        if candidate is None:
+            continue
+        for item in _expand(candidate, fact, clause, recent_context):
+            accepted.setdefault((item.suggested_visibility, item.predicate), item)
+    return list(accepted.values())[:MAX_CANDIDATES_PER_MESSAGE]
+
+
+def _author_clause(
+    evidence: object, author_text: str, *, multiple: bool, correction: bool,
+) -> str | None:
+    """A neighboring assertion cannot authorize sharing or retraction."""
+    if not isinstance(evidence, str):
+        return None
+    clause = " ".join(evidence.split())
+    if not clause or clause not in author_text or (multiple and clause == author_text):
+        return None
+    if re.search(r"[.!?;]\s+\S", clause):
+        return None
+    if should_skip_memory_extraction(clause, correction_context=correction)[0]:
+        return None
+    return clause
+
+
+def _visibility(requested: object, category: str, clause: str, correction: bool) -> MemoryVisibility:
+    scope = str(requested).strip().lower()
+    if scope == MemoryVisibility.LORE and category == "lore" and (correction or has_guild_lore_signal(clause)):
+        return MemoryVisibility.LORE
+    if (scope == MemoryVisibility.GUILD_SHARED and category in {"preference", "project"}
+            and has_guild_shared_configuration_signal(clause)):
+        return MemoryVisibility.GUILD_SHARED
+    return MemoryVisibility.PRIVATE
+
+
+def _candidate(
+    fact: dict[str, object], clause: str, *, correction: bool, threshold: float, temporary: bool,
+) -> MemoryCandidate | None:
+    if (coerce_json_bool(fact.get("should_store", True)) is not True
+            or coerce_json_bool(fact.get("contains_sensitive", False)) is not False):
+        return None
+    category = str(fact.get("category", "")).strip().lower()
+    confidence = model_confidence(fact.get("confidence"))
+    if category not in ALLOWED_MEMORY_CATEGORIES or confidence is None or confidence < threshold:
+        return None
+    memory, raw_tags = fact.get("memory", ""), fact.get("tags", [])
+    if not isinstance(memory, str) or not isinstance(raw_tags, list):
+        return None
+    summary = " ".join(memory.split())
+    if contains_transient_memory_pattern(summary):
+        return None
+
+    visibility = _visibility(fact.get("visibility"), category, clause, correction)
+    operation = normalize_memory_operation(fact.get("operation"))
+    if operation is MemoryOperation.RETRACT and (summary or not has_memory_retraction_signal(clause)):
+        return None
+    if operation is MemoryOperation.UPSERT and not summary:
+        return None
+    lifetime = _fact_lifetime(fact, category, visibility, operation, temporary)
+    if lifetime is None:
+        return None
+    kind, ttl = lifetime
+
+    tags = [tag.strip().lower() for tag in raw_tags if isinstance(tag, str) and tag.strip()]
+    predicate = normalize_predicate(fact.get("predicate"), fallback=tags[0] if tags else summary)
+    if correction and "corrected" not in tags:
+        tags.insert(0, "corrected")
+    if visibility is MemoryVisibility.LORE:
+        _label_lore_tags(tags, clause)
+    excerpt = clause
+    if len(excerpt) > MAX_MEMORY_SOURCE_EXCERPT_CHARS:
+        excerpt = f"{excerpt[:MAX_MEMORY_SOURCE_EXCERPT_CHARS - 3]}..."
+    return MemoryCandidate(
+        summary=summary[:MAX_MEMORY_SUMMARY_CHARS], category=category, confidence=confidence,
+        tags=[tag[:MAX_MEMORY_TAG_CHARS] for tag in tags[:MAX_MEMORY_TAGS]],
+        source_excerpt=excerpt, suggested_visibility=visibility, memory_kind=kind, operation=operation,
+        predicate=predicate, object_text=" ".join(str(fact.get("value") or summary).split())[:MAX_MEMORY_VALUE_CHARS],
+        related_entities=normalize_related_entities(fact.get("related_entities")), ttl_days=ttl,
+    )
+
+
+def _fact_lifetime(
+    fact: dict[str, object], category: str, visibility: MemoryVisibility, operation: MemoryOperation, temporary: bool,
+) -> tuple[MemoryKind, int | None] | None:
+    """Only explicit temporary writes need a TTL. Retractions target the original kind."""
+    kind = normalize_memory_kind(fact.get("memory_kind"), category=category)
+    if operation is MemoryOperation.UPSERT:
+        if not temporary:
+            return (MemoryKind.FACT if kind is MemoryKind.WORKING else kind), None
+        if visibility is not MemoryVisibility.PRIVATE:
+            return None
+        kind = MemoryKind.WORKING
+    if kind is not MemoryKind.WORKING:
+        return kind, None
+    try:
+        days = int(str(fact.get("ttl_days")))
+    except ValueError:
+        days = 0
+    if valid_working_ttl(days):
+        return kind, days
+    return (kind, None) if operation is MemoryOperation.RETRACT else None
+
+
+def _expand(
+    candidate: MemoryCandidate, fact: dict[str, object], clause: str, recent_context: str,
+) -> list[MemoryCandidate]:
+    """Typed claims replace the generic candidate, even if validation rejects them."""
+    emoji = str(fact.get("emoji_name") or "").strip()
+    if emoji:
+        return _emoji_meaning(candidate, emoji, clause)
+    symbols = fact.get("ticker_symbols")
+    if isinstance(symbols, list) and symbols:
+        return _ticker_interests(candidate, symbols, clause, recent_context)
+    return [candidate]
+
+
+def _emoji_meaning(candidate: MemoryCandidate, raw_name: str, clause: str) -> list[MemoryCandidate]:
+    name = _normalize_emoji_name(raw_name)
+    if (not name or candidate.suggested_visibility is not MemoryVisibility.LORE
+            or not has_emoji_meaning_signal(clause) or not _message_mentions_emoji(clause, name)):
+        return []
+    alias = f":{name}:"
+    summary = candidate.summary
+    if alias.casefold() not in summary.casefold():
+        summary = f"{alias} {summary}"
+    tags = list(dict.fromkeys(["emoji", "emoji_meaning", name.casefold(), *candidate.tags]))
+    return [replace(
+        candidate, summary=summary[:MAX_MEMORY_SUMMARY_CHARS], tags=tags[:MAX_MEMORY_TAGS],
+        predicate=normalize_predicate(f"emoji_meaning_{name}", fallback="emoji_meaning"),
+    )]
+
+
+def _ticker_interests(
+    candidate: MemoryCandidate, raw_symbols: list[object], clause: str, recent_context: str,
+) -> list[MemoryCandidate]:
+    if (candidate.category != "preference" or candidate.memory_kind is not MemoryKind.FACT
+            or candidate.suggested_visibility not in {MemoryVisibility.PRIVATE, MemoryVisibility.GUILD_SHARED}):
+        return []
+    shared = candidate.suggested_visibility is MemoryVisibility.GUILD_SHARED
+    interests: dict[str, MemoryCandidate] = {}
+    for raw_symbol in raw_symbols:
+        symbol = str(raw_symbol).strip().removeprefix("$").upper()
+        if symbol in interests or not TICKER_SYMBOL_RE.fullmatch(symbol) or not mentions_ticker(clause, symbol):
+            continue
+        if _ambiguous_with_context_speaker(current_message=clause, recent_context=recent_context, symbol=symbol):
+            continue
+        predicate, summary = ticker_fact(symbol, shared=shared)
+        interests[symbol] = replace(
+            candidate, predicate=predicate, object_text=symbol,
+            summary="" if candidate.operation is MemoryOperation.RETRACT else summary,
+            tags=["stock", "ticker", "shared_watchlist" if shared else "watchlist", symbol.casefold()],
+            related_entities=normalize_related_entities([symbol]),
         )
-        candidate = MemoryCandidate(
-            summary=summary[:MAX_MEMORY_SUMMARY_CHARS],
-            category=category,
-            confidence=confidence,
-            tags=[tag[:MAX_MEMORY_TAG_CHARS] for tag in tags[:MAX_MEMORY_TAGS]],
-            source_excerpt=excerpt,
-            suggested_visibility=suggested_visibility,
-            memory_kind=memory_kind,
-            operation=operation,
-            predicate=predicate,
-            object_text=object_text,
-            related_entities=related_entities,
-            ttl_days=ttl_days,
-        )
-        # Typed emoji/ticker expansions replace the generic candidate when their payload key is present.
-        specialized = self._emoji_meaning_candidates(
-            payload=payload, candidate=candidate, current_message=current_message,
-        )
-        if specialized is None:
-            specialized = self._ticker_interest_candidates(
-                payload=payload,
-                candidate=candidate,
-                current_message=current_message,
-                recent_context=recent_context,
-            )
-        return [candidate] if specialized is None else specialized
-
-    @staticmethod
-    def _emoji_meaning_candidates(
-        *,
-        payload: dict[str, object],
-        candidate: MemoryCandidate,
-        current_message: str,
-    ) -> list[MemoryCandidate] | None:
-        raw_name = str(payload.get("emoji_name", "") or "").strip()
-        if not raw_name:
-            return None
-        name = _normalize_emoji_name(raw_name)
-        if (
-            name is None
-            or not has_emoji_meaning_signal(current_message)
-            or not _message_mentions_emoji(current_message, name)
-            or candidate.category != "lore"
-            or candidate.suggested_visibility is not MemoryVisibility.LORE
-        ):
-            return []
-
-        alias = f":{name}:"
-        summary = candidate.summary
-        if alias.casefold() not in summary.casefold():
-            summary = f"{alias} {summary}"
-        tags = list(
-            dict.fromkeys(
-                ["emoji", "emoji_meaning", name.casefold(), *candidate.tags]
-            )
-        )[:MAX_MEMORY_TAGS]
-        return [
-            replace(
-                candidate,
-                summary=summary[:MAX_MEMORY_SUMMARY_CHARS],
-                tags=tags,
-                memory_kind=MemoryKind.LORE,
-                predicate=normalize_predicate(
-                    f"emoji_meaning_{name}",
-                    fallback="emoji_meaning",
-                ),
-            )
-        ]
-
-    @staticmethod
-    def _ticker_interest_candidates(
-        *,
-        payload: dict[str, object],
-        candidate: MemoryCandidate,
-        current_message: str,
-        recent_context: str,
-    ) -> list[MemoryCandidate] | None:
-        raw_symbols = payload.get("ticker_symbols")
-        if not isinstance(raw_symbols, list) or not raw_symbols:
-            return None
-        if (
-            candidate.category != "preference"
-            or candidate.memory_kind is not MemoryKind.FACT
-            or candidate.suggested_visibility
-            not in {MemoryVisibility.PRIVATE, MemoryVisibility.GUILD_SHARED}
-        ):
-            return []
-        shared = candidate.suggested_visibility is MemoryVisibility.GUILD_SHARED
-
-        symbols: list[str] = []
-        for raw_symbol in raw_symbols:
-            symbol = str(raw_symbol).strip().removeprefix("$").upper()
-            if (
-                TICKER_SYMBOL_RE.fullmatch(symbol)
-                and symbol not in symbols
-                and mentions_ticker(current_message, symbol)
-                and not _ambiguous_with_context_speaker(
-                    current_message=current_message, recent_context=recent_context, symbol=symbol,
-                )
-            ):
-                symbols.append(symbol)
-            if len(symbols) >= MAX_CANDIDATES_PER_MESSAGE:
-                break
-
-        interests: list[MemoryCandidate] = []
-        for symbol in symbols:
-            predicate, summary = ticker_fact(symbol, shared=shared)
-            interests.append(replace(
-                candidate, predicate=predicate, object_text=symbol,
-                summary="" if candidate.operation is MemoryOperation.RETRACT else summary,
-                tags=["stock", "ticker", "shared_watchlist" if shared else "watchlist", symbol.casefold()],
-                related_entities=normalize_related_entities([symbol]),
-            ))
-        return interests
-
-    @staticmethod
-    def _coerce_ttl_days(value: object) -> int | None:
-        if isinstance(value, bool):
-            return None
-        try:
-            parsed = int(str(value))
-        except (TypeError, ValueError):
-            return None
-        return parsed if 1 <= parsed <= 30 else None
+        if len(interests) >= MAX_CANDIDATES_PER_MESSAGE:
+            break
+    return list(interests.values())
 
 
 def _normalize_emoji_name(value: str) -> str | None:
@@ -389,15 +340,7 @@ def _message_mentions_emoji(message: str, name: str) -> bool:
     ) is not None
 
 
-def _label_lore_tags(
-    tags: list[str],
-    *,
-    category: str,
-    visibility: MemoryVisibility,
-    current_message: str,
-) -> list[str]:
-    if category != "lore" or visibility is not MemoryVisibility.LORE:
-        return tags
+def _label_lore_tags(tags: list[str], current_message: str) -> None:
     subtype = ""
     if has_emoji_meaning_signal(current_message):
         subtype = "emoji_meaning"
@@ -409,7 +352,6 @@ def _label_lore_tags(
         subtype = "server_convention"
     if subtype and subtype not in tags:
         tags.insert(0, subtype)
-    return tags
 
 
 def _ambiguous_with_context_speaker(

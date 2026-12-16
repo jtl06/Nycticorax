@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-16 - Memory, emoji controls and tool batches
+- Share recall logic across prompt context and memory search. Check each fact against its own evidence and bind profile settings to the requesting member.
+- Apply emoji controls to the original source even after a restart. Recheck eligibility, image approval and pin controls after downloads before rotating a slot.
+- Separate tool and reply contracts from mutable run state. Plan authorized calls and budget skips together, charging only scheduled attempts and matching receipts to the exact request.
+
 ## 2026-12-16 - SQLite startup
 - Install SQLAlchemy 2.0 with its async dependencies so clean deployments can start without the retired browser package.
 

@@ -20,14 +20,8 @@ from nycti.chat.orchestrator_support import (
     increment_metric,
     quote_verification_prompt_for_price_answer,
 )
-from nycti.chat.run_state import (
-    AgentBudget, AgentOutputBudget,
-    AgentReply,
-    AgentRun,
-    AgentStep,
-    CorrectionKind,
-    StopReason,
-)
+from nycti.chat.contracts import AgentBudget, AgentOutputBudget, AgentReply, AgentStep, StopReason
+from nycti.chat.run_state import AgentRun, CorrectionKind
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
 from nycti.chat.tool_flow import ToolSession

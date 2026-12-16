@@ -221,6 +221,10 @@ def memory_is_recallable(
     return valid_until is None or as_utc(valid_until) > current
 
 
+def valid_working_ttl(days: object) -> TypeGuard[int]:
+    return type(days) is int and 1 <= days <= 30
+
+
 def valid_source_ids(ids: object) -> TypeGuard[list[int] | tuple[int, ...]]:
     return (
         isinstance(ids, (list, tuple)) and 2 <= len(ids) <= 12

@@ -12,7 +12,8 @@ import discord
 
 from nycti.request_control import RequestCancelled
 from nycti.agent import AgentRequest
-from nycti.chat.run_state import AgentReply, RequestScope
+from nycti.chat.contracts import AgentReply
+from nycti.chat.tool_io import RequestScope
 from nycti.chat.evidence import PUBLIC_SOURCE_TOOL_NAMES
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
 from nycti.chat.tools.stock_workflows import MarketReportArguments

@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.actions import ActionService
 from nycti.chat.tools.market_page_client import MarketPageClient
 from nycti.chat.tools.registry import TOOL_SPECS, get_tool_spec

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from nycti.chat.tools.parsing import MemorySearchToolArguments
 
-from nycti.chat.run_state import ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
 
 MAX_MEMORY_TOOL_RESULTS = 12
 MAX_MEMORY_SUMMARY_CHARS = 600

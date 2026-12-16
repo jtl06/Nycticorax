@@ -6,7 +6,7 @@ from importlib.resources import files
 import re
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import AnswerProfile
+from nycti.chat.contracts import AnswerProfile
 
 if TYPE_CHECKING:
     from nycti.chat.context import PreparedChatContext

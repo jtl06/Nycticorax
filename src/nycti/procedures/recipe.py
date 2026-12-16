@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from nycti.chat.run_state import AgentStepRecord
+from nycti.chat.contracts import AgentStepRecord
 
 
 def execution_recipe_from_steps(steps: Iterable[AgentStepRecord]) -> tuple[str, ...]:

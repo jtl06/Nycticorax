@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import logging
 
 from nycti.background_worker import BoundedBackgroundWorker
-from nycti.chat.run_state import AgentReply, AgentStep, StopReason, ToolStatus
+from nycti.chat.contracts import AgentReply, AgentStep, StopReason
+from nycti.chat.tool_io import ToolStatus
 from nycti.procedures.policy import parse_procedure_ids, parse_tool_names
 from nycti.procedures.recipe import execution_recipe_from_steps
 from nycti.procedures.service import ProcedureMemoryService

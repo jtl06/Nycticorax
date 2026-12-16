@@ -13,7 +13,7 @@ from nycti_benchmarks.suite import (
 
 class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_market_report_fixture_receipt_reaches_next_turn(self):
-        from nycti.chat.run_state import RequestScope
+        from nycti.chat.tool_io import RequestScope
         from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
         from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts
         executor = LiveBenchmarkFixtureExecutor(market_watchlist_symbols=("GOOG", "MSFT"))

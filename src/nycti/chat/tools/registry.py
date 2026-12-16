@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Callable, get_type_hints
 
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools import content, handlers, market, memory, research, stock_workflows
 from nycti.chat.tools.schemas import (
     ToolInput,

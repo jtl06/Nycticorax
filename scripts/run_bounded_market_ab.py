@@ -126,7 +126,7 @@ class BudgetTransport(OpenAISDKTransport):
 
 async def run_child(args: argparse.Namespace) -> None:
     from dotenv import dotenv_values
-    from nycti.chat.run_state import EvidenceMode
+    from nycti.chat.contracts import EvidenceMode
     from nycti.config import Settings
     from nycti.runtime import isolated_agent
     from nycti_benchmarks.artifacts import write_reports

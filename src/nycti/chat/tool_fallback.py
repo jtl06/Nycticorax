@@ -1,7 +1,12 @@
 """Recovery must not publish provider packets or a model's attempted echo of them."""
 from __future__ import annotations
 
-from nycti.chat.run_state import AgentRun, ToolStatus
+from typing import TYPE_CHECKING
+
+from nycti.chat.tool_io import ToolStatus
+
+if TYPE_CHECKING:
+    from nycti.chat.run_state import AgentRun
 
 _PACKET_MARKERS = (
     "Twelve Data market quote for:", "Twelve Data price history for:",

@@ -6,8 +6,10 @@ from types import SimpleNamespace
 from tool_fakes import tool_outcome
 from sqlalchemy import select
 from nycti.db.models import ToolCallEvent, UsageEvent
-from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolStatus
-from nycti.chat.run_state import RequestScope
+from nycti.chat.contracts import AgentStep, StopReason
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolStatus
+from nycti.chat.tool_io import RequestScope
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.agent_trace import diagnostic_json, steps_json, tool_fixtures_json
 

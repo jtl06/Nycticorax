@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import Memory, UserSettings
 from nycti.memory.extractor import TICKER_SYMBOL_RE
-from nycti.memory.queries import opted_in, valid_at
+from nycti.memory.queries import current_values
 from nycti.memory.visibility import MemoryVisibility
 
 MAX_WATCHLIST_SYMBOLS = 40
@@ -45,8 +45,8 @@ async def resolve_watchlist(
         Memory.predicate.like("shared_market_report_ticker_%"),
     ))
     rows = (await session.execute(
-        opted_in(select(Memory.user_id, Memory.visibility, Memory.object_text))
-        .where(valid_at(current_time), visible)
+        current_values(current_time, Memory.user_id, Memory.visibility, Memory.object_text)
+        .where(visible)
         .order_by(desc(Memory.last_confirmed_at), desc(Memory.updated_at))
         .limit(MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS)
     )).all()

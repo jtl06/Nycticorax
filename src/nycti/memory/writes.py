@@ -27,6 +27,7 @@ from nycti.memory.lifecycle import (
     build_subject_key,
     close_memory,
     coerce_enum,
+    valid_working_ttl,
 )
 from nycti.memory.queries import (
     active_rows,
@@ -67,7 +68,7 @@ class MemoryWrite:
 
     def expires_at(self, now: datetime) -> datetime | None:
         ttl_days = getattr(self.candidate, "ttl_days", None)
-        if self.kind is MemoryKind.WORKING and type(ttl_days) is int and 1 <= ttl_days <= 30:
+        if self.kind is MemoryKind.WORKING and valid_working_ttl(ttl_days):
             return now + timedelta(days=ttl_days)
         return None
 
@@ -172,18 +173,18 @@ async def invalidate_derivatives(
 ) -> None:
     """Never leave derived text behind when its source is revised or forgotten."""
     # A previously private fact can have historical summaries even after becoming shared.
-    if forget or (source.visibility == _PRIVATE and source.memory_kind in (MemoryKind.FACT, MemoryKind.EPISODE)):
-        summaries = select(Memory).where(
-            Memory.user_id == source.user_id, Memory.memory_kind == MemoryKind.SUMMARY,
-        )
-        if not forget:
-            summaries = summaries.where(Memory.status == MemoryStatus.ACTIVE)
-        for summary in await session.scalars(summaries):
-            if source.id in (summary.source_memory_ids or []):
-                if forget:
-                    await session.delete(summary)
-                else:
-                    close_memory(summary, MemoryStatus.RETRACTED, now)
+    if not forget and (source.visibility != _PRIVATE or source.memory_kind not in (MemoryKind.FACT, MemoryKind.EPISODE)):
+        return
+    summaries = select(Memory).where(Memory.user_id == source.user_id, Memory.memory_kind == MemoryKind.SUMMARY)
+    if not forget:
+        summaries = summaries.where(Memory.status == MemoryStatus.ACTIVE)
+    for summary in await session.scalars(summaries):
+        if source.id not in (summary.source_memory_ids or []):
+            continue
+        if forget:
+            await session.delete(summary)
+        else:
+            close_memory(summary, MemoryStatus.RETRACTED, now)
 
 
 async def apply_memory_write(

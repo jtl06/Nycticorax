@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock
 
-from nycti.chat.run_state import RequestScope
+from nycti.chat.tool_io import RequestScope
 from tool_fakes import RecordingTools, ScriptedModel, ScriptedTools, chat_turn, reply_to, tool_call
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator

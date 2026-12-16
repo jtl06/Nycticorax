@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 from nycti.chat.deep_research import DeepResearchConfig, WebResearchService
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.parsing import (
     MEMORY_SCOPES, ChannelContextToolArguments, MemorySearchToolArguments, PythonArguments,
 )

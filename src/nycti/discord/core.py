@@ -7,7 +7,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.chat.run_state import AnswerProfile
+from nycti.chat.contracts import AnswerProfile
 from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild, require_user, respond
 from nycti.discord.live_benchmarks import register_live_benchmark_commands
 from nycti.formatting import format_ping_message

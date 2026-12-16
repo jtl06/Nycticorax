@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -87,21 +88,19 @@ class EmojiLearningTests(DatabaseCase):
         )
 
     async def qualify(self, source="500"):
-        def update(state):
+        async with self.catalog.edit_section(1, "learning") as state:
             state.setdefault("usage", {})[source] = {"messages": 5, "score": 10, "last_used": self.now}
             state.setdefault("meanings", {})[source] = {"meaning": "amusement", "qualified": True}
             state.setdefault("image_safety", {})[source] = {"approved": True, "checked_at": self.now}
-        await self.catalog.update_learning(1, update)
 
     async def seed_pool(self, count=20):
         emojis = [FakeEmoji(1000+i, f"old{i}") for i in range(count)]
         self.guild.fetch_emojis.return_value = emojis
-        def update(state):
+        async with self.catalog.edit_section(1, "learning") as state:
             state["managed"] = {str(100+i): {"id": item.id, "name": item.name, "created_at": self.now-30*DAY}
                                 for i, item in enumerate(emojis)}
             state.setdefault("usage", {}).update({str(100+i): {"score": 1, "last_used": self.now-8*DAY}
                                                    for i in range(count)})
-        await self.catalog.update_learning(1, update)
         return emojis
 
     async def single_slot_pool(self):
@@ -191,15 +190,13 @@ class EmojiLearningTests(DatabaseCase):
 
     async def test_recently_used_and_rotation_cooldown_protect_pool(self):
         old = await self.single_slot_pool()
-        def recent(state):
+        async with self.catalog.edit_section(1, "learning") as state:
             state["usage"]["100"]["last_used"] = self.now
-        await self.catalog.update_learning(1, recent)
         await self.maintain()
         old.delete.assert_not_awaited()
-        def cooldown(state):
+        async with self.catalog.edit_section(1, "learning") as state:
             state["usage"]["100"]["last_used"] = self.now-8*DAY
             state["last_rotation"] = self.now-3600
-        await self.catalog.update_learning(1, cooldown)
         await self.maintain()
         old.delete.assert_not_awaited()
 
@@ -242,6 +239,74 @@ class EmojiLearningTests(DatabaseCase):
             await self.maintain()
         self.guild.create_custom_emoji.assert_not_awaited()
         self.assertIn("100", (await self.catalog.learning_state(1))["managed"])
+
+    async def test_control_after_restart_uses_source_id_of_import(self):
+        await self.catalog.record_import(1, 500, 1234)
+        restarted = EmojiCatalog(self.database)
+        await restarted.control(1, 1234, "pin")
+        self.assertEqual((await restarted.learning_state(1))["flags"], {"500": {"pinned": True}})
+
+    async def test_block_during_download_prevents_delete_and_upload(self):
+        old = await self.single_slot_pool()
+
+        async def download(_):
+            await self.catalog.control(1, 500, "block")
+            return b"PNG"
+
+        with patch("nycti.discord.emoji_pool.fetch_emoji_image", side_effect=download):
+            await self.maintain()
+        old.delete.assert_not_awaited()
+        self.guild.create_custom_emoji.assert_not_awaited()
+
+    async def test_lost_eligibility_during_download_prevents_rotation_and_reservation(self):
+        old = await self.single_slot_pool()
+        for section in ("usage", "image_safety"):
+            with self.subTest(section=section):
+                await self.qualify()
+
+                async def download(_):
+                    async with self.catalog.edit_section(1, "learning") as state:
+                        state[section].pop("500")
+                    return b"PNG"
+
+                with patch("nycti.discord.emoji_pool.fetch_emoji_image", side_effect=download) as fetch:
+                    await self.maintain()
+                fetch.assert_awaited_once()
+                old.delete.assert_not_awaited()
+                self.guild.create_custom_emoji.assert_not_awaited()
+                self.assertEqual(set((await self.catalog.learning_state(1))["managed"]), {"100"})
+
+    async def test_cancelled_delete_keeps_slot_and_releases_locks(self):
+        old = await self.single_slot_pool()
+        old.delete.side_effect = asyncio.CancelledError
+        with self.pool_image(), self.assertRaises(asyncio.CancelledError):
+            await self.maintain()
+        self.assertFalse(self.bot._emoji_import_lock.locked())
+        self.assertFalse(self.catalog._lock.locked())
+        self.assertEqual(set((await self.catalog.learning_state(1))["managed"]), {"100"})
+        self.guild.create_custom_emoji.assert_not_awaited()
+
+    async def test_legacy_count_and_safety_expiry_match_at_both_import_checks(self):
+        await self.qualify()
+        state = await self.catalog.learning_state(1)
+        with patch("nycti.emoji_learning.time.time", return_value=self.now + 7 * DAY), self.pool_image(), patch(
+            "nycti.emoji_learning.assess_emoji", new_callable=AsyncMock,
+        ) as assess:
+            await self.learner.try_import(self.guild, self.emoji, 500, state)
+            assess.assert_not_awaited()
+        self.guild.create_custom_emoji.assert_awaited_once()
+
+        other = ObservedEmoji(501, "other")
+        await self.qualify("501")
+        expired = self.now + 7 * DAY + 1
+        with self.pool_image() as fetch:
+            await maintain_emoji_pool(self.bot, self.guild, other, now=expired)
+            fetch.assert_not_awaited()
+        self.guild.create_custom_emoji.assert_awaited_once()
+        with patch("nycti.emoji_learning.time.time", return_value=expired), self.learning_io() as (assess, pool):
+            await self.learner.try_import(self.guild, other, 501, await self.catalog.learning_state(1))
+            assess.assert_awaited_once()
+            pool.assert_awaited_once()
 
     async def test_popular_newcomers_cannot_overfill_twenty_slots(self):
         existing = []
@@ -320,6 +385,21 @@ class EmojiLearningTests(DatabaseCase):
         self.assertTrue(state["image_safety"]["500"]["approved"])
         self.assertNotIn("500", state.get("meanings", {}))
 
+    async def test_forget_during_inference_wins_over_model_result(self):
+        self.settings.emoji_auto_import_limit = 0
+
+        async def infer(*args, **kwargs):
+            await self.catalog.control(1, 500, "forget_meaning")
+            return {"meaning": "amusement", "confidence": .99}
+
+        with self.learning_io(AsyncMock(side_effect=infer)) as (assess, _):
+            for i in range(5):
+                await self.learner.run(self.job(i))
+            assess.assert_awaited_once()
+        state = await self.catalog.learning_state(1)
+        self.assertNotIn("500", state["meanings"])
+        self.assertTrue(state["flags"]["500"]["meaning_disabled"])
+
     async def test_restart_retains_progress_for_two_use_import(self):
         await self.learner.run(self.job(0, user=1, text="[emoji]"))
         await self.learner.close()
@@ -369,7 +449,8 @@ class EmojiLearningTests(DatabaseCase):
 
     async def test_meaning_does_not_bypass_rejected_safety(self):
         await self.qualify()
-        await self.catalog.update_learning(1, lambda state: state["image_safety"].clear())
+        async with self.catalog.edit_section(1, "learning") as state:
+            state["image_safety"].clear()
         await self.maintain()
         self.guild.create_custom_emoji.assert_not_awaited()
 

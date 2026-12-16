@@ -15,7 +15,7 @@ from nycti.chat.deep_research import (
     MAX_REDUCTION_INPUT_CHARS,
 )
 from nycti.chat.research_evidence import evidence_excerpt, extracted_content, normalize_sources
-from nycti.chat.run_state import RequestScope, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tools.parsing import DeepResearchToolArguments
 from nycti.chat.tools.research import deep_research
 from nycti.tavily.models import TavilyExtractResult, TavilySearchResponse, TavilySearchResult

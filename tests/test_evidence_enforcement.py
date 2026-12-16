@@ -10,16 +10,9 @@ from nycti.chat.evidence_enforcement import (
     prepare_answer_for_delivery,
     request_answer_repair,
 )
-from nycti.chat.run_state import (
-    AgentBudget,
-    AgentRun,
-    AnswerPlan,
-    AnswerProfile,
-    CorrectionKind,
-    EvidenceMode,
-    ToolOutcome,
-    ToolStatus,
-)
+from nycti.chat.contracts import AgentBudget, AnswerPlan, AnswerProfile, EvidenceMode
+from nycti.chat.run_state import AgentRun, CorrectionKind
+from nycti.chat.tool_io import ToolOutcome, ToolStatus
 from nycti.chat.tool_fallback import fallback_text
 
 

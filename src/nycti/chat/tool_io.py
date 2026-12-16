@@ -1,0 +1,102 @@
+"""Caller-owned context and tool results. Handlers never need the mutable agent run."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Coroutine
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from nycti.chat.action_confirmation import ActionProposal
+    from nycti.llm.tool_calls import LLMToolCall
+    from nycti.llm.types import LLMUsage
+    from nycti.market_models import MarketReceipt
+
+
+class ToolStatus(StrEnum):
+    OK = "ok"
+    EMPTY = "empty"
+    ERROR = "error"
+
+
+@dataclass(slots=True)
+class ToolExecutionResult:
+    content: str
+    status: ToolStatus
+    metrics: dict[str, int | str] = field(default_factory=dict)
+    provenance: tuple[str, ...] = ()
+    retryable: bool = False
+    direct_reply: str = ""
+    terminal: bool = False
+    report: MarketReceipt | None = None
+    feedback_logged: bool = False
+    proposal: ActionProposal | None = None
+    fallback_reply: str = ""  # Optional user-facing copy; content is for the model only.
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutcome:
+    """Bind a handler's complete return value to the exact call that produced it."""
+    call: LLMToolCall
+    result: ToolExecutionResult
+    latency_ms: int = 0
+
+    def model_content(self) -> str:
+        return self.result.content.strip() or f"{self.call.name} returned no usable result."
+
+
+@dataclass(slots=True, repr=False)
+class WriteReceipts:
+    """Shared only with the caller of this request, including when delivery is interrupted."""
+    latest: ToolExecutionResult | None = None
+
+    @property
+    def uncertain(self) -> bool:
+        return self.latest is not None and self.latest.status == ToolStatus.ERROR
+
+    async def commit(
+        self, operation: Coroutine[Any, Any, None], receipt: ToolExecutionResult, *, unverified: str,
+    ) -> None:
+        # A database worker may already be committing when /cancel arrives. Only
+        # settle the in-flight commit; never shield a new edit or the whole batch.
+        self.latest = ToolExecutionResult(unverified, ToolStatus.ERROR, direct_reply=unverified, terminal=True)
+        task = asyncio.create_task(operation)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait_for(task, timeout=1.0)
+            except Exception:
+                pass  # Keep the conservative receipt if completion is ambiguous.
+            else:
+                self.latest = receipt
+            raise
+        self.latest = receipt
+
+    def interrupted(self, notice: str) -> str:
+        return f"{notice}\n{self.latest.direct_reply}" if self.latest else notice
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class IsolatedUserData:
+    """Use only the supplied user data; never fill missing fields from persistent storage."""
+
+    watchlist: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RequestScope:
+    """Trusted caller identity, separate from model arguments and permissions."""
+
+    user_id: int
+    guild_id: int | None = None
+    channel_id: int | None = None
+    source_message_id: int | None = None
+    isolated: IsolatedUserData | None = None
+    as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
+    writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)
+    # Nested calls must be accounted even if the outer tool is cancelled before returning a receipt.
+    usage_records: list[LLMUsage] = field(default_factory=list, repr=False, compare=False)
+    work_deadline: float | None = field(default=None, repr=False, compare=False)

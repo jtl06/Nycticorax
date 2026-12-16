@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from nycti.chat.run_state import RequestScope
+from nycti.chat.tool_io import RequestScope
 from nycti.chat.action_confirmation import ActionConfirmationError
 from nycti.chat.tools.content import (
     python,

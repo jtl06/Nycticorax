@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
-from nycti.chat.tool_budget import select_tool_calls_for_run
+from nycti.chat.tool_plan import plan_tool_batch
 from nycti.llm.tool_calls import LLMToolCall
 from tool_fakes import tool_outcome
 from nycti.chat.routing_metrics import ROUTING_TELEMETRY_SCHEMA, record_runtime_routing_metrics
@@ -14,7 +14,9 @@ from nycti_benchmarks.routing import (
     load_routing_corpus,
     observe_static_routes,
 )
-from nycti.chat.run_state import AgentBudget, AgentRun, RequestScope, EvidenceMode, ToolStatus
+from nycti.chat.contracts import AgentBudget, EvidenceMode
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.execution_plan import Conversation, constrain_answer_plan_to_runtime, resolve_execution_plan
 from nycti.chat.tool_eligibility import select_answer_plan
 
@@ -130,7 +132,7 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
             provenance=("https://example.com/result",),
         )
         run = AgentRun(messages=[], answer_plan=plan, evidence_mode=EvidenceMode.CITED)
-        select_tool_calls_for_run([outcome.call], run).reserve(run)
+        plan_tool_batch(run, [outcome.call], {outcome.call.name}).reserve(run)
         run.record_outcome(outcome)
         metrics: dict[str, int | str] = {}
 
@@ -173,7 +175,7 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         runtime_names = plan.eligible_tool_names - {"web"}
         plan = constrain_answer_plan_to_runtime(plan, runtime_names)
         run = AgentRun(messages=[], answer_plan=plan)
-        select_tool_calls_for_run([LLMToolCall("1", "memory_search", "{}")], run).reserve(run)
+        plan_tool_batch(run, [LLMToolCall("1", "memory_search", "{}")], {"memory_search"}).reserve(run)
         metrics: dict[str, int | str] = {}
 
         record_runtime_routing_metrics(metrics, run=run, answer_text="A stale answer.")
@@ -199,7 +201,7 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         scores: dict[EvidenceMode, int | str] = {}
         for mode in (EvidenceMode.INTERNAL, EvidenceMode.CITED):
             run = AgentRun(messages=[], answer_plan=plan, evidence_mode=mode)
-            select_tool_calls_for_run([outcome.call], run).reserve(run)
+            plan_tool_batch(run, [outcome.call], {outcome.call.name}).reserve(run)
             run.record_outcome(outcome)
             metrics: dict[str, int | str] = {}
             record_runtime_routing_metrics(metrics, run=run, answer_text="Supported claim.")

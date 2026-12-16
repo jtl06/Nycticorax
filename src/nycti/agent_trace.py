@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nycti.chat.orchestrator_support import first_result_line, increment_metric
-from nycti.chat.run_state import AgentRun, AgentStep, AgentStepRecord, ToolOutcome, ToolStatus
+from nycti.chat.contracts import AgentStep, AgentStepRecord
+from nycti.chat.tool_io import ToolOutcome, ToolStatus
+from nycti.llm.payloads import parse_json_object_payload
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
+
+if TYPE_CHECKING:
+    from nycti.chat.run_state import AgentRun
 
 # Shared allowlist for persisted step rows and the diagnostic step payload.
 STEP_FIELDS = (
@@ -15,6 +20,19 @@ STEP_FIELDS = (
     "latency_ms", "prompt_tokens", "completion_tokens", "total_tokens", "details",
 )
 _TRACE_TURN_NAMES = {"chat_reply_final": "chat_final", "chat_reply_continuation": "chat_continuation"}
+
+
+def argument_field_names(tool_name: str, arguments: str) -> tuple[str, ...]:
+    """Only schema keys are safe: an unrecognized JSON key can itself contain user data."""
+    from nycti.chat.tools.registry import get_tool_spec
+
+    spec = get_tool_spec(tool_name)
+    if spec is None:
+        return ()
+    payload = parse_json_object_payload(arguments, strict=True)
+    if payload is None:
+        return ()
+    return tuple(sorted(arg.name for arg in spec.inputs.arguments() if arg.name in payload)[:12])
 
 
 def project_step(step: AgentStepRecord, metrics: dict[str, int | str]) -> None:
@@ -82,7 +100,6 @@ def project_completion(run: AgentRun, answer_text: str) -> dict[str, object]:
             metrics["agent_final_failure_reason"] = run.final_failure_reason
         if rendered := render_trace(run):
             metrics["agent_trace"] = rendered
-    run.step = AgentStep.DONE
     return {
         "correction_categories": categories,
         "tool_budget": {"cost_units": run.tool_cost_units, "deep_research_calls": run.deep_research_calls},

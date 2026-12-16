@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 from nycti.agent import Agent
 from nycti.chat.context import PreparedChatContext
 from nycti.formatting import format_current_datetime_context
-from nycti.chat.run_state import EvidenceMode, IsolatedUserData, RequestScope
+from nycti.chat.contracts import EvidenceMode
+from nycti.chat.tool_io import IsolatedUserData, RequestScope
 from nycti.replay import ReplayRequest, benchmark_actor_id
 from nycti_benchmarks.contracts import (
     LIVE_BENCHMARK_FIXTURE_NOW,

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from time import perf_counter
 
-from nycti.chat.run_state import ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
 from nycti.chat.tools.history import HistoryResult, execute_history
 from nycti.chat.tools.parsing import AnnualPerformanceToolArguments, PriceHistoryToolArguments, QuoteArguments
 from nycti.market_data import market_batch, research_quote

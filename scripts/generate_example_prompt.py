@@ -8,7 +8,8 @@ from pathlib import Path
 from nycti.replay import benchmark_actor_id
 from nycti.chat.context import PreparedChatContext
 from nycti.chat.execution_plan import Conversation, resolve_execution_plan
-from nycti.chat.run_state import AgentBudget, RequestScope
+from nycti.chat.contracts import AgentBudget
+from nycti.chat.tool_io import RequestScope
 from nycti.chat.tools.registry import TOOL_SPECS, build_chat_tools
 from nycti.config import Settings
 from nycti.formatting import format_current_datetime_context

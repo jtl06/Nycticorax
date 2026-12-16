@@ -4,7 +4,8 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from nycti.chat.run_state import AgentRun, ToolExecutionResult, ToolOutcome, ToolStatus
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolExecutionResult, ToolOutcome, ToolStatus
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage

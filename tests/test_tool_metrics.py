@@ -4,7 +4,8 @@ import unittest
 
 from tool_fakes import tool_outcome
 from nycti.chat.loop_messages import append_tool_outcomes
-from nycti.chat.run_state import AgentRun, ToolStatus
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolStatus
 
 
 class ToolMetricAggregationTests(unittest.TestCase):

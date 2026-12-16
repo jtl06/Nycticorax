@@ -4,7 +4,7 @@ import asyncio
 from types import SimpleNamespace
 import unittest
 
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tool_runner import ToolBatchTimeout, ToolRunner
 from tool_fakes import tool_call as _call
 

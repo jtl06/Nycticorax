@@ -7,7 +7,7 @@ import time
 from typing import Protocol
 
 from nycti.chat.evidence import tool_provenance
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolOutcome, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolOutcome, ToolStatus
 from nycti.chat.tools.registry import Schedule, get_tool_spec, tool_schedule
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.timing import elapsed_ms

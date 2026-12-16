@@ -251,6 +251,19 @@ class MemoryLifecycleDatabaseTests(DatabaseCase):
             (settings.timezone_name, settings.memory_enabled, settings.personal_profile_md),
         )
 
+    async def test_prompt_settings_cannot_authorize_another_member(self) -> None:
+        service = _service()
+        async with self.sessions() as session:
+            session.add(UserSettings(user_id=1, memory_enabled=True, market_watchlist=["AMD"]))
+            session.add(_lore("Shared keyboard guide"))
+            await session.flush()
+            settings = await service.get_prompt_settings(session, 1)
+            snapshot, hits = await service.recall_for_prompt(
+                session, user_id=2, guild_id=10, query="keyboard", settings=settings,
+            )
+            watchlist = await service.get_active_market_watchlist(session, user_id=2, guild_id=10, settings=settings)
+            self.assertEqual(("", [], ()), (snapshot.rendered, hits, watchlist.symbols))
+
     async def test_snapshot_view_is_scoped_current_and_opted_in(self) -> None:
         service = _service()
         now = datetime.now(timezone.utc)
@@ -568,6 +581,26 @@ class MemoryLifecycleDatabaseTests(DatabaseCase):
             self.assertEqual(1, updated)
             self.assertIsNone((await session.get(Memory, memory.id)).embedding)
             self.assertEqual([float(second.id)], (await session.get(Memory, second.id)).embedding)
+
+    async def test_embedding_batch_rechecks_owner_expiry_and_length(self) -> None:
+        service = _service(embedding_model="fixture")
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
+            mine = await self._put(service, session, _candidate("Helix"))
+            other = await self._put(service, session, _candidate("Helix"), user_id=2)
+            assert mine is not None and other is not None
+            targets = await service.embedding_targets(
+                session, user_id=1, expected={mine.id: mine.summary, other.id: other.summary},
+            )
+            self.assertEqual({mine.id: mine.summary}, targets)
+            self.assertEqual(0, await service.attach_memory_embeddings(
+                session, user_id=1, targets=targets, embeddings=[[0.1], [0.2]],
+            ))
+            mine.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await session.flush()
+            self.assertEqual(0, await service.attach_memory_embeddings(
+                session, user_id=1, targets=targets, embeddings=[[0.1]],
+            ))
 
     async def test_same_fact_reinforces_then_changed_value_supersedes(self) -> None:
         service = _service()

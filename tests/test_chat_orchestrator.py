@@ -19,16 +19,9 @@ from tool_fakes import (
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.orchestrator_support import looks_structurally_incomplete_answer
-from nycti.chat.run_state import (
-    AgentBudget,
-    AgentRun,
-    AnswerProfile,
-    CorrectionKind, EvidenceMode,
-    RequestScope,
-    StopReason,
-    ToolExecutionResult,
-    ToolStatus,
-)
+from nycti.chat.contracts import AgentBudget, AnswerProfile, EvidenceMode, StopReason
+from nycti.chat.run_state import AgentRun, CorrectionKind
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
 from nycti.chat.tool_eligibility import (
     READ_ONLY_TOOL_NAMES,

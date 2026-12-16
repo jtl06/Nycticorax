@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from nycti.chat.run_state import RequestScope
-from nycti.chat.run_state import ToolStatus
+from nycti.chat.tool_io import RequestScope
+from nycti.chat.tool_io import ToolStatus
 from tool_fakes import offline_executor
 from nycti.chat.tools.market import single_quote
 from nycti.chat.tools.executor import ChatToolExecutor

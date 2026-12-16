@@ -6,12 +6,14 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from tool_fakes import tool_outcome
-from nycti.chat.run_state import RequestScope
+from nycti.chat.tool_io import RequestScope
 from nycti.agent import AgentRequest
 from nycti.replay import ReplayRequest
 from nycti_benchmarks.discord_context import build_isolated_benchmark_context
 from nycti.chat.tools.market import MarketResult
-from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolStatus
+from nycti.chat.contracts import AgentStep, StopReason
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolStatus
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.llm.responses_adapter import build_responses_request

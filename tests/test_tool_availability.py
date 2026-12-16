@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from tool_fakes import offline_executor
-from nycti.chat.run_state import IsolatedUserData, RequestScope, ToolStatus
+from nycti.chat.tool_io import IsolatedUserData, RequestScope, ToolStatus
 from nycti.chat.tools.executor import ChatToolExecutor
 
 # Tools that need a server channel/request message; they vanish from user-only scopes.

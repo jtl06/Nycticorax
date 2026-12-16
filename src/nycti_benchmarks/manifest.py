@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping
 
-from nycti.chat.run_state import ToolStatus
+from nycti.chat.tool_io import ToolStatus
 from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.yahoo.models import YahooMarketSnapshot
 from nycti_benchmarks.contracts import (

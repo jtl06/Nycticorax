@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, load_only
 
@@ -38,6 +39,35 @@ _MARKET_SCOPE_RE = re.compile(
     re.IGNORECASE,
 )
 _TICKER_STOPWORDS = frozenset("AI API CEO ETF FUTURE INCLUDE MARKET REPORT STOCK TICKER USD".split())
+
+
+def stale_memories(
+    now: datetime, *, durable_multiplier: int, never_retrieved_days: int, stale_retrieved_days: int,
+) -> Any:
+    """Closed rows age from their last change. Durable active facts get a longer window."""
+    activity = func.coalesce(Memory.last_confirmed_at, Memory.updated_at, Memory.created_at)
+    never = timedelta(days=max(never_retrieved_days, 1))
+    stale = timedelta(days=max(stale_retrieved_days, 1))
+
+    def aged_out(multiplier: int) -> Any:
+        cutoff = now - stale * multiplier
+        return or_(
+            and_(Memory.times_retrieved <= 0, Memory.last_retrieved_at.is_(None), activity < now - never * multiplier),
+            and_(Memory.last_retrieved_at.is_not(None), Memory.last_retrieved_at < cutoff, activity < cutoff),
+        )
+
+    durable = or_(
+        and_(Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE, MemoryKind.SUMMARY]),
+             Memory.category.not_in(["plan", "routine"])),
+        func.coalesce(Memory.reinforcement_count, 1) >= 2,
+    )
+    return or_(
+        and_(Memory.status != ACTIVE_MEMORY_STATUS, func.coalesce(Memory.updated_at, Memory.created_at) < now - stale),
+        and_(Memory.status == ACTIVE_MEMORY_STATUS, or_(
+            and_(durable, aged_out(durable_multiplier)),
+            and_(~durable, aged_out(1)),
+        )),
+    )
 
 
 async def scrub_sensitive_memory(session: AsyncSession, now: datetime) -> dict[str, int]:

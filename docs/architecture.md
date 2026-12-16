@@ -15,19 +15,22 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    knows about Discord interactions, progress edits and message IDs for delivery.
 3. [Agent](../src/nycti/agent.py) prepares context and images, then hands a
    `Conversation` to the [orchestrator](../src/nycti/chat/orchestrator.py).
-   `RequestScope` carries the caller identity; model arguments cannot set it.
+   [RequestScope](../src/nycti/chat/tool_io.py) carries the caller identity and
+   write receipts. Handlers receive this scope, not the mutable run.
    [Execution planning](../src/nycti/chat/execution_plan.py) intersects the profile,
    configured tools and any caller restrictions before the first model turn.
    `ExecutionPlan.initial_messages` and the [prompt builders](../src/nycti/prompts.py)
    also generate the local example. Put stable tool guidance on its schema, not in another prompt.
 4. A per-request `AgentRun` holds the deadline, budget, conversation and evidence.
-   [ToolSession](../src/nycti/chat/tool_flow.py) charges each authorized attempt
-   before dispatch. Only a unique matching receipt proves success. A failed read
+   The [batch plan](../src/nycti/chat/tool_plan.py) separates disallowed and
+   duplicate calls from budget skips without changing the conversation.
+   [ToolSession](../src/nycti/chat/tool_flow.py) records skips and charges only
+   scheduled attempts before dispatch. Only a unique matching receipt proves success. A failed read
    marked retryable may be requested once more; writes cannot be replayed.
    [ToolRunner](../src/nycti/chat/tool_runner.py) overlaps independent work. A report
    waits for watchlist edits; a failed edit must not silently quote the old list.
    A complete report and its save receipt can finish together without a second model turn.
-5. `AgentReply` carries text, usage, sources, typed report receipts and diagnostics.
+5. [AgentReply](../src/nycti/chat/contracts.py) carries text, usage, sources, typed report receipts and diagnostics.
    Buttons and images use the typed result. Only delivered messages get durable
    links for callbacks. [Run summaries](../src/nycti/chat/run_state.py) freeze at completion,
    before background logging. Never use diagnostics as permission to act.
@@ -46,7 +49,7 @@ to [the registry](../src/nycti/chat/tools/registry.py).
 3. Register one `ToolSpec` for availability, policy, cost and timeout. `invoke` checks
    availability and input before dispatch. Use `once_per_run` for single-use tools.
    Wire clients in `runtime.py`. Independent tools run together. Set `strict_json = True`
-   for writes. Use `Schedule.SETTINGS` and [scope.writes.commit](../src/nycti/chat/run_state.py)
+   for writes. Use `Schedule.SETTINGS` and [scope.writes.commit](../src/nycti/chat/tool_io.py)
    for personal edits, `Schedule.AFTER_SETTINGS` for dependent reads. External actions
    still need [server-validated confirmation](../src/nycti/chat/action_confirmation.py).
 4. `content` is model evidence, never a fallback. Set `fallback_reply` only for text
@@ -63,11 +66,16 @@ to [the registry](../src/nycti/chat/tools/registry.py).
   provider attempts. [Client](../src/nycti/llm/client.py) owns quota and fallback
   across endpoints. Depend on `ChatModel` for tool turns, [TextModel](../src/nycti/llm/types.py)
   for summaries and `MemoryModel` for recall. Inject a fake transport in offline tests.
+- **Emoji:** [live learning](../src/nycti/emoji_learning.py) and history backfill
+  share the [catalog](../src/nycti/emoji_catalog.py) and [import policy](../src/nycti/discord/emoji_pool.py).
+  Recheck controls under the catalog lock before rotating a managed slot.
 - **Memory:** [extraction](../src/nycti/memory/extractor.py) checks each fact against
   the current author's words in one background call. Only bounded attribute names,
   not stored values, help it reuse keys. [Writes](../src/nycti/memory/writes.py)
-  recheck opt-in and apply corrections to the contributor's own rows. [Recall](../src/nycti/memory/service.py)
-  ranks [visible rows](../src/nycti/memory/queries.py) once, including mentions.
+  recheck opt-in and apply corrections to the contributor's own rows. Prompt and
+  tool recall share [ranking](../src/nycti/memory/retriever.py) over
+  [visible rows](../src/nycti/memory/queries.py). [Preferences](../src/nycti/memory/profile.py)
+  bind each settings snapshot to its owner.
   The compact user and server views fill in other current facts. Specific server
   conventions use the latest visible confirmation, without rewriting other owners.
   Only explicit history queries can include closed facts. Expired notes stay hidden.

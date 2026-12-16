@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from nycti.chat.run_state import RequestScope, AgentRun, ToolStatus
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
 from tool_fakes import tool_outcome, offline_executor
 from nycti.chat.tools.parsing import PriceHistoryToolArguments
@@ -14,7 +15,7 @@ from nycti.chat.tools.history import execute_history
 from tool_fakes import ScriptedTools
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentBudget
+from nycti.chat.contracts import AgentBudget
 from nycti.config import Settings
 from nycti.llm.types import LLMChatTurn, LLMUsage
 from nycti.twelvedata.client import TwelveDataClient

@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import hashlib
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import EvidenceMode, IsolatedUserData, RequestScope
+from nycti.chat.contracts import EvidenceMode
+from nycti.chat.tool_io import IsolatedUserData, RequestScope
 
 if TYPE_CHECKING:
     from nycti.chat.context import PreparedChatContext

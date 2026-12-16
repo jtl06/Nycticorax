@@ -3,11 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 import re
 
-from nycti.chat.run_state import (
-    AgentBudget,
-    AnswerPlan,
-    AnswerProfile,
-)
+from nycti.chat.contracts import AgentBudget, AnswerPlan, AnswerProfile
 from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.schemas import (
     DEEP_RESEARCH_TOOL_NAME,

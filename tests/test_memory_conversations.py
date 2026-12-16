@@ -89,6 +89,19 @@ class MemoryConversationTests(DatabaseCase):
             hidden.retrieved_memories, hidden.memory_snapshot_block, hidden.mentioned_user_memories_block,
         ))
 
+    async def test_mixed_correction_cannot_borrow_another_clauses_permissions(self):
+        editor = "I prefer Helix."
+        ticker = "I follow AMD."
+        retract = "I no longer use Vim."
+        await self.say(1, f"{editor} {ticker} {retract}",
+                       fact(editor, "editor", "Helix", visibility="guild_shared"),
+                       fact(ticker, "stocks", "Follows NVDA", ticker_symbols=["NVDA"]),
+                       fact(retract, "old_editor", "", operation="retract"), correction=True)
+        async with self.sessions() as db:
+            rows = list(await db.scalars(select(Memory)))
+            self.assertEqual([("private", "Helix")], [(row.visibility, row.summary) for row in rows])
+            self.assertNotIn("corrected", rows[0].tags)
+
     async def test_corrections_use_scoped_keys_and_only_explicit_history_recalls_old_values(self):
         for owner, key, value in [(1, "preferred_editor", "Helix"), (2, "favorite_snack", "apples")]:
             text = f"I prefer {value}."

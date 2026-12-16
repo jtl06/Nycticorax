@@ -11,7 +11,7 @@ from nycti.emoji_catalog import (
     MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, is_public_channel, parse_emoji, trim_oldest,
     use_count,
 )
-from nycti.emoji_learning import emoji_use_key
+from nycti.emoji_learning import MAX_USES_PER_EMOJI, emoji_use_key, learning_enabled
 
 LOGGER = logging.getLogger(__name__)
 BACKFILL_VERSION = 1
@@ -19,7 +19,6 @@ MAX_CHANNELS = 6
 MAX_MESSAGES_PER_CHANNEL = 300
 MAX_REACTION_LOOKUPS = 30
 MAX_REACTORS = 10
-MAX_USES_PER_EMOJI = 64
 
 
 @dataclass
@@ -45,22 +44,45 @@ class EmojiHistory:
     capped: bool = False
     errors: int = 0
 
+    async def collect_message(self, catalog: Any, guild_id: int, channel_id: int, message: Any) -> None:
+        self.messages += 1
+
+        def add(emoji: ObservedEmoji, kind: str, user_id: int) -> None:
+            source = catalog.source_id(guild_id, emoji.id)
+            if source not in self.emojis:
+                if len(self.emojis) >= MAX_OBSERVED:
+                    self.capped = True
+                    return
+                self.emojis[source] = HistoricalEmoji(ObservedEmoji(source, emoji.name, emoji.animated))
+            self.emojis[source].add(kind=kind, message_id=message.id, user_id=user_id,
+                                    timestamp=message.created_at.timestamp())
+
+        if not message.author.bot:
+            for emoji in distinct_emojis(message.content, 4):
+                add(emoji, "message", message.author.id)
+        # Human reactions count even on bot messages. Discord's count includes bots and repeats.
+        for reaction in message.reactions:
+            token = parse_emoji(str(reaction.emoji))
+            if token is None:
+                continue
+            if self.reaction_lookups >= MAX_REACTION_LOOKUPS:
+                self.capped = True
+                break
+            self.reaction_lookups += 1
+            try:
+                async for user in reaction.users(limit=MAX_REACTORS):
+                    if not user.bot:
+                        add(token, "reaction", user.id)
+            except Exception:
+                self.errors += 1
+                LOGGER.warning("Emoji backfill reaction lookup failed guild=%s channel=%s.", guild_id, channel_id)
+
 
 async def collect_emoji_history(bot: Any, guild: Any, *, now: datetime, channels: Any = None) -> EmojiHistory:
     """Keep only bounded emoji metadata; no message bodies or user identities survive the scan."""
     history = EmojiHistory()
     cutoff = now - timedelta(days=7)
     me = await guild.fetch_member(bot.user.id)
-
-    def add(emoji: ObservedEmoji, message: Any, *, kind: str, user_id: int) -> None:
-        source = bot.emoji_catalog.source_id(guild.id, emoji.id)
-        if source not in history.emojis:
-            if len(history.emojis) >= MAX_OBSERVED:
-                history.capped = True
-                return
-            history.emojis[source] = HistoricalEmoji(ObservedEmoji(source, emoji.name, emoji.animated))
-        history.emojis[source].add(kind=kind, message_id=message.id, user_id=user_id,
-                                   timestamp=message.created_at.timestamp())
 
     for channel in channels if channels is not None else guild.text_channels:
         if channel.guild.id != guild.id:
@@ -73,33 +95,12 @@ async def collect_emoji_history(bot: Any, guild: Any, *, now: datetime, channels
             history.capped = True
             break
         history.channels += 1
-        channel_messages = 0
+        before = history.messages
         try:
             async for message in channel.history(limit=MAX_MESSAGES_PER_CHANNEL, after=cutoff, before=now, oldest_first=False):
-                if not cutoff <= message.created_at < now:
-                    continue
-                channel_messages += 1
-                history.messages += 1
-                if not message.author.bot:
-                    for token in distinct_emojis(message.content, 4):
-                        add(token, message, kind="message", user_id=message.author.id)
-                for reaction in message.reactions:
-                    emoji = parse_emoji(str(reaction.emoji))
-                    if emoji is None:
-                        continue
-                    if history.reaction_lookups >= MAX_REACTION_LOOKUPS:
-                        history.capped = True
-                        continue
-                    history.reaction_lookups += 1
-                    try:
-                        # Do not trust reaction.count: it includes bots and lacks dedup identities.
-                        async for user in reaction.users(limit=MAX_REACTORS):
-                            if not user.bot:
-                                add(emoji, message, kind="reaction", user_id=user.id)
-                    except Exception:
-                        history.errors += 1
-                        LOGGER.warning("Emoji backfill reaction lookup failed guild=%s channel=%s.", guild.id, channel.id)
-            if channel_messages >= MAX_MESSAGES_PER_CHANNEL:
+                if cutoff <= message.created_at < now:
+                    await history.collect_message(bot.emoji_catalog, guild.id, channel.id, message)
+            if history.messages - before >= MAX_MESSAGES_PER_CHANNEL:
                 history.capped = True
         except Exception:
             history.errors += 1
@@ -112,7 +113,7 @@ async def merge_emoji_history(catalog: Any, guild_id: int, history: EmojiHistory
     for index in range(0, len(tokens), 20):
         await catalog.observe(guild_id, " ".join(tokens[index:index+20]))
 
-    def merge(state: dict) -> None:
+    async with catalog.edit_section(guild_id, "learning") as state:
         usage = state.setdefault("usage", {})
         for source_id, entry in history.emojis.items():
             if not entry.uses:
@@ -135,7 +136,6 @@ async def merge_emoji_history(catalog: Any, guild_id: int, history: EmojiHistory
                 "history_uses": list(entry.uses),
             }
         trim_oldest(usage, "last_used", keep=state.get("managed", {}))
-    await catalog.update_learning(guild_id, merge)
 
 
 class EmojiHistoryBackfill:
@@ -158,13 +158,31 @@ class EmojiHistoryBackfill:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
 
+    async def _import_popular(self, guild: Any, history: EmojiHistory, now: float) -> int:
+        catalog = self.bot.emoji_catalog
+
+        def uploaded(state: dict) -> int:
+            return sum(bool(item.get("id")) for item in state.get("managed", {}).values())
+
+        initial = await catalog.learning_state(guild.id)
+        usage = initial.get("usage", {})
+        candidates = sorted(history.emojis, key=lambda key: popularity(usage.get(str(key), {}), now), reverse=True)
+        for source in candidates[:20]:
+            state = await catalog.learning_state(guild.id)
+            if emoji_flags(state, str(source)).get("blocked"):
+                continue
+            try:
+                await self.bot._emoji_learner.try_import(guild, history.emojis[source].emoji, source, state)
+            except Exception:
+                LOGGER.exception("Emoji backfill import check failed guild=%s source=%s.", guild.id, source)
+        return max(0, uploaded(await catalog.learning_state(guild.id)) - uploaded(initial))
+
     async def run(self, guild: Any, *, force: bool = False) -> str:
         if self.lock.locked():
             return "An emoji backfill is already running."
         async with self.lock:
             settings = self.bot.settings
-            if (guild.id != settings.discord_guild_id or not settings.emoji_learning_enabled
-                    or not settings.openai_vision_model or not settings.emoji_auto_import_limit):
+            if not learning_enabled(settings, guild.id) or not settings.emoji_auto_import_limit:
                 return "Emoji backfill is disabled by the current guild/learning/import configuration."
             catalog = self.bot.emoji_catalog
             state = await catalog.learning_state(guild.id)
@@ -172,41 +190,31 @@ class EmojiHistoryBackfill:
             if previous.get("version") == BACKFILL_VERSION and previous.get("status") == "complete" and not force:
                 return "The initial seven-day emoji backfill is already complete."
             now = datetime.now(timezone.utc)
-            if now.timestamp() - previous.get("attempted_at", 0) < 3600:
+            attempted_at = now.timestamp()
+            if attempted_at - previous.get("attempted_at", 0) < 3600:
                 return "Emoji backfill is limited to once per hour."
-            await catalog.update_learning(guild.id, lambda data: data.update(backfill={
-                "version": BACKFILL_VERSION, "status": "running", "attempted_at": now.timestamp(),
-            }))
+
+            async def mark(status: str, **stats: int) -> None:
+                async with catalog.edit_section(guild.id, "learning") as learning:
+                    learning["backfill"] = {
+                        "version": BACKFILL_VERSION, "status": status, "attempted_at": attempted_at, **stats,
+                    }
+
+            await mark("running")
             try:
                 history = await asyncio.wait_for(collect_emoji_history(self.bot, guild, now=now), timeout=90)
-                await merge_emoji_history(catalog, guild.id, history, now=now.timestamp())
-                await catalog.update_learning(guild.id, lambda data: data.update(backfill={
-                    "version": BACKFILL_VERSION, "status": "complete" if not history.errors else "partial",
-                    "attempted_at": now.timestamp(), "messages": history.messages, "channels": history.channels,
-                    "emoji_count": len(history.emojis), "capped": history.capped, "errors": history.errors,
-                }))
-                state = await catalog.learning_state(guild.id)
-                candidates = sorted(history.emojis, key=lambda source: popularity(state.get("usage", {}).get(str(source), {}), now.timestamp()), reverse=True)
-                before = sum(bool(item.get("id")) for item in state.get("managed", {}).values())
-                for source in candidates[:20]:
-                    state = await catalog.learning_state(guild.id)
-                    if emoji_flags(state, str(source)).get("blocked"):
-                        continue
-                    try:
-                        await self.bot._emoji_learner.try_import(guild, history.emojis[source].emoji, source, state)
-                    except Exception:
-                        LOGGER.exception("Emoji backfill import check failed guild=%s source=%s.", guild.id, source)
-                state = await catalog.learning_state(guild.id)
-                added = sum(bool(item.get("id")) for item in state.get("managed", {}).values()) - before
+                await merge_emoji_history(catalog, guild.id, history, now=attempted_at)
+                await mark("partial" if history.errors else "complete", messages=history.messages,
+                           channels=history.channels, emoji_count=len(history.emojis),
+                           capped=history.capped, errors=history.errors)
+                added = await self._import_popular(guild, history, attempted_at)
                 result = (f"Scanned {history.messages} recent messages in {history.channels} public channels; "
-                          f"found {len(history.emojis)} emoji IDs, added {max(0, added)} auto-imports. "
+                          f"found {len(history.emojis)} emoji IDs, added {added} auto-imports. "
                           f"Bounded scan: {history.capped}; read errors: {history.errors}. "
                           "Remaining candidates may need more uses, image approval, or daily budget.")
                 LOGGER.info("Emoji backfill guild=%s: %s", guild.id, result)
                 return result
             except Exception:
                 LOGGER.exception("Emoji history backfill failed guild=%s.", guild.id)
-                await catalog.update_learning(guild.id, lambda data: data.update(backfill={
-                    "version": BACKFILL_VERSION, "status": "failed", "attempted_at": now.timestamp(),
-                }))
+                await mark("failed")
                 return "Emoji backfill failed; no history text was stored. Check the logs before retrying."

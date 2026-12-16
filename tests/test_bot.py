@@ -15,7 +15,9 @@ from nycti.llm.payloads import parse_json_object_payload
 from nycti.agent import Agent, AgentRequest
 from nycti.replay import BENCHMARK_USER_ID, ReplayRequest
 from nycti_benchmarks.discord_context import build_isolated_benchmark_context
-from nycti.chat.run_state import AgentReply, AgentRun, AnswerProfile, EvidenceMode, StopReason, ToolStatus
+from nycti.chat.contracts import AgentReply, AnswerProfile, EvidenceMode, StopReason
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolStatus
 from nycti.discord.core import (
     format_runtime_preference_status,
     register_core_commands,

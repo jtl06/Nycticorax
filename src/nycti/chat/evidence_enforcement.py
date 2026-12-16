@@ -9,7 +9,8 @@ from nycti.chat.answer_delivery import normalize_discord_answer
 from nycti.chat.evidence import CitationAudit, EvidenceLedger, strip_evidence_display
 from nycti.chat.loop_messages import append_assistant_tool_call_message
 from nycti.chat.orchestrator_support import increment_metric
-from nycti.chat.run_state import AgentRun, AnswerProfile, CorrectionKind, EvidenceMode
+from nycti.chat.contracts import AnswerProfile, EvidenceMode
+from nycti.chat.run_state import AgentRun, CorrectionKind
 
 if TYPE_CHECKING:
     from nycti.llm.types import LLMChatTurn

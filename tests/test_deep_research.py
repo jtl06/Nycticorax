@@ -5,7 +5,7 @@ from typing import Any, Mapping, NamedTuple
 import unittest
 
 from nycti.chat.deep_research import DeepResearchConfig
-from nycti.chat.run_state import ToolStatus
+from nycti.chat.tool_io import ToolStatus
 from nycti.tavily.models import TavilySearchResult
 from research_fakes import QUESTION, FakeLLM, FakeTavily, make_service, primary_and_commentary
 

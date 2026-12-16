@@ -17,7 +17,7 @@ from tool_fakes import ScriptedModel, chat_turn
 from nycti.chat.orchestrator_support import looks_structurally_incomplete_answer, should_continue_answer
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import RequestScope, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.stock_workflows import parse_market_report, parse_watchlist

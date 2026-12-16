@@ -1,8 +1,13 @@
 """Cheap runtime routing counters. No benchmark data or evaluator is loaded."""
 from __future__ import annotations
 
-from nycti.chat.run_state import AgentRun, AnswerProfile, EvidenceMode
+from typing import TYPE_CHECKING
+
+from nycti.chat.contracts import AnswerProfile, EvidenceMode
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
+
+if TYPE_CHECKING:
+    from nycti.chat.run_state import AgentRun
 
 # Stable names for dashboards and offline observation exports.  The live path
 # records what it can know cheaply; answer-quality scores can also be supplied

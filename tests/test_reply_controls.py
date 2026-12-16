@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 
-from nycti.chat.run_state import ToolStatus
+from nycti.chat.tool_io import ToolStatus
 from tool_fakes import tool_outcome
 import unittest
 from unittest.mock import AsyncMock, patch

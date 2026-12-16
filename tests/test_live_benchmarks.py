@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
-from nycti.chat.run_state import RequestScope, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti_benchmarks.diagnostics import extract_called_tools
 from nycti_benchmarks.suite import (
     DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH,

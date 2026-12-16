@@ -11,7 +11,7 @@ from nycti.chat.tools.parsing import (
     UrlExtractToolArguments, WebSearchToolArguments, YouTubeTranscriptToolArguments,
 )
 
-from nycti.chat.run_state import ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
 from nycti.chat.search_policy import web_search_options_for_query
 from nycti.chat.tools.market_pages import market_page_info
 from nycti.chat.tools.market_page_client import render_market_observation

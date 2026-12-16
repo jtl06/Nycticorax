@@ -5,7 +5,8 @@ from tool_fakes import tool_outcome
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_tool_outcomes
-from nycti.chat.run_state import AgentRun, ToolStatus
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import ToolStatus
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY, build_responses_request
 
 

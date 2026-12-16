@@ -5,7 +5,8 @@ import unittest
 
 from nycti.agent import Agent
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import RequestScope, AgentRun
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import RequestScope
 from nycti.chat.loop_messages import append_tool_outcomes
 from nycti.config import Settings
 from nycti_benchmarks.discord_context import execute_benchmark_case

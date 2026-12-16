@@ -2,12 +2,13 @@ import unittest
 
 from nycti.agent_trace import render_trace
 from nycti.prompts import format_available_tool_guidance
-from nycti.chat.run_state import AgentRun, AgentStep
+from nycti.chat.contracts import AgentStep
+from nycti.chat.run_state import AgentRun
 from nycti.chat.orchestrator_support import (
     extract_ticker_candidates,
     quote_verification_prompt_for_price_answer,
 )
-from nycti.chat.run_state import AnswerProfile
+from nycti.chat.contracts import AnswerProfile
 from nycti.chat.tool_eligibility import (
     READ_ONLY_TOOL_NAMES,
     select_answer_plan,

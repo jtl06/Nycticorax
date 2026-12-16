@@ -6,16 +6,16 @@ from datetime import datetime, timezone
 import logging
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.timezones import as_utc
 from nycti.config import Settings
-from nycti.db.models import AppState, Memory, UserSettings
+from nycti.db.models import AppState, Memory
 from nycti.llm.payloads import coerce_json_bool, parse_json_object_payload
 from nycti.llm.types import LLMResult, TextModel
 from nycti.memory.filtering import contains_sensitive_pattern, contains_transient_memory_pattern
 from nycti.memory.lifecycle import MemoryKind, MemoryStatus, close_memory, normalize_related_entities, valid_source_ids
+from nycti.memory.profile import MemoryPreferences
 from nycti.memory.queries import active_rows, insert_memory, newest, owner_scope, window_open
 from nycti.memory.visibility import MemoryVisibility
 
@@ -74,10 +74,6 @@ def _source_of(memory: Memory) -> MemoryConsolidationSource:
     )
 
 
-async def _enabled(session: AsyncSession, user_id: int) -> bool:
-    return bool(await session.scalar(select(UserSettings.memory_enabled).where(UserSettings.user_id == user_id)))
-
-
 @dataclass(slots=True, repr=False)
 class MemoryConsolidator:
     settings: Settings | None
@@ -86,7 +82,7 @@ class MemoryConsolidator:
     async def prepare(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
     ) -> MemoryConsolidationPlan | None:
-        if not await _enabled(session, user_id):
+        if not await MemoryPreferences.is_enabled(session, user_id):
             return None
         current_time = now or datetime.now(timezone.utc)
         state_key = f"{MEMORY_CONSOLIDATION_STATE_PREFIX}:{user_id}"
@@ -165,7 +161,7 @@ class MemoryConsolidator:
         self, session: AsyncSession, *, plan: MemoryConsolidationPlan,
         decision: MemoryConsolidationDecision | None,
     ) -> Memory | None:
-        if not await _enabled(session, plan.user_id):
+        if not await MemoryPreferences.is_enabled(session, plan.user_id):
             return None
         state = await session.get(AppState, plan.state_key)
         stamp = plan.current_time.astimezone(timezone.utc).isoformat()

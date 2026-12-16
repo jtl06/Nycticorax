@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 import json
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import AgentBudget, AgentOutputBudget, AnswerPlan, AnswerProfile, EvidenceMode, RequestScope
+from nycti.chat.contracts import AgentBudget, AgentOutputBudget, AnswerPlan, AnswerProfile, EvidenceMode
+from nycti.chat.tool_io import RequestScope
 from nycti.chat.tool_eligibility import select_answer_plan
 from nycti.llm.responses_adapter import should_use_responses_api
 from nycti.prompts import format_available_tool_guidance

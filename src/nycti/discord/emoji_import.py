@@ -11,6 +11,13 @@ from nycti.emoji_catalog import ObservedEmoji
 MAX_EMOJI_BYTES = 256 * 1024
 
 
+def emoji_import_lock(bot: Any) -> asyncio.Lock:
+    """Confirmed and managed uploads must serialize against each other."""
+    if not hasattr(bot, "_emoji_import_lock"):
+        bot._emoji_import_lock = asyncio.Lock()
+    return bot._emoji_import_lock
+
+
 def can_create_emoji(member: Any) -> bool:
     permissions = getattr(member, "guild_permissions", None)
     return bool(permissions and (
@@ -51,10 +58,7 @@ async def execute_emoji_import(bot: Any, proposal: ActionProposal) -> str:
         return "Emoji import stopped: the requester can no longer view this channel."
     if not can_create_emoji(member) or not can_create_emoji(me):
         return "Emoji import needs Create Expressions or Manage Expressions for both you and Nycti."
-    # Serialize uploads so two separately confirmed proposals cannot duplicate an asset.
-    if not hasattr(bot, "_emoji_import_lock"):
-        bot._emoji_import_lock = asyncio.Lock()
-    async with bot._emoji_import_lock:
+    async with emoji_import_lock(bot):
         catalog = bot.emoji_catalog
         await catalog.load(guild.id)
         emojis = await guild.fetch_emojis()

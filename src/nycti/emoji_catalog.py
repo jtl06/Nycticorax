@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from itertools import islice
@@ -125,19 +126,19 @@ class EmojiCatalog:
             state = await self._load(guild_id)
             return deepcopy(state.get("learning", {}))
 
-    async def _update(self, guild_id: int, section: str, update: Callable[[dict], Any]) -> Any:
-        """Apply ``update`` to a copy of one state section and persist it only if it changed."""
+    @asynccontextmanager
+    async def edit_section(self, guild_id: int, section: str) -> AsyncIterator[dict]:
+        """Hold the catalog lock, saving the edited copy only on a successful exit."""
         async with self._lock:
             state = await self._load(guild_id)
             current = state.get(section, {})
             value = deepcopy(current)
-            result = update(value)
+            yield value
             if value != current:
                 await self._save(guild_id, {**state, section: value})
-            return result
 
-    async def update_learning(self, guild_id: int, update: Callable[[dict], Any]) -> Any:
-        return await self._update(guild_id, "learning", update)
+    def override_ids(self, guild_id: int) -> set[str]:
+        return set(self._states.get(guild_id, {}).get("overrides", {}).values())
 
     def source_id(self, guild_id: int, emoji_id: int) -> int:
         imports = self._states.get(guild_id, {}).get("imports", {})
@@ -148,9 +149,8 @@ class EmojiCatalog:
         return ObservedEmoji(**item) if item else None
 
     async def control(self, guild_id: int, emoji_id: int, action: str) -> None:
-        source = str(self.source_id(guild_id, emoji_id))
-
-        def update(learning: dict) -> None:
+        async with self.edit_section(guild_id, "learning") as learning:
+            source = str(self.source_id(guild_id, emoji_id))
             flags = learning.setdefault("flags", {})
             if source not in flags and len(flags) >= MAX_OBSERVED:
                 raise ValueError("Emoji control limit reached.")
@@ -162,7 +162,6 @@ class EmojiCatalog:
             elif action == "forget_meaning":
                 learning.setdefault("meanings", {}).pop(source, None)
                 flag["meaning_disabled"] = True
-        await self.update_learning(guild_id, update)
 
     def _learning_hints(self, guild: Any, aliases: dict[str, ObservedEmoji]) -> str:
         state = self._states.get(guild.id, {})
@@ -200,18 +199,16 @@ class EmojiCatalog:
         if not tokens:
             return
 
-        def update(observed: dict) -> None:
+        async with self.edit_section(guild_id, "observed") as observed:
             for emoji in tokens:
                 # First-seen identity cannot be renamed by another user's pasted token.
                 observed.setdefault(str(emoji.id), asdict(emoji))
-            state = self._states[guild_id]
-            pinned = set(state["overrides"].values()) | set(state["imports"])
+            pinned = self.override_ids(guild_id) | set(self._states[guild_id]["imports"])
             for key in list(observed):
                 if len(observed) <= MAX_OBSERVED:
                     break
                 if key not in pinned:
                     del observed[key]
-        await self._update(guild_id, "observed", update)
 
     def replacements(self, guild: Any) -> dict[str, str]:
         return {name: emoji.token for name, emoji in self._aliases(guild).items()}
@@ -258,21 +255,19 @@ class EmojiCatalog:
     async def override(self, guild_id: int, alias: str, emoji: ObservedEmoji | None) -> None:
         alias = emoji_name(alias).casefold()
 
-        def update(overrides: dict) -> None:
+        async with self.edit_section(guild_id, "overrides") as overrides:
             if emoji is None:
                 overrides.pop(alias, None)
             elif alias not in overrides and len(overrides) >= MAX_OVERRIDES:
                 raise ValueError("Emoji override limit reached; delete an old override first.")
             else:
                 overrides[alias] = str(emoji.id)
-        await self._update(guild_id, "overrides", update)
 
     async def record_import(self, guild_id: int, source_id: int, target_id: int) -> None:
-        def update(imports: dict) -> None:
+        async with self.edit_section(guild_id, "imports") as imports:
             imports[str(source_id)] = str(target_id)
             if len(imports) > MAX_OBSERVED:
                 del imports[next(iter(imports))]
-        await self._update(guild_id, "imports", update)
 
     def imported_id(self, guild_id: int, source_id: int) -> int | None:
         value = self._states.get(guild_id, {}).get("imports", {}).get(str(source_id))

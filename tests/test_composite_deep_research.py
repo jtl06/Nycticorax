@@ -11,7 +11,8 @@ from nycti.chat.deep_research_integration import build_web_research_service
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import EvidenceMode, RequestScope, ToolStatus
+from nycti.chat.contracts import EvidenceMode
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
 from nycti.market_research import MarketResult
 from nycti.llm.tool_calls import LLMToolCall

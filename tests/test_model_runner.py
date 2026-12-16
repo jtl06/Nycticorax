@@ -6,9 +6,10 @@ import unittest
 from llm_fakes import chat_completion, make_client, respond, with_fallback
 from nycti.chat.model_runner import call_agent_model
 from nycti.chat.execution_plan import agent_output_budget
-from nycti.chat.run_state import AgentRun, AnswerProfile
+from nycti.chat.contracts import AnswerProfile
+from nycti.chat.run_state import AgentRun
 from nycti.chat.tool_eligibility import select_answer_plan
-from nycti.chat.tool_budget import select_tool_calls_for_run
+from nycti.chat.tool_plan import plan_tool_batch
 from nycti.llm.tool_calls import LLMToolCall
 from tool_fakes import ScriptedModel, chat_turn, reply_to
 
@@ -23,7 +24,7 @@ class ModelRunnerTests(unittest.IsolatedAsyncioTestCase):
                 tool = LLMToolCall("1", "deep_research" if profile == AnswerProfile.DEEP else "web", "{}")
                 for step in ("initial", "attempted", "complete"):
                     if step == "attempted":
-                        select_tool_calls_for_run([tool], run).reserve(run)
+                        plan_tool_batch(run, [tool], {tool.name}).reserve(run)
                     elif step == "complete":
                         run.record_outcome(reply_to(tool, "evidence"))
                     await call_agent_model(

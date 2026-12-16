@@ -14,13 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from nycti.db.models import Memory, UserSettings
-from nycti.memory.filtering import contains_sensitive_pattern
+from nycti.memory.filtering import contains_sensitive_pattern, tokenize
 from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
     HISTORY_STATUSES,
     MemoryKind,
     active_memory_fields,
     memory_is_recallable,
+    normalize_predicate,
 )
 from nycti.memory.visibility import (
     GUILD_VISIBLE_MEMORY_SCOPES,
@@ -179,6 +180,28 @@ def _current_lore(rows: list[Memory]) -> list[Memory]:
             hidden.add(previous.id)
         latest[key] = row
     return [row for row in rows if row.id not in hidden] if hidden else rows
+
+
+def current_values(now: datetime, *columns: Any) -> Any:
+    """Read selected fields only from active rows whose owners still opt in."""
+    return opted_in(select(*columns)).where(valid_at(now))
+
+
+async def load_extraction_keys(
+    session: AsyncSession, *, user_id: int, guild_id: int | None, message: str, now: datetime,
+) -> tuple[str, ...]:
+    """Only current private and lore keys, never values or sensitive identifiers."""
+    access = MemoryAccess(user_id, guild_id, frozenset({_PRIVATE, MemoryVisibility.LORE}), private_guild_bound=True)
+    stmt = current_values(now, Memory.visibility, Memory.predicate).where(
+        or_(*access.pools()), Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE]),
+    ).order_by(Memory.last_confirmed_at.desc(), Memory.id.desc()).limit(64)
+    keys = dict.fromkeys(
+        f"{scope}:{key}" for scope, key in await session.execute(stmt)
+        if key and not key.startswith(("legacy_", "stock_ticker_interest_", "emoji_meaning_"))
+        and key == normalize_predicate(key, fallback="") and not contains_sensitive_pattern(key.replace("_", " "))
+    )
+    words = set(tokenize(message))
+    return tuple(sorted(keys, key=lambda key: -len(words.intersection(tokenize(key))))[:8])
 
 
 async def insert_memory(session: AsyncSession, now: datetime, **fields: Any) -> Memory:

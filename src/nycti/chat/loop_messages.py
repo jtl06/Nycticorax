@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nycti.chat.evidence import compact_tool_content
-from nycti.chat.run_state import AgentRun, ToolOutcome
+from nycti.chat.tool_io import ToolOutcome
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
 
 if TYPE_CHECKING:
+    from nycti.chat.run_state import AgentRun
     from nycti.llm.types import LLMChatTurn
     from nycti.llm.tool_calls import LLMToolCall
 

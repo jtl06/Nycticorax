@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 
 from nycti.chat.action_confirmation import ActionProposal, render_action_proposal_card
-from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.parsing import (
     ChannelMessageToolArguments, IssueArguments, ReminderToolArguments,
 )

@@ -1,7 +1,8 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from db_fakes import DatabaseCase
 
@@ -77,7 +78,8 @@ class EmojiBackfillTests(DatabaseCase):
 
     async def test_private_unreadable_channels_and_other_guild_are_never_read(self):
         channels = [Channel(self.guild, [], public=False), Channel(self.guild, [], readable=False),
-                    Channel(SimpleNamespace(id=2), [])]
+                    Channel(SimpleNamespace(id=2), []), Channel(self.guild, [])]
+        channels[-1].is_private = lambda: True
         self.guild.text_channels = channels
         history = await collect_emoji_history(self.bot, self.guild, now=self.now)
         self.assertEqual(history.channels, 0)
@@ -93,6 +95,34 @@ class EmojiBackfillTests(DatabaseCase):
         self.assertEqual(history.reaction_lookups, 1)
         self.assertTrue(history.capped)
 
+    async def test_failed_reaction_lookup_keeps_other_uses_and_marks_scan_partial(self):
+        failed = SimpleNamespace(emoji=self.emoji.token, users=Mock(side_effect=TimeoutError))
+        good = Reaction(self.emoji.token, [self.human, self.human])
+        self.guild.text_channels = [Channel(self.guild, [self.message(1, reactions=[failed, good])])]
+        with self.assertLogs("nycti.emoji_backfill", level="WARNING"):
+            await self.backfill.run(self.guild)
+        state = await self.catalog.learning_state(1)
+        self.assertEqual(state["backfill"]["status"], "partial")
+        self.assertEqual(state["backfill"]["errors"], 1)
+        self.assertEqual(state["usage"]["500"]["uses"], 2)
+        self.bot._emoji_learner.try_import.assert_awaited_once()
+
+    async def test_cancelled_scan_releases_lock_without_marking_complete(self):
+        started = asyncio.Event()
+
+        async def scan(*args, **kwargs):
+            started.set()
+            await asyncio.Future()
+
+        with patch("nycti.emoji_backfill.collect_emoji_history", new=scan):
+            self.backfill.start(self.guild)
+            await asyncio.wait_for(started.wait(), timeout=2)
+            self.assertIn("already running", await self.backfill.run(self.guild, force=True))
+            await self.backfill.close()
+        self.assertTrue(self.backfill.task.cancelled())
+        self.assertEqual((await self.catalog.learning_state(1))["backfill"]["status"], "running")
+        self.assertIn("once per hour", await self.backfill.run(self.guild))
+
     def sample(self):
         entry = HistoricalEmoji(self.emoji)
         for mid in (10, 20):
@@ -102,10 +132,11 @@ class EmojiBackfillTests(DatabaseCase):
 
     async def test_merge_is_idempotent_and_preserves_newer_live_counts(self):
         history = self.sample()
-        await self.catalog.update_learning(1, lambda state: state.update(usage={"500": {
-            "messages": 1, "uses": 1, "score": 1.0, "last_message": 20,
-            "last_used": (self.now-timedelta(days=2)).timestamp(), "safety_attempt_at": 15,
-        }}))
+        async with self.catalog.edit_section(1, "learning") as state:
+            state["usage"] = {"500": {
+                "messages": 1, "uses": 1, "score": 1.0, "last_message": 20,
+                "last_used": (self.now-timedelta(days=2)).timestamp(), "safety_attempt_at": 15,
+            }}
         await merge_emoji_history(self.catalog, 1, history, now=self.now.timestamp())
         first = await self.catalog.learning_state(1)
         await merge_emoji_history(self.catalog, 1, history, now=self.now.timestamp()+100)
@@ -113,7 +144,8 @@ class EmojiBackfillTests(DatabaseCase):
         self.assertEqual(first["usage"]["500"]["uses"], 3)
         self.assertEqual(first["usage"]["500"]["safety_attempt_at"], 15)
         self.assertNotIn("content", json.dumps(first))
-        await self.catalog.update_learning(1, lambda state: state["usage"]["500"].update(messages=10, uses=11, last_message=99))
+        async with self.catalog.edit_section(1, "learning") as state:
+            state["usage"]["500"].update(messages=10, uses=11, last_message=99)
         await merge_emoji_history(self.catalog, 1, history, now=self.now.timestamp())
         self.assertEqual((await self.catalog.learning_state(1))["usage"]["500"]["uses"], 11)
 

@@ -5,16 +5,10 @@ from types import SimpleNamespace
 import unittest
 
 from tool_fakes import tool_outcome
-from nycti.chat.run_state import (
-    AgentBudget,
-    RequestScope,
-    AgentRun,
-    ToolStatus,
-)
-from nycti.chat.tool_budget import (
-    available_tools_after_budget_skip,
-    select_tool_calls_within_budget,
-)
+from nycti.chat.contracts import AgentBudget
+from nycti.chat.run_state import AgentRun
+from nycti.chat.tool_io import RequestScope, ToolStatus
+from nycti.chat.tool_plan import select_tool_calls_within_budget
 from nycti.chat.tools.parsing import DeepResearchToolArguments
 from nycti.chat.tools.research import deep_research
 from nycti.chat.tools.registry import get_tool_spec
@@ -74,19 +68,11 @@ class DeepResearchBudgetTests(unittest.TestCase):
         )
         self.assertEqual(
             {"web", "quote"},
-            available_tools_after_budget_skip(
-                {"deep_research", "web", "quote"},
-                late,
-                remaining_cost_units=16,
-            ),
+            late.remaining_names({"deep_research", "web", "quote"}, 16),
         )
         self.assertEqual(
             set(),
-            available_tools_after_budget_skip(
-                {"deep_research", "web"},
-                late,
-                remaining_cost_units=0,
-            ),
+            late.remaining_names({"deep_research", "web"}, 0),
         )
 
     def test_invalid_deep_arguments_do_not_consume_the_one_expensive_call_allowance(self) -> None:

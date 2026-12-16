@@ -8,7 +8,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TypeAlias
 
-from nycti.chat.run_state import ToolStatus
+from nycti.chat.tool_io import ToolStatus
 from nycti.yahoo.models import YahooMarketSnapshot
 from nycti_benchmarks.diagnostics import extract_called_tools, extract_successful_tools
 from nycti_benchmarks.regex import LiveBenchmarkRegexGroup

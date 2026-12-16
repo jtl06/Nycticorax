@@ -7,7 +7,7 @@ import typing
 
 from nycti.llm.payloads import parse_json_object_payload
 
-from nycti.chat.run_state import IsolatedUserData, RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import IsolatedUserData, RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.schemas import (
