@@ -1,21 +1,17 @@
-"""Shared slash-command kit plus the core runtime-preference commands."""
+"""Runtime preferences, cancellation and benchmark commands."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from typing import Any
 
 import discord
 from discord import app_commands
 
 from nycti.chat.run_state import AnswerProfile
-from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild_manager
+from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild, require_user, respond
 from nycti.discord.live_benchmarks import register_live_benchmark_commands
-from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER, try_discord_request
 from nycti.formatting import format_ping_message
 from nycti.prompts import get_system_prompt
-
-T = TypeVar("T")
 
 DEPTH_CHOICES = (
     ("Automatic", "auto"),
@@ -29,34 +25,6 @@ OVERLAY_TOGGLES = (
     ("memory", "_memory_debug_enabled_users", "memory debug", "Memory debug"),
     ("thinking", "_thinking_enabled_users", "reasoning summary", "Reasoning summary"),
 )
-
-
-async def respond(interaction: discord.Interaction, content: str) -> bool:
-    """Send one ephemeral command reply unless Discord's outbound cooldown is active."""
-    return await try_discord_request(
-        lambda: interaction.response.send_message(content, ephemeral=True),
-        circuit_breaker=DISCORD_OUTBOUND_CIRCUIT_BREAKER,
-    )
-
-
-async def require_user(interaction: discord.Interaction, *, in_guild: bool = False) -> bool:
-    if interaction.user is not None and (not in_guild or interaction.guild is not None):
-        return True
-    await respond(interaction, SERVER_ONLY_MESSAGE)
-    return False
-
-
-async def in_transaction(bot: Any, operation: Callable[[Any], Awaitable[T]]) -> T:
-    """Run one command write in a short-lived session and commit it."""
-    async with bot.database.session() as session:
-        result = await operation(session)
-        await session.commit()
-    return result
-
-
-async def read_session(bot: Any, operation: Callable[[Any], Awaitable[T]]) -> T:
-    async with bot.database.session() as session:
-        return await operation(session)
 
 
 def set_user_depth_preference(bot: Any, *, user_id: int, mode: str) -> AnswerProfile | None:
@@ -154,7 +122,7 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
     @command(name="cancel_all", description="Cancel all active in-flight prompts.", guild=guild)
     @app_commands.guild_only()
     async def cancel_all(interaction: discord.Interaction) -> None:
-        if not await require_guild_manager(interaction, "cancel all active prompts"):
+        if await require_guild(interaction, manage="cancel all active prompts") is None:
             return
         count = bot._active_requests.cancel_all()
         await respond(interaction, f"Cancelling `{count}` active prompt(s)." if count else "No active prompts to cancel.")
@@ -162,7 +130,7 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
     @command(name="reset", description="Hard reset runtime state for the bot.", guild=guild)
     @app_commands.guild_only()
     async def reset(interaction: discord.Interaction) -> None:
-        if not await require_guild_manager(interaction, "reset bot runtime state"):
+        if await require_guild(interaction, manage="reset bot runtime state") is None:
             return
         count = bot._active_requests.cancel_all()
         for _option, attr, _label, _toggle in OVERLAY_TOGGLES:

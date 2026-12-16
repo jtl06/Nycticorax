@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -10,16 +11,12 @@ from nycti.chat.evidence_enforcement import (
     prepare_answer_for_delivery,
     request_answer_repair,
 )
-from nycti.chat.loop_messages import build_assistant_turn_message, fallback_text
-from nycti.chat.loop_messages import (
-    append_assistant_tool_call_message,
-)
-from nycti.chat.model_runner import ChatModel, call_agent_model
+from nycti.chat.loop_messages import append_assistant_tool_call_message, build_assistant_turn_message
+from nycti.chat.model_runner import call_agent_model
 from nycti.chat.orchestrator_support import (
     join_continuation_parts, should_continue_answer,
-    looks_like_raw_tool_dump, looks_like_tool_call_markup,
+    looks_like_tool_call_markup,
     collect_reasoning,
-    format_available_tool_guidance,
     increment_metric,
     quote_verification_prompt_for_price_answer,
 )
@@ -28,96 +25,76 @@ from nycti.chat.run_state import (
     AgentReply,
     AgentRun,
     AgentStep,
-    AnswerProfile,
-    CorrectionKind, EvidenceMode,
+    CorrectionKind,
     StopReason,
 )
-from nycti.chat.run_telemetry import AgentRunTelemetryWriter, complete_agent_run
+from nycti.chat.run_telemetry import AgentRunTelemetryWriter
+from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
 from nycti.chat.tool_flow import ToolSession
 from nycti.chat.tool_runner import ToolRunner
-from nycti.chat.execution_plan import resolve_execution_plan
+from nycti.chat.execution_plan import Conversation, resolve_execution_plan
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
 if TYPE_CHECKING:
     from nycti.config import Settings
-    from nycti.llm.client import OpenAIClient, LLMChatTurn
+    from nycti.llm.types import ChatModel, LLMChatTurn
 
 
 @dataclass(kw_only=True, repr=False)
 class ChatOrchestrator:
     settings: Settings
-    llm_client: OpenAIClient
+    llm_client: ChatModel
     tool_runner: ToolRunner
     telemetry_writer: AgentRunTelemetryWriter | None = None
     agent_budget: AgentBudget = field(default_factory=AgentBudget)
     foreground_factory: Callable[[], ChatModel] | None = None
 
-    async def run_chat_with_tools(
-        self,
-        *,
-        chat_model: str,
-        messages: list[dict[str, object]],
-        guild_id: int | None,
-        channel_id: int | None,
-        user_id: int,
-        source_message_id: int | None,
-        request_text: str,
-        metrics: dict[str, int | str] | None,
-        request_context_text: str = "",
-        market_watchlist_symbols: tuple[str, ...] = (),
-        required_quote_symbols: tuple[str, ...] = (),
-        tool_runner: ToolRunner | None = None,
-        depth_override: AnswerProfile | str | None = None,
-        request_started_at: float | None = None, evidence_mode: EvidenceMode = EvidenceMode.INTERNAL,
-        progress: ResponseProgressReporter | None = None,
-        tool_allowlist: frozenset[str] | None = None,
+    async def run(
+        self, request: Conversation, *, metrics: dict[str, int | str] | None = None,
+        tool_runner: ToolRunner | None = None, progress: ResponseProgressReporter | None = None,
     ) -> tuple[AgentReply, list[str]]:
-        active_tool_runner = tool_runner or self.tool_runner
+        runner = tool_runner or self.tool_runner
+        scope = request.scope
         plan = resolve_execution_plan(
-            self.settings, request_text=request_text, context_text=request_context_text,
-            guild_id=guild_id, channel_id=channel_id, source_message_id=source_message_id,
-            default_budget=self.agent_budget, depth_override=depth_override, default_model=chat_model,
+            self.settings, request, default_budget=self.agent_budget,
             provider_name=getattr(getattr(self.llm_client, "provider_capabilities", None), "name", ""),
-            tool_runner=active_tool_runner, tool_allowlist=tool_allowlist,
+            available=runner.available_tool_names(scope),
         )
         foreground: ChatModel = self.llm_client
-        if (self.foreground_factory is not None and guild_id is not None
+        if (self.foreground_factory is not None and scope.guild_id is not None
                 and plan.model == self.settings.openai_chat_model and tool_runner is None):
             foreground = self.foreground_factory()
         run = AgentRun(
-            messages=list(messages), metrics=metrics,
-            request_text=request_text,
-            budget=plan.answer.budget,
-            permissions=plan.permissions,
-            answer_plan=plan.answer, evidence_mode=evidence_mode,
-            started_at=request_started_at if request_started_at is not None else time.perf_counter(),
+            messages=plan.initial_messages(request), metrics=metrics, request_text=request.request_text,
+            budget=plan.answer.budget, answer_plan=plan.answer, evidence_mode=request.evidence_mode,
+            started_at=request.request_started_at if request.request_started_at is not None else time.perf_counter(),
         )
-        tools = ToolSession(
-            run=run, runner=active_tool_runner, guild_id=guild_id, channel_id=channel_id,
-            user_id=user_id, source_message_id=source_message_id, progress=progress,
-        )
-        if tools.names:
-            tool_guidance = format_available_tool_guidance(
-                available_tool_names=tools.names, answer_profile=plan.answer.profile,
-                promoted_tool_names=plan.answer.promoted_tool_names,
-                market_watchlist_symbols=market_watchlist_symbols,
-                required_quote_symbols=required_quote_symbols,
-            )
-            run.messages.append({"role": "user", "content": tool_guidance})
+        tools = ToolSession(run=run, runner=runner, scope=scope, progress=progress)
         if metrics is not None:
             plan.record(metrics, tools.schemas)
-            metrics["agent_run_id"] = run.run_id
-            metrics["market_watchlist_symbols"] = ", ".join(market_watchlist_symbols)
-            metrics["required_quote_symbols"] = ", ".join(required_quote_symbols)
+            metrics.update(
+                agent_run_id=run.run_id,
+                market_watchlist_symbols=", ".join(request.market_watchlist_symbols),
+                required_quote_symbols=", ".join(request.required_quote_symbols),
+            )
         engine = TurnEngine(
             run=run, model=plan.model, client=foreground, budget=plan.output, tools=tools,
-            progress=progress, context=request_context_text,
-            watchlist=market_watchlist_symbols, required=required_quote_symbols,
+            progress=progress, request=request,
         )
-        text = await engine.execute()
-        return await complete_agent_run(
-            writer=self.telemetry_writer, run=run, text=text, reasoning=engine.reasoning,
-            guild_id=guild_id, channel_id=channel_id, user_id=user_id,
-        )
+        try:
+            return run.finish(await engine.execute()), engine.reasoning
+        except asyncio.CancelledError:
+            run.stop_reason = StopReason.CANCELLED
+            run.final_status = "cancelled"
+            raise
+        except Exception as exc:
+            run.stop_reason = StopReason.RUNTIME_ERROR
+            run.final_status, run.final_failure_reason = "failed", type(exc).__name__
+            raise
+        finally:
+            if self.telemetry_writer is not None:
+                queued = self.telemetry_writer.submit(run, scope=scope)
+                if metrics is not None:
+                    metrics["agent_telemetry_queued"] = int(queued)
 
 
 class Turn(StrEnum):
@@ -144,112 +121,116 @@ class TurnEngine:
     budget: AgentOutputBudget
     tools: ToolSession
     progress: ResponseProgressReporter | None
-    context: str
-    watchlist: tuple[str, ...]
-    required: tuple[str, ...]
+    request: Conversation
     reasoning: list[str] = field(default_factory=list, init=False)
 
     async def execute(self) -> str:
+        """Only work can loop. Recovery and continuation are bounded, tool-free exits."""
         run = self.run
-        draft = ""
-        messages = run.messages
-        while True:
-            if not draft and run.stop_reason is None:
-                if not run.can_start_model_turn():
-                    run.stop_reason = (StopReason.DEADLINE if run.work_seconds_remaining() <= 0
-                                       else StopReason.MODEL_TURN_BUDGET)
-                elif run.should_finalize_from_evidence():
-                    run.stop_reason = StopReason.FINAL_ANSWER_WINDOW
-            if draft:
-                phase, tokens = Turn.CONTINUE, self.budget.continuation_tokens
-            elif run.stop_reason is not None:
-                phase, tokens = Turn.RECOVER, self.budget.final_tokens
-                await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
-                run.messages.append({"role": "user", "content": _RECOVER})
-            else:
-                phase = Turn.WORK
-                tokens = self.budget.tool_followup_tokens if run.outcomes else self.budget.reply_tokens
-                await advance_response_progress(self.progress, ResponseProgressPhase.MODEL)
-
-            working = phase == Turn.WORK
-            run.step = AgentStep.MODEL if working else AgentStep.FINALIZE
-            remaining = run.work_seconds_remaining() if working else run.final_seconds_remaining()
-            if remaining <= 0:
-                if working:
-                    run.stop_reason = StopReason.DEADLINE
-                    continue
-                return self._deliver(draft or self._failure("no_time_remaining"))
+        while run.stop_reason is None:
+            if not run.can_start_model_turn():
+                run.stop_reason = (StopReason.DEADLINE if run.work_seconds_remaining() <= 0
+                                   else StopReason.MODEL_TURN_BUDGET)
+                break
+            if run.should_finalize_from_evidence():
+                run.stop_reason = StopReason.FINAL_ANSWER_WINDOW
+                break
+            await advance_response_progress(self.progress, ResponseProgressPhase.MODEL)
+            tokens = self.budget.tool_followup_tokens if run.outcomes else self.budget.reply_tokens
             try:
-                turn = await call_agent_model(
-                    llm_client=self.client, run=run, chat_model=self.model, feature=phase.value,
-                    max_tokens=tokens, tools=self.tools.schemas if working else None, timeout_seconds=remaining,
-                    temperature=0.7 if working and not run.outcomes and not run.answer_plan.promoted_tool_names else 0.4,
-                    messages=messages,
-                )
-            except Exception as exc:
-                timeout = isinstance(exc, TimeoutError)
-                if working:
-                    if not timeout:
-                        increment_metric(run.metrics, "agent_provider_error_count")
-                    run.stop_reason = StopReason.DEADLINE if timeout else StopReason.PROVIDER_ERROR
-                    continue
-                if draft:
-                    if not timeout:
-                        increment_metric(run.metrics, "chat_continuation_failure_count")
-                    return self._deliver(draft)
-                reason = "timeout" if timeout else "provider_error"
-                return self._deliver(self._failure(reason, "" if timeout else _summarize_exception(exc)))
+                turn = await self._call(Turn.WORK, tokens, run.messages)
+            except TimeoutError:
+                run.stop_reason = StopReason.DEADLINE
+                break
+            except Exception:
+                increment_metric(run.metrics, "agent_provider_error_count")
+                run.stop_reason = StopReason.PROVIDER_ERROR
+                break
 
-            self.reasoning.extend(collect_reasoning(turn))
-            if working and turn.tool_calls:
-                direct = await self.tools.handle(turn)
-                if direct:
+            if turn.tool_calls:
+                if direct := await self.tools.handle(turn):
                     await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
                     return direct
-                continue
-
-            defect = unusable_answer(turn.text)
-            if draft:
-                increment_metric(run.metrics, "chat_continuation_count")
-                return self._deliver(draft if defect else join_continuation_parts([draft, turn.text]))
-            if working:
-                if defect:
-                    self._correct_empty(turn)
-                    continue
-                if self._repair(turn):
-                    continue
+            elif unusable_answer(turn.text):
+                self._correct_empty(turn)
+            elif not self._repair(turn):
                 run.stop_reason = StopReason.FINAL_TEXT
                 run.final_status = "success"
                 await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
-            elif defect:
-                if defect == "empty":
-                    increment_metric(run.metrics, "chat_empty_final_count")
-                    return self._deliver(self._failure("empty"))
-                return self._deliver(self._failure("raw_output", defect, turn.text))
-            else:
-                run.final_status = "recovered"
+                return await self._finish(turn, tokens)
 
-            if (run.continuations >= run.budget.max_continuations or run.final_seconds_remaining() <= 0
-                    or not should_continue_answer(turn, max_tokens=tokens)):
-                return self._deliver(turn.text)
-            # This optional request never replaces the canonical transcript or discards the draft.
-            draft = turn.text
+        return await self._recover()
+
+    async def _call(self, phase: Turn, tokens: int, messages: list[dict[str, object]]) -> LLMChatTurn:
+        run = self.run
+        working = phase == Turn.WORK
+        run.step = AgentStep.MODEL if working else AgentStep.FINALIZE
+        remaining = run.work_seconds_remaining() if working else run.final_seconds_remaining()
+        if remaining <= 0:
+            raise TimeoutError
+        promoted = run.answer_plan and run.answer_plan.promoted_tool_names
+        turn = await call_agent_model(
+            llm_client=self.client, run=run, chat_model=self.model, feature=phase.value,
+            max_tokens=tokens, tools=self.tools.schemas if working else None, timeout_seconds=remaining,
+            temperature=0.7 if working and not run.outcomes and not promoted else 0.4,
+            messages=messages,
+        )
+        self.reasoning.extend(collect_reasoning(turn))
+        return turn
+
+    async def _recover(self) -> str:
+        run = self.run
+        await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
+        run.messages.append({"role": "user", "content": _RECOVER})
+        if run.final_seconds_remaining() <= 0:
+            return self._failure("no_time_remaining")
+        try:
+            turn = await self._call(Turn.RECOVER, self.budget.final_tokens, run.messages)
+        except TimeoutError:
+            return self._failure("timeout")
+        except Exception as exc:
+            return self._failure("provider_error", _summarize_exception(exc))
+        defect = unusable_answer(turn.text)
+        if defect == "empty":
+            increment_metric(run.metrics, "chat_empty_final_count")
+            return self._failure("empty")
+        if defect:
+            return self._failure("raw_output", defect)
+        run.final_status = "recovered"
+        return await self._finish(turn, self.budget.final_tokens)
+
+    async def _finish(self, turn: LLMChatTurn, tokens: int) -> str:
+        run = self.run
+        draft = turn.text
+        if (run.continuations < run.budget.max_continuations and run.final_seconds_remaining() > 0
+                and should_continue_answer(turn, max_tokens=tokens)):
             run.continuations += 1
             increment_metric(run.metrics, "chat_length_finish_count")
-            messages = [
+            messages: list[dict[str, object]] = [
                 *run.messages, build_assistant_turn_message(turn),
                 {"role": "user", "content": "Continue exactly where the answer stopped. Do not restart or repeat earlier content."},
             ]
+            try:
+                extra = await self._call(Turn.CONTINUE, self.budget.continuation_tokens, messages)
+            except TimeoutError:
+                pass  # The optional continuation never costs the caller a usable draft.
+            except Exception:
+                increment_metric(run.metrics, "chat_continuation_failure_count")
+            else:
+                increment_metric(run.metrics, "chat_continuation_count")
+                if not unusable_answer(extra.text):
+                    draft = join_continuation_parts([draft, extra.text])
+        return prepare_answer_for_delivery(run, draft, metrics=run.metrics)
 
     def _repair(self, turn: LLMChatTurn) -> bool:
         run = self.run
         verification = quote_verification_prompt_for_price_answer(
             request_text=run.request_text, answer_text=turn.text, available_tool_names=self.tools.names,
-            used_tool_names=run.successful_tools, request_context_text=self.context,
-            market_watchlist_symbols=self.watchlist,
+            used_tool_names=run.successful_tools, request_context_text=self.request.request_context_text,
+            market_watchlist_symbols=self.request.market_watchlist_symbols,
         )
         return request_answer_repair(
-            run, turn, metrics=run.metrics, request_text=run.request_text, required_quote_symbols=self.required,
+            run, turn, metrics=run.metrics, request_text=run.request_text, required_quote_symbols=self.request.required_quote_symbols,
             available_tool_names=self.tools.names, quote_verification_prompt=verification,
         )
 
@@ -261,17 +242,14 @@ class TurnEngine:
         if not run.use_correction(CorrectionKind.EMPTY_TURN):
             run.stop_reason = StopReason.EMPTY_TURN
             return
-        if turn.text or getattr(turn, "response_output_items", []):
+        if turn.text or turn.response_output_items:
             append_assistant_tool_call_message(run.messages, turn)
         run.messages.append({"role": "user", "content": (
             "Return either a native tool call or a concise final answer. "
             "Do not return raw tool output or textual tool-call markup."
         )})
 
-    def _deliver(self, answer: str) -> str:
-        return prepare_answer_for_delivery(self.run, answer, metrics=self.run.metrics)
-
-    def _failure(self, reason: str, detail: str = "", raw: str = "") -> str:
+    def _failure(self, reason: str, detail: str = "") -> str:
         run = self.run
         run.final_status, run.final_failure_reason = "fallback", detail or reason
         increment_metric(run.metrics, "chat_final_failure_count")
@@ -280,7 +258,7 @@ class TurnEngine:
             if detail:
                 key = "chat_final_raw_output_kind" if reason == "raw_output" else "chat_final_failure_error"
                 run.metrics[key] = detail
-        return fallback_text(run, raw)
+        return prepare_answer_for_delivery(run, fallback_text(run), metrics=run.metrics)
 
 
 def unusable_answer(text: str) -> str:

@@ -11,7 +11,7 @@ class BenchmarkPrivacyTests(unittest.TestCase):
     def test_public_benchmark_ids_use_reserved_synthetic_namespace(self):
         paths = [*Path("benchmarks").rglob("*.json"), *Path("benchmarks").rglob("*.jsonl"),
                  *Path("benchmarks").rglob("*.md"),
-                 *Path(".").glob("benchmark*.md"), Path("example_prompt.md")]
+                 *Path(".").glob("benchmark*.md")]
         offenders = []
         for path in paths:
             ids = SNOWFLAKE_RE.findall(path.read_text())

@@ -35,7 +35,8 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         self.kwargs = dict(model="gpt-6.1-sol", feature="chat_reply", request_timeout_seconds=3,
             messages=[{"role": "system", "content": "Answer briefly."}, {"role": "user", "content": "Quote AMD"}],
             tools=[{"type": "function", "function": {"name": "quote", "parameters": {"type": "object"}}}],
-            max_tokens=1000, use_native_tools=True)
+            max_tokens=1000, temperature=0.7, use_native_tools=True, reasoning_effort_override=None,
+            request_max_retries=0)
 
     def chat(self, respond):
         http = httpx.AsyncClient(transport=httpx.MockTransport(respond))

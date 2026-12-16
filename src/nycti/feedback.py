@@ -214,6 +214,7 @@ async def handle_bad_bot_feedback(
     snapshot = result.snapshot
     schedule_memory = getattr(getattr(bot, "_background_memory_writer", None), "schedule", None)
     if (result.found and result.logged and snapshot is not None and callable(schedule_memory)
+            and feedback_message.author.id == snapshot.source_user_id
             and feedback_has_correction_detail(feedback_message.content)):
         schedule_memory(
             guild_id=feedback_message.guild.id,
@@ -380,10 +381,4 @@ async def _demote_procedures(bot: Any, snapshot: ResponseDiagnosticSnapshot) -> 
 
 
 async def _send_feedback_reply(feedback_message, content: str) -> None:
-    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-        return
-    try:
-        await feedback_message.reply(content, mention_author=False)
-    except Exception as exc:
-        if not DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-            raise
+    await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: feedback_message.reply(content, mention_author=False))

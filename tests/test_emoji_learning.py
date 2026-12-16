@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -6,10 +7,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from db_fakes import DatabaseCase
 
 from nycti.config import ConfigurationError, Settings
-from nycti.db.models import Base
 from nycti.discord.emoji_pool import DAY, maintain_emoji_pool
 from nycti.emoji_catalog import EmojiCatalog, ObservedEmoji
 from nycti.emoji_learning import EmojiLearner, EmojiUse, UsageEvidence
@@ -30,12 +30,9 @@ class FakeEmoji:
         return ObservedEmoji(self.id, self.name, self.animated).token
 
 
-class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
+class EmojiLearningTests(DatabaseCase):
     async def asyncSetUp(self):
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.database = SimpleNamespace(session=async_sessionmaker(self.engine, expire_on_commit=False))
+        await super().asyncSetUp()
         self.catalog = EmojiCatalog(self.database)
         self.guild = SimpleNamespace(
             id=1, emojis=[], emoji_limit=50, default_role=SimpleNamespace(id=1),
@@ -57,11 +54,37 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.learner.close()
-        await self.engine.dispose()
 
     def job(self, i, *, user=None, text=None):
         return EmojiUse(1, 10000+i, user if user is not None else (i % 2 + 1), (self.emoji,),
                         text or f"An amusing moment number {i}", self.now - 300 + i * 20)
+
+    async def maintain(self, emoji=None):
+        await maintain_emoji_pool(self.bot, self.guild, emoji or self.emoji, now=self.now)
+
+    def pool_image(self):
+        return patch("nycti.discord.emoji_pool.fetch_emoji_image", new=AsyncMock(return_value=b"PNG"))
+
+    @contextmanager
+    def learning_io(self, assessment=None):
+        """Patch the learner's model and pool boundaries; defaults to an approved safety check."""
+        assessment = assessment or AsyncMock(return_value={"approved": True})
+        with patch("nycti.emoji_learning.assess_emoji", assessment), patch(
+            "nycti.emoji_learning.maintain_emoji_pool", new_callable=AsyncMock,
+        ) as pool:
+            yield assessment, pool
+
+    @contextmanager
+    def assess_io(self):
+        with patch("nycti.emoji_meaning.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")), patch(
+            "nycti.emoji_meaning.record_usage", new_callable=AsyncMock,
+        ) as record:
+            yield record
+
+    def reply(self, *, usage=None, **payload):
+        self.bot.llm_client.complete_chat.return_value = SimpleNamespace(
+            text=json.dumps(payload), usage=usage or object(),
+        )
 
     async def qualify(self, source="500"):
         def update(state):
@@ -81,15 +104,20 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
         await self.catalog.update_learning(1, update)
         return emojis
 
+    async def single_slot_pool(self):
+        """A full one-slot pool holding a stale owned emoji, with a qualified newcomer waiting."""
+        old = await self.seed_pool(1)
+        self.settings.emoji_auto_import_limit = 1
+        await self.qualify()
+        return old[0]
+
     async def test_repeated_context_qualifies_without_llm_for_every_message(self):
         async def assessment_result(*args, **kwargs):
             if kwargs.get("safety_only"):
                 return {"approved": True, "confidence": .9}
             return {"meaning": "amused agreement", "confidence": .9, "manual": False}
         assessment = AsyncMock(side_effect=assessment_result)
-        with patch("nycti.emoji_learning.assess_emoji", assessment), patch(
-            "nycti.emoji_learning.maintain_emoji_pool", new_callable=AsyncMock,
-        ) as pool:
+        with self.learning_io(assessment) as (_, pool):
             for i in range(5):
                 await self.learner.run(self.job(i))
             self.assertEqual(assessment.await_count, 2)
@@ -134,8 +162,8 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
     async def test_full_pool_rotates_only_one_owned_stale_emoji(self):
         old = await self.seed_pool()
         await self.qualify()
-        with patch("nycti.discord.emoji_pool.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")):
-            await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        with self.pool_image():
+            await self.maintain()
         self.assertEqual(sum(item.delete.await_count for item in old), 1)
         state = await self.catalog.learning_state(1)
         self.assertEqual(len(state["managed"]), 20)
@@ -143,85 +171,75 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["last_rotation"], self.now)
 
     async def test_pins_overrides_manual_creator_and_renames_protect_deletion(self):
-        old = await self.seed_pool(1)
-        self.settings.emoji_auto_import_limit = 1
-        await self.qualify()
+        old = await self.single_slot_pool()
         await self.catalog.control(1, 100, "pin")
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
+        await self.maintain()
+        old.delete.assert_not_awaited()
         await self.catalog.control(1, 100, "unpin")
         await self.catalog.override(1, "favorite", ObservedEmoji(1000, "old0"))
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
+        await self.maintain()
+        old.delete.assert_not_awaited()
         await self.catalog.override(1, "favorite", None)
-        old[0].user = SimpleNamespace(id=123)
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
-        old[0].user = SimpleNamespace(id=999)
-        old[0].name = "admin_renamed"
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
+        old.user = SimpleNamespace(id=123)
+        await self.maintain()
+        old.delete.assert_not_awaited()
+        old.user = SimpleNamespace(id=999)
+        old.name = "admin_renamed"
+        await self.maintain()
+        old.delete.assert_not_awaited()
         self.guild.create_custom_emoji.assert_not_awaited()
 
     async def test_recently_used_and_rotation_cooldown_protect_pool(self):
-        old = await self.seed_pool(1)
-        self.settings.emoji_auto_import_limit = 1
-        await self.qualify()
+        old = await self.single_slot_pool()
         def recent(state):
             state["usage"]["100"]["last_used"] = self.now
         await self.catalog.update_learning(1, recent)
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
+        await self.maintain()
+        old.delete.assert_not_awaited()
         def cooldown(state):
             state["usage"]["100"]["last_used"] = self.now-8*DAY
             state["last_rotation"] = self.now-3600
         await self.catalog.update_learning(1, cooldown)
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
+        await self.maintain()
+        old.delete.assert_not_awaited()
 
     async def test_disabled_pool_blocked_emoji_and_missing_permission_do_not_upload(self):
         await self.qualify()
         self.settings.emoji_auto_import_limit = 0
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        await self.maintain()
         self.settings.emoji_auto_import_limit = 20
         await self.catalog.control(1, 500, "block")
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        await self.maintain()
         await self.catalog.control(1, 500, "unblock")
         self.guild.fetch_member.return_value.guild_permissions.create_expressions = False
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        await self.maintain()
         self.guild.create_custom_emoji.assert_not_awaited()
 
     async def test_ambiguous_upload_reserves_slot_and_is_not_retried_after_restart(self):
         await self.qualify()
         self.guild.create_custom_emoji.side_effect = TimeoutError()
-        with patch("nycti.discord.emoji_pool.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")):
-            with self.assertRaises(TimeoutError):
-                await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        with self.pool_image(), self.assertRaises(TimeoutError):
+            await self.maintain()
         self.bot.emoji_catalog = EmojiCatalog(self.database)
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        await self.maintain()
         self.guild.create_custom_emoji.assert_awaited_once()
         state = await self.bot.emoji_catalog.learning_state(1)
         self.assertIsNone(state["managed"]["500"]["id"])
 
     async def test_pin_while_image_downloads_prevents_rotation(self):
-        old = await self.seed_pool(1)
-        self.settings.emoji_auto_import_limit = 1
-        await self.qualify()
+        old = await self.single_slot_pool()
         async def download(_):
             await self.catalog.control(1, 100, "pin")
             return b"PNG"
         with patch("nycti.discord.emoji_pool.fetch_emoji_image", side_effect=download):
-            await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
-        old[0].delete.assert_not_awaited()
+            await self.maintain()
+        old.delete.assert_not_awaited()
 
     async def test_failed_delete_does_not_create_or_release_owned_slot(self):
-        old = await self.seed_pool(1)
-        self.settings.emoji_auto_import_limit = 1
-        await self.qualify()
-        old[0].delete.side_effect = TimeoutError()
-        with patch("nycti.discord.emoji_pool.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")):
-            with self.assertRaises(TimeoutError):
-                await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        old = await self.single_slot_pool()
+        old.delete.side_effect = TimeoutError()
+        with self.pool_image(), self.assertRaises(TimeoutError):
+            await self.maintain()
         self.guild.create_custom_emoji.assert_not_awaited()
         self.assertIn("100", (await self.catalog.learning_state(1))["managed"])
 
@@ -233,10 +251,10 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
             existing.append(item)
             return item
         self.guild.create_custom_emoji.side_effect = create
-        with patch("nycti.discord.emoji_pool.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")):
+        with self.pool_image():
             for index in range(21):
                 await self.qualify(str(500+index))
-                await maintain_emoji_pool(self.bot, self.guild, ObservedEmoji(500+index, f"new{index}"), now=self.now)
+                await self.maintain(ObservedEmoji(500+index, f"new{index}"))
         self.assertEqual(len(existing), 20)
         self.assertEqual(len((await self.catalog.learning_state(1))["managed"]), 20)
 
@@ -257,12 +275,8 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
     async def test_inference_payload_uses_image_and_context_and_accounts_usage(self):
         usage = LLMUsage(feature="emoji_learn", model="test-vision", prompt_tokens=10,
                          completion_tokens=5, total_tokens=15, estimated_cost_usd=0)
-        self.bot.llm_client.complete_chat.return_value = SimpleNamespace(
-            text=json.dumps({"safe": True, "confidence": .9, "meaning": "playful disagreement"}), usage=usage,
-        )
-        with patch("nycti.emoji_meaning.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")), patch(
-            "nycti.emoji_meaning.record_usage", new_callable=AsyncMock,
-        ) as record:
+        self.reply(usage=usage, safe=True, confidence=.9, meaning="playful disagreement")
+        with self.assess_io() as record:
             result = await assess_emoji(self.bot, guild_id=1, emoji=self.emoji,
                                         examples=("sure buddy", "not buying it", "very convincing"))
         self.assertEqual(result["meaning"], "playful disagreement")
@@ -274,12 +288,8 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
     async def test_low_confidence_and_sensitive_model_output_are_rejected(self):
         for safe, confidence, meaning in [(True, .3, "sarcasm"), (False, .99, "agreement"),
                                           (True, .99, "account balance is empty")]:
-            self.bot.llm_client.complete_chat.return_value = SimpleNamespace(
-                text=json.dumps(dict(safe=safe, confidence=confidence, meaning=meaning)), usage=object(),
-            )
-            with patch("nycti.emoji_meaning.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")), patch(
-                "nycti.emoji_meaning.record_usage", new_callable=AsyncMock,
-            ):
+            self.reply(safe=safe, confidence=confidence, meaning=meaning)
+            with self.assess_io():
                 self.assertIsNone(await assess_emoji(self.bot, guild_id=1, emoji=self.emoji, examples=("test",)))
 
     async def test_manual_meaning_survives_automatic_learning_and_forget_stops_relearning(self):
@@ -298,9 +308,7 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("500", (await self.catalog.learning_state(1))["meanings"])
 
     async def test_two_uses_one_author_imports_without_meaning_or_context(self):
-        with patch("nycti.emoji_learning.assess_emoji", new=AsyncMock(return_value={"approved": True})) as assess, patch(
-            "nycti.emoji_learning.maintain_emoji_pool", new_callable=AsyncMock,
-        ) as pool:
+        with self.learning_io() as (assess, pool):
             await self.learner.run(self.job(0, user=1, text="[emoji]"))
             assess.assert_not_awaited()
             await self.learner.run(self.job(1, user=1, text="[emoji]"))
@@ -317,18 +325,14 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
         await self.learner.close()
         self.bot.emoji_catalog = EmojiCatalog(self.database)
         self.learner = EmojiLearner(self.bot)
-        with patch("nycti.emoji_learning.assess_emoji", new=AsyncMock(return_value={"approved": True})), patch(
-            "nycti.emoji_learning.maintain_emoji_pool", new_callable=AsyncMock,
-        ) as pool:
+        with self.learning_io() as (_, pool):
             await self.learner.run(self.job(1, user=1, text="[emoji]"))
             pool.assert_awaited_once()
 
     async def test_reactions_count_on_old_messages_but_toggling_does_not(self):
         await self.learner.run(self.job(0, user=1, text="[emoji]"))
         reaction = EmojiUse(1, 5, 1, (self.emoji,), "", self.now, kind="reaction")
-        with patch("nycti.emoji_learning.assess_emoji", new=AsyncMock(return_value={"approved": True})), patch(
-            "nycti.emoji_learning.maintain_emoji_pool", new_callable=AsyncMock,
-        ) as pool:
+        with self.learning_io() as (_, pool):
             await self.learner.run(reaction)
             pool.assert_awaited_once()
             await self.learner.run(reaction)
@@ -356,12 +360,8 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
             submit.assert_called_once()
 
     async def test_image_safety_can_pass_without_inventing_meaning(self):
-        self.bot.llm_client.complete_chat.return_value = SimpleNamespace(
-            text=json.dumps({"safe": True, "confidence": .95}), usage=object(),
-        )
-        with patch("nycti.emoji_meaning.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")), patch(
-            "nycti.emoji_meaning.record_usage", new_callable=AsyncMock,
-        ):
+        self.reply(safe=True, confidence=.95)
+        with self.assess_io():
             result = await assess_emoji(self.bot, guild_id=1, emoji=self.emoji, examples=(), safety_only=True)
             self.assertTrue(result["approved"])
             self.assertNotIn("meaning", result)
@@ -370,14 +370,14 @@ class EmojiLearningTests(unittest.IsolatedAsyncioTestCase):
     async def test_meaning_does_not_bypass_rejected_safety(self):
         await self.qualify()
         await self.catalog.update_learning(1, lambda state: state["image_safety"].clear())
-        await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        await self.maintain()
         self.guild.create_custom_emoji.assert_not_awaited()
 
     async def test_forget_meaning_does_not_block_safe_import(self):
         await self.qualify()
         await self.catalog.control(1, 500, "forget_meaning")
-        with patch("nycti.discord.emoji_pool.fetch_emoji_image", new=AsyncMock(return_value=b"PNG")):
-            await maintain_emoji_pool(self.bot, self.guild, self.emoji, now=self.now)
+        with self.pool_image():
+            await self.maintain()
         self.guild.create_custom_emoji.assert_awaited_once()
 
     async def test_inferred_meaning_is_labeled_and_blocked_emoji_not_exposed(self):

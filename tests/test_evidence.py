@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 
+from tool_fakes import tool_outcome
 from nycti.chat.evidence import EvidenceItem, EvidenceLedger, build_evidence_ledger
 from nycti.chat.run_state import ToolOutcome, ToolStatus
 from nycti.chat.tools.schemas import (
@@ -252,7 +253,7 @@ def _outcome(
     status: ToolStatus = ToolStatus.OK,
     provenance: tuple[str, ...] = (),
 ) -> ToolOutcome:
-    return ToolOutcome(
+    return tool_outcome(
         call_id=call_id,
         tool_name=tool_name,
         arguments=arguments,

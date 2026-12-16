@@ -5,8 +5,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.discord.common import require_guild_manager
-from nycti.discord.core import in_transaction, require_user, respond
+from nycti.discord.common import in_transaction, require_guild, require_user, respond
 from nycti.timezones import canonicalize_timezone_name
 
 
@@ -31,10 +30,11 @@ def register_config_commands(bot: Any, *, guild: Any = None) -> None:
     @app_commands.guild_only()
     @app_commands.describe(channel="Target channel; leave empty to clear the server changelog channel")
     async def config_changelog(interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
-        if not await require_guild_manager(interaction, "configure the changelog channel"):
+        guild = await require_guild(interaction, manage="configure the changelog channel")
+        if guild is None:
             return
         await in_transaction(bot, lambda session: bot._changelog_service.set_channel_id(
-            session, guild_id=interaction.guild.id, channel_id=channel.id if channel is not None else None,
+            session, guild_id=guild.id, channel_id=channel.id if channel is not None else None,
         ))
         await respond(
             interaction,

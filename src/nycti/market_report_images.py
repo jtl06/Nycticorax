@@ -1,14 +1,12 @@
 """Deterministic watchlist heatmaps from delivered, typed report receipts."""
-from dataclasses import fields
 from functools import lru_cache
-import json
 import math
 from pathlib import Path
 import random
 
 from PIL import Image, ImageDraw
 
-from nycti.market_models import MarketReport, QuoteRow
+from nycti.market_models import MarketReceipt, MarketReport
 from nycti.market_reports import DISPLAY_SESSIONS, render_market_report
 from nycti.table_images import TableImage, TableImageExtraction, encode_png, load_font
 
@@ -20,7 +18,6 @@ STICKER_ANGLES = tuple(range(-22, -7)) + tuple(range(8, 23))
 ROWS_PER_IMAGE = 20
 MAX_IMAGES = 4
 MAX_REPORT_ROWS = 40
-MAX_RECEIPTS_CHARS = 100000
 WIDTH = 720
 ROW_HEIGHT = 64
 TOP = 104
@@ -31,10 +28,6 @@ GREEN = (25, 119, 76)
 TEXT = (244, 245, 247)
 MUTED = (168, 175, 185)
 COLUMNS = (20, 130, 410, 700)
-RECEIPT_SESSIONS = frozenset({"latest", "regular", "pre", "post", "overnight"})
-NUMERIC_FIELDS = frozenset(
-    {"price", "percent", "reference_price", "regular_price", "regular_percent", "extended_price", "extended_percent"}
-)
 
 
 def extreme_move_sticker(percent: float | None) -> Image.Image | None:
@@ -65,7 +58,8 @@ def change_color(percent: float | None) -> tuple[int, int, int]:
         return NEUTRAL
     intensity = min(abs(percent) / COLOR_LIMIT_PERCENT, 1.0)
     target = GREEN if percent > 0 else RED
-    return tuple(round(base + (value - base) * intensity) for base, value in zip(NEUTRAL, target))
+    red, green, blue = (round(base + (value - base) * intensity) for base, value in zip(NEUTRAL, target))
+    return red, green, blue
 
 
 def _money(value: float | None, currency: str) -> str:
@@ -143,49 +137,18 @@ def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableIm
     return encode_png(image, filename)
 
 
-def _receipt_report(item: object) -> MarketReport | None:
-    if not isinstance(item, dict) or item.get("display") != "image" or item.get("view", "quotes") != "quotes":
-        return None
-    rows, session = item.get("rows"), item.get("requested_session")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_REPORT_ROWS:
-        return None
-    if not isinstance(session, str) or session not in RECEIPT_SESSIONS:
-        return None
-    allowed = {field.name for field in fields(QuoteRow)}
-    parsed = []
-    for row in rows:
-        if not isinstance(row, dict) or set(row) - allowed or not isinstance(row.get("symbol"), str):
-            return None
-        if not row["symbol"].strip() or len(row["symbol"]) > 20:
-            return None
-        for key, value in row.items():
-            if key in NUMERIC_FIELDS:
-                if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
-                    return None
-            elif not isinstance(value, str) or len(value) > (64 if key != "unavailable" else 256):
-                return None
-        parsed.append(QuoteRow(**row))
-    return MarketReport(tuple(parsed), session)
-
-
-def extract_market_report_images(text: str, receipts_json: str) -> TableImageExtraction:
-    """Replace only exact server-rendered report blocks, never model-written numbers."""
-    if len(receipts_json) > MAX_RECEIPTS_CHARS:
-        return TableImageExtraction(text, [])
-    try:
-        receipts = json.loads(receipts_json)
-    except (TypeError, ValueError):
-        return TableImageExtraction(text, [])
-    if not isinstance(receipts, list):
-        return TableImageExtraction(text, [])
+def extract_market_report_images(text: str, receipts: tuple[MarketReceipt, ...]) -> TableImageExtraction:
+    """Render only exact server-authored blocks. Model text alone cannot produce a watchlist image."""
     sections = text.split("\n\n")
     images: list[TableImage] = []
-    for item in receipts[-3:]:
-        report = _receipt_report(item)
-        if report is None or (rendered_text := render_market_report(report)) not in sections:
+    for receipt in receipts:
+        report = receipt.report
+        if receipt.display != "image" or not isinstance(report, MarketReport):
+            continue
+        if (rendered_text := render_market_report(report)) not in sections:
             continue
         if len(images) + math.ceil(len(report.rows) / ROWS_PER_IMAGE) > MAX_IMAGES:
             continue
         images.extend(render_market_report_images(report, index=len(images) + 1))
-        sections = [section for section in sections if section != rendered_text]
+        sections.remove(rendered_text)
     return TableImageExtraction("\n\n".join(sections).strip(), images)

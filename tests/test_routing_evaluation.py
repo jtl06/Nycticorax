@@ -3,31 +3,34 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
-from nycti.chat.routing_evaluation import (
-    ROUTING_TELEMETRY_SCHEMA,
+from nycti.chat.tool_budget import select_tool_calls_for_run
+from nycti.llm.tool_calls import LLMToolCall
+from tool_fakes import tool_outcome
+from nycti.chat.routing_metrics import ROUTING_TELEMETRY_SCHEMA, record_runtime_routing_metrics
+from nycti_benchmarks.routing import (
     RoutingCase,
     RoutingObservation,
     evaluate_routing,
     load_routing_corpus,
     observe_static_routes,
-    record_runtime_routing_metrics,
 )
-from nycti.chat.run_state import AgentBudget, AgentRun, EvidenceMode, ToolOutcome, ToolStatus
-from nycti.chat.execution_plan import constrain_answer_plan_to_runtime, resolve_execution_plan
+from nycti.chat.run_state import AgentBudget, AgentRun, RequestScope, EvidenceMode, ToolStatus
+from nycti.chat.execution_plan import Conversation, constrain_answer_plan_to_runtime, resolve_execution_plan
 from nycti.chat.tool_eligibility import select_answer_plan
 
 
 class RoutingCorpusTests(unittest.TestCase):
     def test_runtime_availability_and_follow_up_restrictions_are_distinct(self):
-        executor = SimpleNamespace(available_tool_names=lambda **_: {"web", "url_extract", "send_msg"})
+        available = frozenset({"web", "url_extract", "send_msg"})
         settings = SimpleNamespace(openai_deep_model="gpt-5.6-terra", max_completion_tokens=700)
         for allowed in (frozenset(), frozenset({"web", "send_msg"})):
             with self.subTest(allowed=allowed):
                 plan = resolve_execution_plan(
-                    settings, request_text="deep: https://youtu.be/example", context_text="",
-                    guild_id=None, channel_id=1, source_message_id=2, default_budget=AgentBudget(),
-                    depth_override=None, default_model="default", provider_name="openai",
-                    tool_runner=SimpleNamespace(executor=executor), tool_allowlist=allowed,
+                    settings, Conversation(
+                        scope=RequestScope(user_id=1, channel_id=1, source_message_id=2),
+                        request_text="deep: https://youtu.be/example", messages=[], tool_allowlist=allowed,
+                        chat_model="default",
+                    ), default_budget=AgentBudget(), provider_name="openai", available=available,
                 )
                 self.assertEqual(plan.model, "gpt-5.6-terra")
                 self.assertEqual(plan.output.reply_tokens, 4096)
@@ -114,11 +117,11 @@ class RoutingCorpusTests(unittest.TestCase):
 
 class RuntimeRoutingTelemetryTests(unittest.TestCase):
     def test_runtime_metrics_cover_exposure_calls_misses_latency_and_quality(self) -> None:
-        plan, _ = select_answer_plan(
+        plan = select_answer_plan(
             request_text="Find the latest official result",
             guild_id=1,
         )
-        outcome = ToolOutcome(
+        outcome = tool_outcome(
             call_id="call-1",
             tool_name="web",
             arguments='{"queries":["official result"]}',
@@ -127,9 +130,8 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
             provenance=("https://example.com/result",),
         )
         run = AgentRun(messages=[], answer_plan=plan, evidence_mode=EvidenceMode.CITED)
-        run.attempted_tools.add("web")
-        run.successful_tools.add("web")
-        run.outcomes.append(outcome)
+        select_tool_calls_for_run([outcome.call], run).reserve(run)
+        run.record_outcome(outcome)
         metrics: dict[str, int | str] = {}
 
         record_runtime_routing_metrics(
@@ -164,25 +166,14 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         )
 
     def test_unrelated_call_does_not_create_a_routing_miss_without_a_hint(self) -> None:
-        plan, _ = select_answer_plan(
+        plan = select_answer_plan(
             request_text="Find the latest official result",
             guild_id=1,
         )
         runtime_names = plan.eligible_tool_names - {"web"}
-        runner = SimpleNamespace(
-            executor=SimpleNamespace(
-                available_tool_names=lambda **_kwargs: runtime_names,
-            )
-        )
-        plan = constrain_answer_plan_to_runtime(
-            plan,
-            runner,
-            guild_id=1,
-            channel_id=2,
-            source_message_id=3,
-        )
+        plan = constrain_answer_plan_to_runtime(plan, runtime_names)
         run = AgentRun(messages=[], answer_plan=plan)
-        run.attempted_tools.add("memory_search")
+        select_tool_calls_for_run([LLMToolCall("1", "memory_search", "{}")], run).reserve(run)
         metrics: dict[str, int | str] = {}
 
         record_runtime_routing_metrics(metrics, run=run, answer_text="A stale answer.")
@@ -196,8 +187,8 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         self.assertEqual(0, metrics["routing_grounding_quality_score"])
 
     def test_grounding_quality_requires_visible_citations_only_in_cited_mode(self) -> None:
-        plan, _ = select_answer_plan(request_text="Find the latest official result", guild_id=1)
-        outcome = ToolOutcome(
+        plan = select_answer_plan(request_text="Find the latest official result", guild_id=1)
+        outcome = tool_outcome(
             call_id="call-1",
             tool_name="web",
             arguments='{"queries":["official result"]}',
@@ -208,9 +199,8 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         scores: dict[EvidenceMode, int | str] = {}
         for mode in (EvidenceMode.INTERNAL, EvidenceMode.CITED):
             run = AgentRun(messages=[], answer_plan=plan, evidence_mode=mode)
-            run.attempted_tools.add("web")
-            run.successful_tools.add("web")
-            run.outcomes.append(outcome)
+            select_tool_calls_for_run([outcome.call], run).reserve(run)
+            run.record_outcome(outcome)
             metrics: dict[str, int | str] = {}
             record_runtime_routing_metrics(metrics, run=run, answer_text="Supported claim.")
             scores[mode] = metrics["routing_grounding_quality_score"]
@@ -233,7 +223,7 @@ class RuntimeRoutingTelemetryTests(unittest.TestCase):
         )
         for name, request, seeded, answer, expected, unpromoted_grounded in cases:
             with self.subTest(name):
-                plan, _ = select_answer_plan(request_text=request, guild_id=1)
+                plan = select_answer_plan(request_text=request, guild_id=1)
                 run = AgentRun(messages=[], answer_plan=plan)
                 metrics: dict[str, int | str] = dict(seeded)
 

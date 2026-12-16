@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import logging
-import os
 import tempfile
-from collections import ChainMap
 from collections.abc import AsyncIterator, Callable
 from functools import partial
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -11,11 +9,10 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from nycti.agent import Agent
-from nycti.browser import BrowserClient
 from nycti.channel_aliases import ChannelAliasService
 from nycti.chat.context import ChatContextBuilder
 from nycti.chat.deep_research_integration import build_web_research_service
-from nycti.chat.model_runner import ChatModel
+from nycti.llm.types import ChatModel
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.chat.tool_runner import ToolRunner
@@ -26,6 +23,7 @@ from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.llm.client import OpenAIClient
 from nycti.llm.token_quota import DailyTokenQuota
+from nycti.llm.transport import LLMTransport
 from nycti.member_aliases import MemberAliasService
 from nycti.memory.extractor import MemoryExtractor
 from nycti.memory.retriever import MemoryRetriever
@@ -44,7 +42,9 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 
-def build_llm_client(settings: Settings, database: Database) -> OpenAIClient:
+def build_llm_client(
+    settings: Settings, database: Database, *, transport: LLMTransport | None = None,
+) -> OpenAIClient:
     """Build the default provider with its optional daily quota."""
     token_quota = DailyTokenQuota(
         database,
@@ -52,7 +52,7 @@ def build_llm_client(settings: Settings, database: Database) -> OpenAIClient:
         fallback_model=settings.openai_daily_token_fallback_model or "",
         fallback_reasoning_effort=settings.openai_daily_token_fallback_reasoning_effort or "high",
     ) if settings.openai_daily_token_budgets else None
-    return OpenAIClient(settings, token_quota=token_quota)
+    return OpenAIClient(settings, token_quota=token_quota, transport=transport)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -64,13 +64,13 @@ class Runtime:
 
 
 @asynccontextmanager
-async def open_runtime(settings: Settings) -> AsyncIterator[Runtime]:
+async def open_runtime(settings: Settings, *, transport: LLMTransport | None = None) -> AsyncIterator[Runtime]:
     """Process resources outlive individual Discord sessions and agent instances."""
     async with AsyncExitStack() as stack:
         database = Database(settings)
         stack.push_async_callback(database.engine.dispose)
         await database.init_models()
-        client = build_llm_client(settings, database)
+        client = build_llm_client(settings, database, transport=transport)
         stack.push_async_callback(client.close)
         foreground = None
         if settings.anthropic_chat_profile:
@@ -120,10 +120,6 @@ def build_application(
         yahoo_finance_client=YahooFinanceClient(),
         tavily_client=tavily,
         deep_research_service=build_web_research_service(settings, llm_client, tavily),
-        browser_client=BrowserClient(
-            enabled=settings.browser_tool_enabled, timeout_seconds=settings.browser_tool_timeout_seconds,
-            headless=settings.browser_tool_headless, allow_headed=settings.browser_tool_allow_headed,
-        ),
         youtube_client=YouTubeTranscriptClient(
             enabled=settings.youtube_transcript_enabled, timeout_seconds=settings.youtube_transcript_timeout_seconds,
         ),
@@ -155,21 +151,25 @@ def build_application(
 @asynccontextmanager
 async def isolated_agent(
     *, model: str | None = None, reasoning_effort: str | None = None, service_tier: str | None = None,
+    settings: Settings | None = None, transport: LLMTransport | None = None,
 ) -> AsyncIterator[Agent]:
     """Run a benchmark or smoke request without touching the configured database."""
     with tempfile.TemporaryDirectory(prefix="nycti-test-") as directory:
         # Settings loads .env lazily. Overlay the database without changing process state.
-        base = Settings.from_env(ChainMap({"DATABASE_URL": f"sqlite+aiosqlite:///{directory}/test.db"}, os.environ))
+        database_url = f"sqlite+aiosqlite:///{directory}/test.db"
+        base = settings or Settings.from_env(overrides={
+            "DATABASE_URL": database_url, "ANTHROPIC_CHAT_PROFILE": "",
+        })
         settings = replace(
-            base, error_debug_channel_id=None, persist_bad_bot_diagnostics=False,
-            anthropic_chat_profile="", sqlite_backup=None,
+            base, database_url=database_url, error_debug_channel_id=None, persist_bad_bot_diagnostics=False,
+            anthropic_chat_profile="",
             openai_daily_token_budgets=(), openai_daily_token_fallback_model=None,
             openai_daily_token_fallback_reasoning_effort=None,
             openai_chat_model=model or base.openai_chat_model,
             openai_reasoning_effort=reasoning_effort or base.openai_reasoning_effort,
             openai_service_tier=service_tier if service_tier is not None else base.openai_service_tier,
         )
-        async with open_runtime(settings) as runtime:
+        async with open_runtime(settings, transport=transport) as runtime:
             agent, _ = build_application(runtime)
             try:
                 yield agent

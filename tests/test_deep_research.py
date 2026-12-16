@@ -1,308 +1,169 @@
 from __future__ import annotations
 
-import asyncio
-import hashlib
 import time
+from typing import Any, Mapping, NamedTuple
 import unittest
 
-from nycti.chat.deep_research import (
-    WebResearchService,
-    DeepResearchConfig,
-)
+from nycti.chat.deep_research import DeepResearchConfig
 from nycti.chat.run_state import ToolStatus
-from nycti.llm.types import LLMResult, LLMUsage
-from nycti.tavily.models import (
-    TavilyExtractResponse,
-    TavilyExtractResult,
-    TavilySearchResponse,
-    TavilySearchResult,
-)
+from nycti.tavily.models import TavilySearchResult
+from research_fakes import QUESTION, FakeLLM, FakeTavily, make_service, primary_and_commentary
 
 
-def _llm_result(text: str, *, feature: str, tokens: int = 20) -> LLMResult:
-    return LLMResult(
-        text=text,
-        usage=LLMUsage(
-            feature=feature,
-            model="economy-model",
-            prompt_tokens=tokens - 5,
-            completion_tokens=5,
-            total_tokens=tokens,
-            estimated_cost_usd=0.00001,
+def _title_only(query: str) -> list[TavilySearchResult]:
+    return [TavilySearchResult("A title without evidence", f"https://example.com/{'-'.join(query.split())}", "")]
+
+
+def _community_first(query: str) -> list[TavilySearchResult]:
+    return [
+        TavilySearchResult(
+            title="Community discussion", url="https://community.vendor.example/latest-model-thread",
+            content="A forum discussion of the release.", score=0.99,
         ),
-    )
+        TavilySearchResult(
+            title="Product announcement", url="https://vendor.example/latest-model",
+            content="The publisher's product announcement.", score=0.80,
+        ),
+    ]
 
 
-class _HappyLLM:
-    def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
-        self.active_reductions = 0
-        self.max_active_reductions = 0
-
-    async def complete_chat(self, **kwargs: object) -> LLMResult:
-        self.calls.append(dict(kwargs))
-        feature = str(kwargs["feature"])
-        if feature == "deep_research_plan":
-            return _llm_result(
-                '{"queries":["official alpha evidence","independent beta evidence"]}',
-                feature=feature,
-            )
-        self.active_reductions += 1
-        self.max_active_reductions = max(
-            self.max_active_reductions,
-            self.active_reductions,
-        )
-        await asyncio.sleep(0.01)
-        self.active_reductions -= 1
-        return _llm_result(
-            '{"summary":"The extracted evidence supports the finding [S1].",'
-            '"source_ids":["S1"]}',
-            feature=feature,
-        )
+class _Case(NamedTuple):
+    name: str
+    model: tuple[str, ...]
+    search: tuple[str, ...]
+    outcomes: tuple[ToolStatus, ...]
+    status: str
+    extracts: tuple[str, ...] = ()
+    evidence: str = ""
+    llm: Mapping[str, Any] = {}
+    tavily: Mapping[str, Any] = {}
+    config: Mapping[str, Any] = {}
+    metrics: Mapping[str, int] = {}
 
 
-class _HappyTavily:
-    def __init__(self) -> None:
-        self.active_searches = 0
-        self.max_active_searches = 0
-        self.extracted_urls: list[str] = []
-
-    async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
-        self.active_searches += 1
-        self.max_active_searches = max(self.max_active_searches, self.active_searches)
-        await asyncio.sleep(0.01)
-        self.active_searches -= 1
-        slug = "alpha" if "alpha" in query else "beta"
-        return TavilySearchResponse(
-            query=query,
-            results=[
-                TavilySearchResult(
-                    title=f"Official {slug} report",
-                    url=f"https://agency.gov/reports/{slug}",
-                    content=f"Search snippet for {slug}.",
-                    score=0.8,
-                    published_date="2026-07-01",
-                ),
-                TavilySearchResult(
-                    title=f"Commentary about {slug}",
-                    url=f"https://medium.com/{slug}",
-                    content=f"Secondary discussion for {slug}.",
-                    score=0.99,
-                ),
-            ],
-        )
-
-    async def extract(self, url: str, **kwargs: object) -> TavilyExtractResponse:
-        self.extracted_urls.append(url)
-        await asyncio.sleep(0)
-        return TavilyExtractResponse(
-            url=url,
-            query=str(kwargs.get("query") or ""),
-            results=[
-                TavilyExtractResult(
-                    url=url,
-                    title="Official report",
-                    raw_content=f"Extracted authoritative evidence from {url}.",
-                )
-            ],
-        )
-
-
-class _CommunityFirstTavily(_HappyTavily):
-    async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
-        return TavilySearchResponse(
-            query=query,
-            results=[
-                TavilySearchResult(
-                    title="Community discussion",
-                    url="https://community.vendor.example/latest-model-thread",
-                    content="A forum discussion of the release.",
-                    score=0.99,
-                ),
-                TavilySearchResult(
-                    title="Product announcement",
-                    url="https://vendor.example/latest-model",
-                    content="The publisher's product announcement.",
-                    score=0.80,
-                ),
-            ],
-        )
+_OK, _ERROR, _EMPTY = ToolStatus.OK, ToolStatus.ERROR, ToolStatus.EMPTY
+DEGRADED_CASES = (
+    _Case(
+        "invalid reductions keep usage and extracted evidence", ("ok", "invalid", "invalid"), ("ok", "ok"),
+        (_OK, _OK), "partial", ("ok",) * 4, "Extracted evidence", llm={"reduce_text": "invalid JSON"},
+    ),
+    _Case(
+        "plan, extract and reduction failures fall back to snippets", ("invalid", "error", "error"), ("ok", "ok"),
+        (_OK, _OK), "partial", ("error",) * 4, "Search snippet for",
+        llm={"plan_text": "not json", "reduce_error": RuntimeError}, tavily={"extract_error": RuntimeError},
+        metrics={
+            "deep_research_extract_failure_count": 4,
+            "deep_research_reduction_fallback_count": 2,
+            "deep_research_snippet_fallback_count": 4,
+        },
+    ),
+    _Case(
+        "invalid plan uses bounded deterministic queries", ("invalid", "ok", "ok"), ("ok", "ok"),
+        (_OK, _OK), "partial", ("ok",) * 4, "Extracted evidence", llm={"plan_text": "not valid JSON"},
+    ),
+    _Case(
+        "one failed search keeps the remaining evidence", ("ok",) * 3, ("ok", "error", "ok"),
+        (_OK, _ERROR, _OK), "partial", ("ok",) * 4, "Extracted evidence",
+        llm={"queries": ("working source", "broken source", "another working source")},
+        tavily={"failing": {"broken source"}}, metrics={"deep_research_search_failure_count": 1},
+    ),
+    _Case(
+        "slow search times out within its stage limit", ("ok",) * 3, ("ok", "timeout", "ok"),
+        (_OK, _ERROR, _OK), "partial", ("ok",) * 4, "Extracted evidence",
+        llm={"queries": ("fast source one", "slow source", "fast source two")},
+        tavily={"slow": {"slow source"}}, config={"search_timeout_seconds": 0.05, "overall_timeout_seconds": 1.0},
+    ),
+    _Case(
+        "failed searches skip reduction", ("ok",), ("error", "error"), (_ERROR, _ERROR), "error",
+        llm={"queries": ("broken source one", "broken source two")},
+        tavily={"failing": {"broken source one", "broken source two"}},
+    ),
+    _Case(
+        "title-only hits are never reduced", ("ok",), ("ok", "ok"), (_EMPTY, _EMPTY), "empty", ("empty", "empty"),
+        llm={"queries": ("empty source one", "empty source two")},
+        tavily={"results": _title_only, "extract_text": lambda url: ""},
+    ),
+    _Case(
+        "overall deadline skips later stages", ("timeout",), ("skipped", "skipped"), (_ERROR, _ERROR), "error",
+        llm={"delay": 1.0}, config={"overall_timeout_seconds": 0.02},
+    ),
+)
 
 
 class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
-    async def test_runs_parallel_search_extract_reduce_and_exposes_usage(self) -> None:
-        llm = _HappyLLM()
-        tavily = _HappyTavily()
-        service = WebResearchService(
-            llm_client=llm,  # type: ignore[arg-type]
-            tavily_client=tavily,  # type: ignore[arg-type]
-            config=DeepResearchConfig(
-                economy_model="economy-model",
-                max_extracts=2,
-            ),
-        )
+    async def test_economy_model_runs_parallel_search_extract_reduce_with_usage_and_provenance(self) -> None:
+        queries = ("official alpha evidence", "independent beta evidence", "gamma guidance comparison")
+        llm, tavily = FakeLLM(queries), FakeTavily()
 
-        result = await service.research("Compare alpha and beta rigorously")
+        result = await make_service(llm, tavily, max_extracts=3).research(QUESTION)
 
-        self.assertEqual(
-            result.queries,
-            ("official alpha evidence", "independent beta evidence"),
-        )
-        self.assertTrue(result.has_evidence)
-        self.assertEqual(result.status, "ok")
-        self.assertFalse(result.used_fallback)
-        self.assertEqual(len(result.outcomes), 2)
-        self.assertTrue(all(outcome.status == ToolStatus.OK for outcome in result.outcomes))
-        self.assertTrue(
-            all("Extracted authoritative evidence" in outcome.content for outcome in result.outcomes)
-        )
-        self.assertEqual(len(result.usages), 3)
-        self.assertTrue(all(usage.model == "economy-model" for usage in result.usages))
-        self.assertEqual(tavily.max_active_searches, 2)
-        self.assertEqual(llm.max_active_reductions, 2)
-        self.assertEqual(len(result.extract_calls), 2)
-        self.assertTrue(all(call.status == "ok" for call in result.extract_calls))
-        self.assertTrue(all("tools" not in call for call in llm.calls))
-        self.assertTrue(
-            all(call["model"] == "economy-model" for call in llm.calls)
-        )
-
-    async def test_invalid_reductions_keep_usage_and_original_evidence(self) -> None:
-        class InvalidReducer(_HappyLLM):
-            async def complete_chat(self, **kwargs: object) -> LLMResult:
-                if kwargs["feature"] == "deep_research_reduce":
-                    return _llm_result("invalid JSON", feature="deep_research_reduce")
-                return await super().complete_chat(**kwargs)
-
-        service = WebResearchService(
-            llm_client=InvalidReducer(),  # type: ignore[arg-type]
-            tavily_client=_HappyTavily(),  # type: ignore[arg-type]
-            config=DeepResearchConfig(economy_model="economy-model"),
-        )
-        result = await service.research("Compare alpha and beta")
-        self.assertEqual([call.status for call in result.model_calls], ["ok", "invalid", "invalid"])
-        self.assertEqual(sum(usage.total_tokens for usage in result.usages), 60)
-        self.assertTrue(result.used_fallback)
-        self.assertEqual(len(result.outcomes), 2)
+        self.assertEqual(queries, result.queries)
+        self.assertEqual(set(queries), set(tavily.searches))
+        self.assertEqual(("ok", True, False), (result.status, result.has_evidence, result.used_fallback))
+        self.assertEqual(3, len(result.outcomes))
         for outcome in result.outcomes:
-            self.assertIn("Extracted authoritative evidence", outcome.content)
-            self.assertNotIn("invalid JSON", outcome.content)
+            self.assertEqual(ToolStatus.OK, outcome.result.status)
+            self.assertIn("Extracted evidence", outcome.result.content)
+            self.assertTrue(outcome.result.provenance)
+        self.assertEqual(3, tavily.max_active_searches)
+        self.assertEqual(3, llm.max_active_reductions)
+        self.assertEqual(["ok"] * 3, [call.status for call in result.extract_calls])
+        self.assertEqual(["planning"] + ["reduction"] * 3, [call.stage for call in result.model_calls])
+        self.assertEqual(4, len(result.usages))
+        self.assertTrue(all(usage.model == "economy-model" for usage in result.usages))
+        self.assertEqual({"economy-model"}, {call["model"] for call in llm.calls})
+        self.assertTrue(all("tools" not in call for call in llm.calls))
 
-    async def test_falls_back_to_snippets_when_each_optional_stage_fails(self) -> None:
-        class FailingLLM:
-            async def complete_chat(self, **kwargs: object) -> LLMResult:
-                feature = str(kwargs["feature"])
-                if feature == "deep_research_plan":
-                    return _llm_result("not json", feature=feature)
-                raise RuntimeError("reduction unavailable")
+    async def test_degraded_stages_report_status_usage_and_bounded_evidence(self) -> None:
+        for case in DEGRADED_CASES:
+            with self.subTest(case.name):
+                llm, tavily = FakeLLM(**case.llm), FakeTavily(**case.tavily)
+                started_at = time.perf_counter()
 
-        class ExtractFailingTavily:
-            async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
-                suffix = hashlib.sha256(query.encode()).hexdigest()[:10]
-                return TavilySearchResponse(
-                    query=query,
-                    results=[
-                        TavilySearchResult(
-                            title="Useful source",
-                            url=f"https://example.com/{suffix}",
-                            content="Deterministic snippet evidence remains usable.",
-                            score=0.7,
-                        )
-                    ],
+                result = await make_service(llm, tavily, **case.config).research(QUESTION)
+
+                self.assertLess(time.perf_counter() - started_at, 0.5)
+                self.assertEqual(case.status, result.status)
+                self.assertEqual(case.model, tuple(call.status for call in result.model_calls))
+                self.assertEqual(
+                    [call.status in {"ok", "invalid"} for call in result.model_calls],
+                    [call.usage is not None for call in result.model_calls],
                 )
-
-            async def extract(self, url: str, **kwargs: object) -> TavilyExtractResponse:
-                raise RuntimeError("extract unavailable")
-
-        service = WebResearchService(
-            llm_client=FailingLLM(),  # type: ignore[arg-type]
-            tavily_client=ExtractFailingTavily(),  # type: ignore[arg-type]
-            config=DeepResearchConfig(economy_model="economy-model"),
-        )
-
-        result = await service.research("How reliable is this method?")
-
-        self.assertEqual(len(result.queries), 2)
-        self.assertTrue(result.has_evidence)
-        self.assertEqual(result.status, "partial")
-        self.assertTrue(result.used_fallback)
-        self.assertTrue(
-            all("Deterministic snippet evidence" in outcome.content for outcome in result.outcomes)
-        )
-        self.assertTrue(all(call.status == "error" for call in result.extract_calls))
-        self.assertEqual(result.metrics["deep_research_extract_failure_count"], 2)
-        self.assertEqual(result.metrics["deep_research_reduction_fallback_count"], 2)
-        self.assertEqual(len(result.usages), 1)
+                self.assertEqual(case.search, tuple(call.status for call in result.search_calls))
+                self.assertEqual(len(case.search), len({query.casefold() for query in result.queries}))
+                self.assertEqual(case.extracts, tuple(call.status for call in result.extract_calls))
+                self.assertEqual(len(tavily.extracted_urls), len(result.extract_calls))
+                self.assertEqual(case.outcomes, tuple(outcome.result.status for outcome in result.outcomes))
+                for call in result.search_calls:
+                    if call.status == "timeout":
+                        self.assertLess(call.latency_ms, 250)
+                for outcome in result.outcomes:
+                    self.assertNotIn("invalid JSON", outcome.result.content)
+                    if outcome.result.status == ToolStatus.OK:
+                        self.assertIn(case.evidence, outcome.result.content)
+                        self.assertTrue(outcome.result.provenance)
+                for key, value in case.metrics.items():
+                    self.assertEqual(value, result.metrics[key], key)
 
     async def test_source_ranking_controls_bounded_extraction(self) -> None:
         cases = (
-            # name, tavily factory, question, expected extracted URL prefix
-            (
-                "primary source over higher-scored commentary",
-                _HappyTavily,
-                "Compare alpha and beta",
-                "https://agency.gov/reports/",
-            ),
-            (
-                "first-party page over community subdomain",
-                _CommunityFirstTavily,
-                "What is Vendor's latest model?",
-                "https://vendor.example/latest-model",
-            ),
+            # name, search results, expected extracted URL prefix
+            ("primary source over higher-scored commentary", primary_and_commentary, "https://agency.gov/reports/"),
+            ("first-party page over community subdomain", _community_first, "https://vendor.example/latest-model"),
         )
-        for name, tavily_factory, question, expected_prefix in cases:
+        for name, results, expected_prefix in cases:
             with self.subTest(name):
-                llm = _HappyLLM()
-                tavily = tavily_factory()
-                service = WebResearchService(
-                    llm_client=llm,  # type: ignore[arg-type]
-                    tavily_client=tavily,  # type: ignore[arg-type]
-                    config=DeepResearchConfig(economy_model="economy-model", max_extracts=1),
-                )
+                llm, tavily = FakeLLM(), FakeTavily(results)
 
-                result = await service.research(question)
+                result = await make_service(llm, tavily, max_extracts=1).research(QUESTION)
 
                 self.assertTrue(result.has_evidence)
                 self.assertEqual(1, len(tavily.extracted_urls))
-                self.assertTrue(
-                    tavily.extracted_urls[0].startswith(expected_prefix), tavily.extracted_urls
-                )
-                if tavily_factory is _CommunityFirstTavily:
-                    self.assertIn("site:<publisher-domain>", str(llm.calls[0]["messages"]))
-
-    async def test_overall_deadline_stops_later_stages(self) -> None:
-        class SlowLLM:
-            async def complete_chat(self, **kwargs: object) -> LLMResult:
-                await asyncio.sleep(1)
-                return _llm_result('{"queries":["one","two"]}', feature=str(kwargs["feature"]))
-
-        tavily = _HappyTavily()
-        service = WebResearchService(
-            llm_client=SlowLLM(),  # type: ignore[arg-type]
-            tavily_client=tavily,  # type: ignore[arg-type]
-            config=DeepResearchConfig(
-                economy_model="economy-model",
-                overall_timeout_seconds=0.02,
-            ),
-        )
-        started_at = time.perf_counter()
-
-        result = await service.research("A bounded question")
-
-        self.assertLess(time.perf_counter() - started_at, 0.2)
-        self.assertFalse(result.has_evidence)
-        self.assertEqual(result.status, "error")
-        self.assertEqual(result.model_calls[0].status, "timeout")
-        self.assertTrue(all(call.status == "skipped" for call in result.search_calls))
-        self.assertEqual(tavily.extracted_urls, [])
+                self.assertTrue(tavily.extracted_urls[0].startswith(expected_prefix), tavily.extracted_urls)
+                self.assertIn("site:<publisher-domain>", str(llm.calls[0]["messages"]))
 
     async def test_rejects_blank_question_and_invalid_timeout(self) -> None:
-        service = WebResearchService(
-            llm_client=_HappyLLM(),  # type: ignore[arg-type]
-            tavily_client=_HappyTavily(),  # type: ignore[arg-type]
-            config=DeepResearchConfig(economy_model="economy-model"),
-        )
-
+        service = make_service(FakeLLM(), FakeTavily())
         for name, question, kwargs in (
             ("blank question", "  ", {}),
             ("zero timeout", "valid", {"timeout_seconds": 0}),

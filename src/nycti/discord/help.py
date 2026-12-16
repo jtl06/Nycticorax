@@ -5,7 +5,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.discord.core import respond
+from nycti.discord.common import respond
 
 
 def format_help_message(page: int = 1) -> str:
@@ -14,7 +14,7 @@ def format_help_message(page: int = 1) -> str:
             "**Nycti Help 1/2**\n"
             "Triggers:\n"
             "- mention the bot or reply to a bot message (default)\n"
-            "- a leading configured name or ambient questions in approved channels may also be enabled\n\n"
+            "- a leading configured name may also be enabled\n\n"
             "Core commands:\n"
             "- `/help page:<1-2>`: show a help page\n"
             "- `/ping`: verify the bot is online\n"

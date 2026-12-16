@@ -2,105 +2,109 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-import re
+from dataclasses import replace
 import time
-from typing import Protocol, TypedDict, Unpack
+from typing import Protocol
 
-from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolOutcome, ToolStatus
-from nycti.chat.tools.registry import get_tool_spec
+from nycti.chat.evidence import tool_provenance
+from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolOutcome, ToolStatus
+from nycti.chat.tools.registry import Schedule, get_tool_spec, tool_schedule
+from nycti.llm.tool_calls import LLMToolCall
 from nycti.timing import elapsed_ms
-
-URL_RE = re.compile(r"https?://[^\s<>\])]+", re.IGNORECASE)
-
-
-class ToolCallLike(Protocol):
-    id: str
-    name: str
-    arguments: str
-
-
-class ToolInvocation(TypedDict):
-    guild_id: int | None
-    channel_id: int | None
-    user_id: int
-    source_message_id: int | None
-    permissions: AgentPermissions
-    run_id: str
-    step_index: int
 
 
 class ToolExecutorLike(Protocol):
+    def available_tool_names(self, scope: RequestScope) -> frozenset[str]: ...
+
     async def execute(
-        self, *, tool_name: str, arguments: str, **context: Unpack[ToolInvocation],
+        self, *, tool_name: str, arguments: str, scope: RequestScope,
     ) -> ToolExecutionResult: ...
+
+
+class ToolBatchTimeout(TimeoutError):
+    """The work window expired. Completed calls, including committed writes, are still authoritative."""
+
+    def __init__(self, completed: list[ToolOutcome]) -> None:
+        super().__init__("Tool batch timed out")
+        self.completed = completed
 
 
 class ToolRunner:
     def __init__(self, executor: ToolExecutorLike) -> None:
         self.executor = executor
 
-    async def run(
-        self,
-        tool_calls: Sequence[ToolCallLike],
-        **context: Unpack[ToolInvocation],
-    ) -> list[ToolOutcome]:
-        # A same-turn report must observe confirmed watchlist changes, even if
-        # the model emits both tools together. Independent reads stay parallel.
-        updates = [call for call in tool_calls if call.name == "watchlist"]
-        updated = [await self._run_one(call, **context) for call in updates]
-        blocked = []
-        if any(outcome.status != ToolStatus.OK for outcome in updated):
-            blocked = [ToolOutcome(call_id=call.id, tool_name=call.name, arguments=call.arguments,
-                                   status=ToolStatus.ERROR,
-                                   content="Report skipped because the requested watchlist edit failed; do not quote the old list.")
-                       for call in tool_calls if call.name == "market_report"]
-        blocked_ids = {outcome.call_id for outcome in blocked}
-        reads = await asyncio.gather(*(
-            self._run_one(call, **context)
-            for call in tool_calls if call.name != "watchlist" and call.id not in blocked_ids
-        ))
-        by_id = {outcome.call_id: outcome for outcome in [*updated, *blocked, *reads]}
-        return [by_id[call.id] for call in tool_calls]
+    def available_tool_names(self, scope: RequestScope) -> frozenset[str]:
+        return self.executor.available_tool_names(scope)
 
-    async def _run_one(
-        self,
-        tool_call: ToolCallLike,
-        **context: Unpack[ToolInvocation],
-    ) -> ToolOutcome:
+    async def run(
+        self, tool_calls: Sequence[LLMToolCall], *, scope: RequestScope, timeout_seconds: float | None = None,
+    ) -> list[ToolOutcome]:
+        """Run independent reads concurrently, then admit dependent work only after successful saves."""
+        results: list[ToolOutcome | None] = [None] * len(tool_calls)
+        groups: dict[Schedule, list[int]] = {schedule: [] for schedule in Schedule}
+        for index, call in enumerate(tool_calls):
+            groups[tool_schedule(call.name)].append(index)
+
+        async def execute(index: int) -> None:
+            results[index] = await self._run_one(tool_calls[index], scope)
+
+        async def save(index: int) -> bool:
+            prior, started = scope.writes.latest, time.perf_counter()
+            try:
+                await execute(index)
+            finally:
+                # A deadline or exception during session cleanup cannot undo a confirmed commit.
+                saved = scope.writes.latest
+                if saved is not None and saved is not prior:
+                    results[index] = ToolOutcome(tool_calls[index], saved, elapsed_ms(started))
+            outcome = results[index]
+            return outcome is not None and outcome.result.status == ToolStatus.OK
+
+        def skip(index: int) -> None:
+            results[index] = ToolOutcome(tool_calls[index], ToolExecutionResult(
+                "Skipped because a required settings change was not confirmed. Do not use the old values.",
+                ToolStatus.ERROR,
+            ))
+
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                async with asyncio.TaskGroup() as group:
+                    for i in groups[Schedule.INDEPENDENT]:
+                        group.create_task(execute(i))
+                    ready = not scope.writes.uncertain
+                    for i in groups[Schedule.SETTINGS]:
+                        if scope.writes.uncertain:
+                            skip(i)
+                        elif not await save(i):
+                            ready = False
+                    for i in groups[Schedule.AFTER_SETTINGS]:
+                        if ready:
+                            group.create_task(execute(i))
+                        else:
+                            skip(i)
+        except TimeoutError as exc:
+            raise ToolBatchTimeout([result for result in results if result is not None]) from exc
+        return [result for result in results if result is not None]
+
+    async def _run_one(self, tool_call: LLMToolCall, scope: RequestScope) -> ToolOutcome:
         started_at = time.perf_counter()
         try:
             execution = await self.executor.execute(
                 tool_name=tool_call.name,
                 arguments=tool_call.arguments,
-                **context,
+                scope=scope,
             )
         except Exception as exc:
-            return ToolOutcome(
-                call_id=tool_call.id,
-                tool_name=tool_call.name,
-                arguments=tool_call.arguments,
-                status=ToolStatus.ERROR,
-                content=f"{tool_call.name} failed: {type(exc).__name__}: {exc}",
-                retryable=True,
-                latency_ms=elapsed_ms(started_at),
+            # Exceptions may carry credentials or provider response bodies.
+            execution = ToolExecutionResult(
+                f"{tool_call.name} failed: {type(exc).__name__}.", ToolStatus.ERROR, retryable=True,
             )
 
-        cleaned = execution.content.strip()
-        status = execution.status
         spec = get_tool_spec(tool_call.name)
-        if status != ToolStatus.OK and spec is not None:
-            cleaned = f"{cleaned}\nNext step: {spec.fallback}".strip()
-        return ToolOutcome(
-            call_id=tool_call.id,
-            tool_name=tool_call.name,
-            arguments=tool_call.arguments,
-            status=status,
-            content=cleaned,
-            metrics=execution.metrics,
-            provenance=execution.provenance or tuple(dict.fromkeys(URL_RE.findall(cleaned))),
-            retryable=execution.retryable,
-            latency_ms=elapsed_ms(started_at),
-            usage_records=execution.usage_records,
-            direct_reply=execution.direct_reply,
-            terminal=execution.terminal,
-        )
+        content = execution.content.strip()
+        if execution.status != ToolStatus.OK and spec is not None:
+            content = f"{content}\nNext step: {spec.fallback}".strip()
+        provenance = tool_provenance(tool_call.name, content, execution.provenance)
+        if content != execution.content or provenance != execution.provenance:
+            execution = replace(execution, content=content, provenance=provenance)
+        return ToolOutcome(tool_call, execution, elapsed_ms(started_at))

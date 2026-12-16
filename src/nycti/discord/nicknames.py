@@ -5,8 +5,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.discord.common import require_guild_manager
-from nycti.discord.core import in_transaction, read_session, require_user, respond
+from nycti.discord.common import in_transaction, read_session, require_guild, respond
 from nycti.member_aliases import format_member_alias_list
 
 
@@ -29,29 +28,25 @@ def register_nickname_commands(bot: Any, *, guild: Any = None) -> None:
         alias: str | None = None,
         note: str = "",
     ) -> None:
-        if not await require_user(interaction, in_guild=True):
+        guild = await require_guild(interaction, manage=None if action == "list" else "manage member aliases")
+        if guild is None:
             return
-        message = await _nickname_reply(bot, interaction, action, user, alias, note)
-        if message is not None:
-            await respond(interaction, message)
+        await respond(interaction, await _nickname_reply(bot, guild.id, interaction.user.id, action, user, alias, note))
 
 
 async def _nickname_reply(
     bot: Any,
-    interaction: discord.Interaction,
+    guild_id: int,
+    requester_id: int,
     action: str,
     user: discord.Member | None,
     alias: str | None,
     note: str,
-) -> str | None:
-    """Return the ephemeral reply, or None when the permission gate already replied."""
+) -> str:
     service = bot.services.members
-    guild_id = interaction.guild.id
     if action == "list":
         rows = await read_session(bot, lambda session: service.list_aliases(session, guild_id=guild_id))
         return format_member_alias_list(rows)
-    if not await require_guild_manager(interaction, "manage member aliases"):
-        return None
     has_alias = bool(alias and alias.strip())
     if action == "add":
         if user is None or not has_alias:
@@ -59,7 +54,7 @@ async def _nickname_reply(
         try:
             row = await in_transaction(bot, lambda session: service.set_alias(
                 session, guild_id=guild_id, user_id=user.id, alias=alias, note=note,
-                created_by_id=interaction.user.id,
+                created_by_id=requester_id,
             ))
         except ValueError as exc:
             return str(exc)

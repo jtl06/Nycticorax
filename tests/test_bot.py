@@ -1,16 +1,21 @@
 import asyncio
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from nycti.discord.reply_delivery import send_message_reply_chunks
+import discord
+
+from tool_fakes import tool_outcome
+from nycti.discord.reply_delivery import DiscordReplyDelivery, send_message_reply_chunks
 
 from nycti.request_control import ActiveRequestRegistry
-from nycti.agent import Agent, AgentRequest, ReplayContext
-from nycti.bot_support import BENCHMARK_USER_ID, build_isolated_benchmark_context
-from nycti.chat.run_state import AgentReply, AnswerProfile, EvidenceMode, StopReason
+from nycti.llm.payloads import parse_json_object_payload
+from nycti.agent import Agent, AgentRequest
+from nycti.replay import BENCHMARK_USER_ID, ReplayRequest
+from nycti_benchmarks.discord_context import build_isolated_benchmark_context
+from nycti.chat.run_state import AgentReply, AgentRun, AnswerProfile, EvidenceMode, StopReason, ToolStatus
 from nycti.discord.core import (
     format_runtime_preference_status,
     register_core_commands,
@@ -37,16 +42,24 @@ from nycti.formatting import (
     format_thinking_block,
     normalize_discord_math,
     normalize_discord_tables,
-    parse_json_object_payload,
     render_custom_emoji_aliases,
     should_include_images_in_chat_request,
     split_message_chunks,
     strip_think_blocks,
 )
+from nycti.bot import NyctiBot, NyctiCommandTree
+from nycti.diagnostics import is_plsfix_request
+from nycti.discord.common import can_manage_guild
+from nycti.discord.message_pipeline import select_human_mentioned_user_ids
+from nycti.discord.progress import _send_typing_while_pending, _try_send_typing_once
+from nycti.discord.rate_limits import DiscordRateLimitCircuitBreaker
+from nycti.error_debug import format_error_debug_message, send_error_debug_message
+from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
+from nycti.procedures import BackgroundProcedureLearner
 
 
 def _test_agent():
-    async def answer(**kwargs):
+    async def answer(request, **kwargs):
         return AgentReply("benchmark answer", kwargs["metrics"], StopReason.FINAL_TEXT, "success"), []
 
     return Agent(
@@ -54,7 +67,7 @@ def _test_agent():
                                  openai_vision_model=None, channel_context_limit=10, discord_admin_user_id=None),
         database=SimpleNamespace(session=Mock()),
         context_builder=SimpleNamespace(memory_service=None, resolve_members=AsyncMock(), prepare=AsyncMock()),
-        vision=SimpleNamespace(), orchestrator=SimpleNamespace(run_chat_with_tools=AsyncMock(side_effect=answer)),
+        vision=SimpleNamespace(), orchestrator=SimpleNamespace(run=AsyncMock(side_effect=answer)),
         emoji_prompt=Mock(return_value=""),
     )
 
@@ -64,31 +77,18 @@ class _RateLimit(Exception):
 
 
 def _breaker(*, tripped: bool = False):
-    from nycti.discord.rate_limits import DiscordRateLimitCircuitBreaker
-
     breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60)
     if tripped:
         breaker.record_exception(_RateLimit())
     return breaker
 
 
-class _FakeTree:
-    def __init__(self) -> None:
-        self.commands: dict[str, object] = {}
-
-    def command(self, *, name: str, **_kwargs):  # type: ignore[no-untyped-def]
-        def decorator(callback):  # type: ignore[no-untyped-def]
-            self.commands[name] = callback
-            return callback
-
-        return decorator
-
-    def add_command(self, _command, **_kwargs) -> None:  # type: ignore[no-untyped-def]
-        return None
-
-
-def _core_bot(**overrides):  # type: ignore[no-untyped-def]
-    tree = _FakeTree()
+def _core_bot(**overrides):
+    commands: dict[str, object] = {}
+    tree = SimpleNamespace(
+        commands=commands, add_command=lambda *_args, **_kwargs: None,
+        command=lambda *, name, **_kwargs: lambda callback: commands.setdefault(name, callback),
+    )
     fields = dict(
         tree=tree, latency=0.1, _depth_preferences={}, _latency_debug_enabled_users=set(),
         _memory_debug_enabled_users=set(), _thinking_enabled_users=set(),
@@ -99,7 +99,17 @@ def _core_bot(**overrides):  # type: ignore[no-untyped-def]
     return bot, tree
 
 
-def _pipeline_bot(reason=None, **extra):  # type: ignore[no-untyped-def]
+def _interaction(**fields):
+    return SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()), **fields)
+
+
+def _command_tree():
+    tree = object.__new__(NyctiCommandTree)
+    tree.client = SimpleNamespace(settings=SimpleNamespace(discord_guild_id=123))
+    return tree
+
+
+def _pipeline_bot(reason=None, **extra):
     return SimpleNamespace(
         settings=SimpleNamespace(discord_guild_id=123, discord_invocation_name="nycti", channel_context_limit=10),
         user=SimpleNamespace(id=9),
@@ -109,7 +119,7 @@ def _pipeline_bot(reason=None, **extra):  # type: ignore[no-untyped-def]
     )
 
 
-def _pipeline_message(**overrides):  # type: ignore[no-untyped-def]
+def _pipeline_message(**overrides):
     fields = dict(
         id=44, content="hello", author=SimpleNamespace(bot=False, id=7),
         guild=SimpleNamespace(id=123), channel=SimpleNamespace(id=55),
@@ -118,9 +128,7 @@ def _pipeline_message(**overrides):  # type: ignore[no-untyped-def]
     return SimpleNamespace(**fields)
 
 
-def _pipeline_patches(breaker, *extra):  # type: ignore[no-untyped-def]
-    from contextlib import ExitStack
-
+def _pipeline_patches(breaker, *extra):
     stack = ExitStack()
     stack.enter_context(patch("nycti.discord.message_pipeline.DISCORD_OUTBOUND_CIRCUIT_BREAKER", breaker))
     stack.enter_context(patch("nycti.discord.message_pipeline.clean_trigger_content", return_value="hello"))
@@ -129,24 +137,21 @@ def _pipeline_patches(breaker, *extra):  # type: ignore[no-untyped-def]
     return stack
 
 
-def _plsfix_message():  # type: ignore[no-untyped-def]
+def _plsfix_message():
     return SimpleNamespace(
         author=SimpleNamespace(id=42), guild=SimpleNamespace(id=1), channel=SimpleNamespace(id=2), id=3,
         jump_url="https://discord.com/channels/1/2/3", reply=AsyncMock(),
     )
 
 
-def _plsfix_bot(admin_id):  # type: ignore[no-untyped-def]
+def _plsfix_bot(admin_id):
     return SimpleNamespace(
         settings=SimpleNamespace(discord_admin_user_id=admin_id, error_debug_channel_id=9),
         database=SimpleNamespace(),
     )
 
 
-def _feedback_bot(*, with_snapshot: bool):  # type: ignore[no-untyped-def]
-    from nycti.bot import NyctiBot
-    from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
-
+def _feedback_bot(*, with_snapshot: bool):
     bot = object.__new__(NyctiBot)
     bot._response_diagnostic_cache = ResponseDiagnosticCache()
     bot.database = SimpleNamespace()
@@ -172,11 +177,13 @@ class BotUtilitiesTests(unittest.TestCase):
             personal_profile_block="- Prefers concise replies.",
             memories_block="- [private; preference] Uses Helix.",
         )
-        request = AgentRequest(
-            guild_id=111, channel_id=222, user_id=333, user_name="Real User", user_global_name="Real Global Name",
-            prompt="Latest LumenOS release?", context_lines=["private Discord history"],
-            image_context_lines=["private image context"], source_message_id=444, mentioned_user_ids=[555],
-            replay=ReplayContext(context, ("[reply depth 1] [2026-07-10 15:29 UTC] MemberA: synthetic reply",)),
+        for leaked_field in ("guild_id", "user_id", "user_name", "channel_id", "source_message_id",
+                             "mentioned_user_ids", "context_lines", "writes", "progress", "show_think_enabled"):
+            with self.subTest(field=leaked_field), self.assertRaises(TypeError):
+                ReplayRequest(prompt="test", prepared=context, **{leaked_field: 123})
+        request = ReplayRequest(
+            prompt="Latest LumenOS release?", prepared=context,
+            lines=("[reply depth 1] [2026-07-10 15:29 UTC] MemberA: synthetic reply",),
         )
         reply = asyncio.run(agent.respond(request))
         self.assertEqual("benchmark answer", reply.text)
@@ -184,13 +191,13 @@ class BotUtilitiesTests(unittest.TestCase):
         agent.database.session.assert_not_called()
         agent.context_builder.prepare.assert_not_awaited()
         agent.emoji_prompt.assert_not_called()
-        call = agent.orchestrator.run_chat_with_tools.await_args.kwargs
-        self.assertIsNone(call["guild_id"])
-        self.assertIsNone(call["channel_id"])
-        self.assertEqual(BENCHMARK_USER_ID, call["user_id"])
-        self.assertIsNone(call["source_message_id"])
-        self.assertEqual(EvidenceMode.CITED, call["evidence_mode"])
-        rendered_prompt = call["messages"][1]["content"]
+        call = agent.orchestrator.run.await_args.args[0]
+        self.assertIsNone(call.scope.guild_id)
+        self.assertIsNone(call.scope.channel_id)
+        self.assertEqual(BENCHMARK_USER_ID, call.scope.user_id)
+        self.assertIsNone(call.scope.source_message_id)
+        self.assertEqual(EvidenceMode.CITED, call.evidence_mode)
+        rendered_prompt = call.messages[1]["content"]
         self.assertIsInstance(rendered_prompt, str)
         for expected in (f"Current user: benchmark (id={BENCHMARK_USER_ID})", "Latest LumenOS release?",
                          "July 10, 2026", "Prefers concise replies", "Uses Helix", "MemberA: synthetic reply"):
@@ -217,44 +224,40 @@ class BotUtilitiesTests(unittest.TestCase):
         agent.context_builder.prepare.assert_awaited_once()
         session.commit.assert_awaited_once_with()
         agent.emoji_prompt.assert_called_once()
-        call = agent.orchestrator.run_chat_with_tools.await_args.kwargs
-        self.assertEqual(EvidenceMode.INTERNAL, call["evidence_mode"])
+        call = agent.orchestrator.run.await_args.args[0]
+        self.assertEqual(EvidenceMode.INTERNAL, call.evidence_mode)
 
     def test_procedure_learning_queues_only_uncorrected_successful_tool_runs(self) -> None:
-        from nycti.procedures import BackgroundProcedureLearner
-
-        cases = (
-            ("successful", {
-                "agent_final_status": "success", "agent_stop_reason": "final_text", "agent_correction_count": 0,
-                "agent_run_id": "run-1", "agent_successful_tool_sequence": "quote, web, quote",
-                "procedure_memory_ids": "7",
-            }, True),
-            ("corrected", {
-                "agent_final_status": "success", "agent_stop_reason": "final_text", "agent_correction_count": 1,
-                "agent_successful_tool_sequence": "quote, web",
-            }, False),
-        )
-        for name, metrics, expected in cases:
-            with self.subTest(name):
+        run = AgentRun(messages=[], model_turns=1)
+        run.record_outcome(tool_outcome("1", "quote", '{"symbols":["AMD"],"sensitive-key":42}', ToolStatus.OK, "private"))
+        run.record_outcome(tool_outcome("2", "web", '{"queries":["secret"]}', ToolStatus.OK, "result"))
+        run.record_outcome(tool_outcome("3", "send_msg", "{}", ToolStatus.OK, "excluded"))
+        run.record_outcome(tool_outcome("4", "url_extract", "{}", ToolStatus.ERROR, "failed"))
+        run.model_turns = 2
+        run.record_outcome(tool_outcome("5", "quote", '{"symbols":["IBM"]}', ToolStatus.OK, "private"))
+        for corrections, feedback, expected in ((0, False, True), (1, False, False), (0, True, False)):
+            with self.subTest(corrections=corrections, feedback=feedback):
                 learner = object.__new__(BackgroundProcedureLearner)
                 learner.schedule = Mock(return_value=True)
-                scheduled = learner.schedule_from_metrics(
-                    guild_id=1, channel_id=2, user_id=3, source_message_id=4,
-                    request_text="Why is the market down?", metrics=metrics,
+                reply = AgentReply(
+                    "answer", None, StopReason.FINAL_TEXT, "success", steps=tuple(run.step_records),
+                    run_id=run.run_id, corrections=corrections, procedure_ids=(7,), correction_context=feedback,
                 )
-                self.assertEqual(expected, scheduled)
+                self.assertEqual(expected, learner.schedule_from_reply(
+                    guild_id=1, channel_id=2, user_id=3, source_message_id=4,
+                    request_text="Why is the market down?", reply=reply,
+                ))
                 if expected:
                     learner.schedule.assert_called_once_with(
-                        guild_id=1, channel_id=2, user_id=3, source_message_id=4, source_run_id="run-1",
+                        guild_id=1, channel_id=2, user_id=3, source_message_id=4, source_run_id=run.run_id,
                         request_text="Why is the market down?", successful_tools=("quote", "web"),
-                        selected_procedure_ids=(7,), execution_recipe=(),
+                        selected_procedure_ids=(7,),
+                        execution_recipe=("batch 1: quote(symbols) + web(queries)", "batch 2: quote(symbols)"),
                     )
                 else:
                     learner.schedule.assert_not_called()
 
     def test_context_mentions_exclude_nycti_other_bots_and_duplicates(self) -> None:
-        from nycti.bot_support import select_human_mentioned_user_ids
-
         mentions = [
             SimpleNamespace(id=99, bot=True),
             SimpleNamespace(id=10, bot=False),
@@ -283,36 +286,25 @@ class BotUtilitiesTests(unittest.TestCase):
         bot, tree = _core_bot(
             _active_requests=SimpleNamespace(cancel=Mock(return_value=True), cancel_all=lambda: 0),
         )
-        response = SimpleNamespace(send_message=AsyncMock())
-        interaction = SimpleNamespace(
-            user=SimpleNamespace(id=42), guild=SimpleNamespace(id=1), channel=SimpleNamespace(id=2), response=response,
-        )
+        interaction = _interaction(user=SimpleNamespace(id=42), guild=SimpleNamespace(id=1), channel=SimpleNamespace(id=2))
 
-        asyncio.run(tree.commands["depth"](interaction, "grounded"))  # type: ignore[operator]
+        def run(name, *args):
+            asyncio.run(tree.commands[name](interaction, *args))
+            return interaction.response.send_message.await_args
 
+        self.assertIn("`grounded`", run("depth", "grounded").args[0])
         self.assertEqual(AnswerProfile.GROUNDED, bot._depth_preferences[42])
-        self.assertIn("`grounded`", response.send_message.await_args.args[0])
-
-        response.send_message.reset_mock()
-        asyncio.run(tree.commands["depth"](interaction, None))  # type: ignore[operator]
-        self.assertIn("answer depth: `grounded`", response.send_message.await_args.args[0])
-
-        response.send_message.reset_mock()
-        asyncio.run(tree.commands["cancel"](interaction))  # type: ignore[operator]
+        self.assertIn("answer depth: `grounded`", run("depth", None).args[0])
+        self.assertIn("Cancelling", run("cancel").args[0])
         bot._active_requests.cancel.assert_called_once_with((2, 42))
-        self.assertIn("Cancelling", response.send_message.await_args.args[0])
 
-        response.send_message.reset_mock()
-        asyncio.run(tree.commands["reset"](interaction))  # type: ignore[operator]
-        self.assertIn("Manage Server", response.send_message.await_args.args[0])
-        self.assertTrue(response.send_message.await_args.kwargs["ephemeral"])
+        denied = run("reset")
+        self.assertIn("Manage Server", denied.args[0])
+        self.assertTrue(denied.kwargs["ephemeral"])
         self.assertEqual(AnswerProfile.GROUNDED, bot._depth_preferences[42])
-
-        response.send_message.reset_mock()
         with patch("nycti.discord.common.can_manage_guild", return_value=True):
-            asyncio.run(tree.commands["reset"](interaction))  # type: ignore[operator]
+            self.assertIn("cleared per-user preferences", run("reset").args[0])
         self.assertEqual({}, bot._depth_preferences)
-        self.assertIn("cleared per-user preferences", response.send_message.await_args.args[0])
         self.assertTrue(getattr(tree.commands["reset"], "__discord_app_commands_guild_only__", False))
 
     def test_reset_rejects_dm_without_clearing_runtime_state(self) -> None:
@@ -320,74 +312,56 @@ class BotUtilitiesTests(unittest.TestCase):
             _depth_preferences={42: AnswerProfile.DEEP}, _latency_debug_enabled_users={42},
             _active_requests=SimpleNamespace(cancel_all=Mock(return_value=1)),
         )
-        response = SimpleNamespace(send_message=AsyncMock())
-        interaction = SimpleNamespace(user=SimpleNamespace(id=42), guild=None, response=response)
+        interaction = _interaction(user=SimpleNamespace(id=42), guild=None)
 
-        asyncio.run(tree.commands["reset"](interaction))  # type: ignore[operator]
+        asyncio.run(tree.commands["reset"](interaction))
 
         self.assertEqual({42: AnswerProfile.DEEP}, bot._depth_preferences)
         bot._active_requests.cancel_all.assert_not_called()
-        self.assertEqual("This command only works in a server channel.", response.send_message.await_args.args[0])
+        self.assertEqual(
+            "This command only works in a server channel.", interaction.response.send_message.await_args.args[0],
+        )
 
     def test_unknown_user_type_cannot_manage_guild(self) -> None:
-        from nycti.discord.common import can_manage_guild
-
         self.assertFalse(can_manage_guild(None))
         self.assertFalse(can_manage_guild(SimpleNamespace(guild_permissions=SimpleNamespace(manage_guild=True))))
 
     def test_command_tree_rejects_dm_and_wrong_configured_guild(self) -> None:
-        import discord
-
-        from nycti.bot import NyctiCommandTree
-
-        app = discord.InteractionType.application_command
         cases = (
-            ("wrong guild", 999, app, False, "This bot is configured for a different server."),
-            ("dm", None, app, False, "This command only works in a server channel."),
-            ("configured guild", 123, app, True, None),
+            ("wrong guild", 999, "This bot is configured for a different server."),
+            ("dm", None, "This command only works in a server channel."),
+            ("configured guild", 123, None),
         )
-        for name, guild_id, kind, allowed, notice in cases:
+        for name, guild_id, notice in cases:
             with self.subTest(name):
-                tree = object.__new__(NyctiCommandTree)
-                tree.client = SimpleNamespace(settings=SimpleNamespace(discord_guild_id=123))
                 response = SimpleNamespace(is_done=lambda: False, send_message=AsyncMock())
-                interaction = SimpleNamespace(guild_id=guild_id, type=kind, response=response)
-                self.assertEqual(allowed, asyncio.run(tree.interaction_check(interaction)))
+                interaction = SimpleNamespace(
+                    guild_id=guild_id, type=discord.InteractionType.application_command, response=response,
+                )
+                self.assertEqual(notice is None, asyncio.run(_command_tree().interaction_check(interaction)))
                 if notice is None:
                     response.send_message.assert_not_awaited()
                 else:
                     self.assertEqual(notice, response.send_message.await_args.args[0])
 
         with self.subTest("wrong guild autocomplete"):
-            tree = object.__new__(NyctiCommandTree)
-            tree.client = SimpleNamespace(settings=SimpleNamespace(discord_guild_id=123))
             response = SimpleNamespace(is_done=lambda: False, autocomplete=AsyncMock())
             interaction = SimpleNamespace(guild_id=999, type=discord.InteractionType.autocomplete, response=response)
-            self.assertFalse(asyncio.run(tree.interaction_check(interaction)))
+            self.assertFalse(asyncio.run(_command_tree().interaction_check(interaction)))
             response.autocomplete.assert_awaited_once_with([])
 
     def test_interaction_check_429_opens_cooldown_without_retry(self) -> None:
-        import discord
-
-        from nycti.bot import NyctiCommandTree
-
         breaker = _breaker()
-        tree = object.__new__(NyctiCommandTree)
-        tree.client = SimpleNamespace(settings=SimpleNamespace(discord_guild_id=123))
         response = SimpleNamespace(is_done=lambda: False, send_message=AsyncMock(side_effect=_RateLimit()))
-        interaction = SimpleNamespace(
-            guild_id=999, type=discord.InteractionType.application_command, response=response,
-        )
+        interaction = SimpleNamespace(guild_id=999, type=discord.InteractionType.application_command, response=response)
 
         with patch("nycti.bot.DISCORD_OUTBOUND_CIRCUIT_BREAKER", breaker):
-            self.assertFalse(asyncio.run(tree.interaction_check(interaction)))
+            self.assertFalse(asyncio.run(_command_tree().interaction_check(interaction)))
 
         self.assertTrue(breaker.is_open)
         response.send_message.assert_awaited_once()
 
     def test_message_handling_ignores_other_guilds_when_configured(self) -> None:
-        from nycti.bot import NyctiBot
-
         bot = _pipeline_bot()
         message = _pipeline_message(guild=SimpleNamespace(id=999))
 
@@ -401,8 +375,6 @@ class BotUtilitiesTests(unittest.TestCase):
         bot._invocation_policy.reason_for.assert_awaited_once_with(message, bot_user=bot.user)
 
     def test_message_cooldown_skips_member_writes_and_addressedness_model(self) -> None:
-        from nycti.bot import NyctiBot
-
         breaker = _breaker(tripped=True)
         bot = _pipeline_bot()
 
@@ -413,8 +385,6 @@ class BotUtilitiesTests(unittest.TestCase):
         bot._invocation_policy.reason_for.assert_not_awaited()
 
     def test_active_request_notice_429_opens_cooldown(self) -> None:
-        from nycti.bot import NyctiBot
-
         breaker = _breaker()
         bot = _pipeline_bot(
             InvocationReason.MENTION, _active_requests=ActiveRequestRegistry(),
@@ -437,8 +407,6 @@ class BotUtilitiesTests(unittest.TestCase):
         message.reply.assert_awaited_once()
 
     def test_initial_typing_429_aborts_before_progress_and_context(self) -> None:
-        from nycti.bot import NyctiBot
-
         breaker = _breaker()
         context_collector = SimpleNamespace(build_message_context_with_members=AsyncMock())
         bot = _pipeline_bot(
@@ -459,8 +427,6 @@ class BotUtilitiesTests(unittest.TestCase):
         context_collector.build_message_context_with_members.assert_not_awaited()
 
     def test_context_period_429_aborts_before_llm_and_cleans_progress(self) -> None:
-        from nycti.bot import NyctiBot
-
         breaker = _breaker()
         progress = SimpleNamespace(discard=AsyncMock())
         progress_factory = Mock(return_value=SimpleNamespace(start=Mock(return_value=progress)))
@@ -494,8 +460,6 @@ class BotUtilitiesTests(unittest.TestCase):
         progress.discard.assert_awaited_once()
 
     def test_context_fetch_owns_slot_and_can_be_cancelled(self):
-        from nycti.bot import NyctiBot
-
         async def scenario():
             started = asyncio.Event()
 
@@ -525,13 +489,10 @@ class BotUtilitiesTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_memory_is_queued_only_after_complete_reply_delivery(self) -> None:
-        from nycti.bot import NyctiBot
-        from nycti.discord.reply_delivery import DiscordReplyDelivery
-
         events: list[str] = []
         progress = SimpleNamespace(advance=AsyncMock(), claim=AsyncMock(return_value=None), discard=AsyncMock())
 
-        async def deliver(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        async def deliver(*_args, **_kwargs):
             events.append("delivery")
             return DiscordReplyDelivery((), complete=True)
 
@@ -546,7 +507,7 @@ class BotUtilitiesTests(unittest.TestCase):
                 return_value=AgentReply("answer", None, StopReason.FINAL_TEXT, "success"))),
             _render_discord_emojis=Mock(side_effect=lambda text, _guild: text),
             _background_memory_writer=SimpleNamespace(schedule=Mock(side_effect=lambda **_: events.append("memory"))),
-            _background_procedure_learner=SimpleNamespace(schedule_from_metrics=Mock()),
+            _background_procedure_learner=SimpleNamespace(schedule_from_reply=Mock()),
             _latency_debug_enabled_users=set(),
             _memory_debug_enabled_users=set(),
             _thinking_enabled_users=set(),
@@ -575,14 +536,12 @@ class BotUtilitiesTests(unittest.TestCase):
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, current_message="I follow NVDA.",
             recent_context="recent context", correction_context=False,
         )
-        bot._background_procedure_learner.schedule_from_metrics.assert_called_once_with(
+        bot._background_procedure_learner.schedule_from_reply.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, request_text="I follow NVDA.",
-            metrics=None,
+            reply=bot.agent.respond.return_value,
         )
 
     def test_bad_bot_shortcut_requires_an_accepted_invocation(self) -> None:
-        from nycti.bot import NyctiBot
-
         cases = (
             ("unaddressed does not bypass policy", None, "bad bot", False),
             ("accepted reply", InvocationReason.REPLY, "bad bot: stale answer", True),
@@ -599,8 +558,6 @@ class BotUtilitiesTests(unittest.TestCase):
                     bot._handle_bad_bot_feedback.assert_not_awaited()
 
     def test_plsfix_requires_an_explicit_exact_admin_id(self) -> None:
-        from nycti.bot import NyctiBot
-
         cases = (("unset admin", None, False, "disabled"), ("other admin", 7, False, "admin-only"),
                  ("exact admin", 42, True, "Captured"))
         for name, admin_id, sends, notice in cases:
@@ -612,8 +569,6 @@ class BotUtilitiesTests(unittest.TestCase):
                 self.assertIn(notice, message.reply.await_args.args[0])
 
     def test_plsfix_does_not_send_status_after_diagnostic_429(self) -> None:
-        from nycti.bot import NyctiBot
-
         breaker = _breaker()
         message = _plsfix_message()
 
@@ -636,12 +591,6 @@ class BotUtilitiesTests(unittest.TestCase):
                 self.assertEqual(format_ping_message(latency), expected)
 
     def test_typing_heartbeat_repeats_until_done_event(self) -> None:
-        try:
-            from nycti.discord import progress as bot_module
-            from nycti.discord.progress import _send_typing_while_pending
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         class FakeChannel:
             def __init__(self) -> None:
                 self.typing_calls = 0
@@ -652,7 +601,7 @@ class BotUtilitiesTests(unittest.TestCase):
         async def run_test() -> int:
             channel = FakeChannel()
             done = asyncio.Event()
-            with patch.object(bot_module, "TYPING_HEARTBEAT_SECONDS", 0.01):
+            with patch("nycti.discord.progress.TYPING_HEARTBEAT_SECONDS", 0.01):
                 task = asyncio.create_task(_send_typing_while_pending(channel, done))
                 await asyncio.sleep(0.025)
                 done.set()
@@ -662,11 +611,6 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertGreaterEqual(asyncio.run(run_test()), 2)
 
     def test_typing_is_suppressed_during_discord_cooldown(self) -> None:
-        try:
-            from nycti.discord.progress import _try_send_typing_once
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         channel = SimpleNamespace(trigger_typing=AsyncMock())
         with patch("nycti.discord.progress.DISCORD_OUTBOUND_CIRCUIT_BREAKER", _breaker(tripped=True)):
             asyncio.run(_try_send_typing_once(channel))
@@ -674,11 +618,6 @@ class BotUtilitiesTests(unittest.TestCase):
         channel.trigger_typing.assert_not_awaited()
 
     def test_command_tree_429_opens_cooldown_without_default_traceback(self) -> None:
-        try:
-            from nycti.bot import NyctiCommandTree
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         breaker = _breaker()
         interaction = SimpleNamespace(command=SimpleNamespace(name="reset"))
         wrapped_error = SimpleNamespace(original=_RateLimit())
@@ -689,8 +628,6 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertTrue(breaker.is_open)
 
     def test_progress_message_is_edited_into_final_reply(self) -> None:
-        from nycti.bot import NyctiBot
-
         progress_message = SimpleNamespace(edit=AsyncMock())
         progress_message.edit.return_value = progress_message
         source_message = SimpleNamespace(reply=AsyncMock(), channel=SimpleNamespace(send=AsyncMock()))
@@ -714,8 +651,6 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertTrue(sent.complete)
 
     def test_user_mention_reply_is_sent_fresh_and_can_ping_only_users(self) -> None:
-        from nycti.bot import NyctiBot
-
         progress_message = SimpleNamespace(delete=AsyncMock(), edit=AsyncMock())
         sent_message = SimpleNamespace(id=77)
         source_message = SimpleNamespace(
@@ -744,11 +679,6 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertTrue(sent.complete)
 
     def test_format_error_debug_message_sanitizes_and_includes_metadata(self) -> None:
-        try:
-            from nycti.error_debug import format_error_debug_message
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         message = format_error_debug_message(
             kind="provider_recovery", source_channel_id=123, source_message_id=456, source_user_id=789,
             source_message_url="https://discord.com/channels/1/123/456",
@@ -763,11 +693,6 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertNotIn("``` secret fence", message)
 
     def test_plsfix_request_detection_accepts_discord_style_phrases(self) -> None:
-        try:
-            from nycti.diagnostics import is_plsfix_request
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         for text, expected in (("plsfix", True), ("nycti pls fix this", True), ("please fix", True),
                                ("can you fix this answer?", False)):
             with self.subTest(text=text):
@@ -796,11 +721,6 @@ class BotUtilitiesTests(unittest.TestCase):
                 message.reply.assert_awaited_once_with(expected, mention_author=False)
 
     def test_send_error_debug_message_attaches_payload_file(self) -> None:
-        try:
-            from nycti.error_debug import send_error_debug_message
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         channel = SimpleNamespace(send=AsyncMock())
         bot = SimpleNamespace(get_channel=Mock(return_value=channel))
 
@@ -815,11 +735,6 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertEqual(getattr(channel.send.await_args.kwargs["file"], "filename"), "request.json")
 
     def test_error_debug_send_is_suppressed_during_discord_cooldown(self) -> None:
-        try:
-            from nycti.error_debug import send_error_debug_message
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"Optional bot runtime dependency is not installed: {exc.name}")
-
         bot = SimpleNamespace(get_channel=Mock())
         with patch("nycti.error_debug.DISCORD_OUTBOUND_CIRCUIT_BREAKER", _breaker(tripped=True)):
             delivered = asyncio.run(send_error_debug_message(bot, channel_id=123, content="debug"))
@@ -892,62 +807,27 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertTrue(all(len(page) <= 2000 for page in (help_page_one, help_page_two)))
 
     def test_format_latency_debug_block_contains_expected_keys(self) -> None:
-        block = format_latency_debug_block(
-            {
-                "chat_model": "gpt-4.1-mini",
-                "vision_model": "gpt-4.1-vision",
-                "active_chat_model": "gpt-4.1-vision",
-                "memory_model": "gpt-4.1-nano",
-                "chat_prompt_tokens": 1200,
-                "chat_completion_tokens": 300,
-                "chat_total_tokens": 1500,
-                "end_to_end_ms": 1000,
-                "context_fetch_ms": 40,
-                "ctx_recent_ms": 18,
-                "channel_context_mode": "summary",
-                "channel_context_multiplier": 2,
-                "channel_context_status": "ok",
-                "channel_context_fetch_count": 1,
-                "channel_context_fetch_ms": 35,
-                "channel_context_summary_tokens": 220,
-                "memory_retrieval_ms": 30,
-                "vision_summary_ms": 55,
-                "native_tool_fallback_count": 1,
-                "provider_recovery_notice": "native tool request was rejected; switched to plain/XML tool fallback",
-                "tool_call_count": 3,
-                "market_data_provider": "twelvedata",
-                "stock_quote_symbols": "SPX, ES",
-                "stock_quote_symbol_count": 2,
-                "stock_quote_status": "mixed",
-                "stock_quote_error": "Market quote for `SPX` failed because the Twelve Data request failed.",
-                "stock_quote_count": 1,
-                "stock_quote_ms": 45,
-                "price_history_symbol": "SPY",
-                "price_history_interval": "1day",
-                "price_history_status": "ok",
-                "price_history_error": "",
-                "price_history_count": 1,
-                "price_history_ms": 32,
-                "web_search_query_count": 2,
-                "web_search_ms": 120,
-                "duplicate_tool_call_count": 1,
-                "chat_empty_turn_count": 1,
-                "chat_empty_turn_feature": "chat_reply",
-                "chat_empty_final_count": 1,
-                "chat_final_failure_count": 1,
-                "chat_final_failure_reason": "empty",
-                "chat_final_failure_error": "RuntimeError: provider unavailable",
-                "chat_final_raw_output_kind": "tavily_dump",
-                "chat_llm_ms": 800,
-                "chat_usage_write_ms": 5,
-                "chat_commit_ms": 10,
-                "reply_generation_ms": 900,
-                "agent_run_id": "run-123",
-                "agent_model_turn_count": 2,
-                "agent_tool_call_count": 3,
-                "agent_stop_reason": "final_text",
-            }
-        )
+        block = format_latency_debug_block({
+            "chat_model": "gpt-4.1-mini", "vision_model": "gpt-4.1-vision", "active_chat_model": "gpt-4.1-vision",
+            "memory_model": "gpt-4.1-nano", "chat_prompt_tokens": 1200, "chat_completion_tokens": 300,
+            "chat_total_tokens": 1500, "end_to_end_ms": 1000, "context_fetch_ms": 40, "ctx_recent_ms": 18,
+            "channel_context_mode": "summary", "channel_context_multiplier": 2, "channel_context_status": "ok",
+            "channel_context_fetch_count": 1, "channel_context_fetch_ms": 35, "channel_context_summary_tokens": 220,
+            "memory_retrieval_ms": 30, "vision_summary_ms": 55, "native_tool_fallback_count": 1,
+            "provider_recovery_notice": "native tool request was rejected; switched to plain/XML tool fallback",
+            "tool_call_count": 3, "market_data_provider": "twelvedata", "stock_quote_symbols": "SPX, ES",
+            "stock_quote_symbol_count": 2, "stock_quote_status": "mixed",
+            "stock_quote_error": "Market quote for `SPX` failed because the Twelve Data request failed.",
+            "stock_quote_count": 1, "stock_quote_ms": 45, "price_history_symbol": "SPY",
+            "price_history_interval": "1day", "price_history_status": "ok", "price_history_error": "",
+            "price_history_count": 1, "price_history_ms": 32, "web_search_query_count": 2, "web_search_ms": 120,
+            "duplicate_tool_call_count": 1, "chat_empty_turn_count": 1, "chat_empty_turn_feature": "chat_reply",
+            "chat_empty_final_count": 1, "chat_final_failure_count": 1, "chat_final_failure_reason": "empty",
+            "chat_final_failure_error": "RuntimeError: provider unavailable",
+            "chat_final_raw_output_kind": "tavily_dump", "chat_llm_ms": 800, "chat_usage_write_ms": 5,
+            "chat_commit_ms": 10, "reply_generation_ms": 900, "agent_run_id": "run-123",
+            "agent_model_turn_count": 2, "agent_tool_call_count": 3, "agent_stop_reason": "final_text",
+        })
         expected_lines = (
             "latency_debug_ms", "chat_model: gpt-4.1-mini", "vision_model: gpt-4.1-vision",
             "active_chat_model: gpt-4.1-vision", "memory_model: gpt-4.1-nano", "chat_prompt_tokens: 1200",
@@ -1063,8 +943,6 @@ class BotUtilitiesTests(unittest.TestCase):
                 self.assertEqual(expected, render_custom_emoji_aliases(text, aliases))
 
     def test_bot_renders_any_available_guild_emoji_alias(self) -> None:
-        from nycti.bot import NyctiBot
-
         class _Emoji:
             name = "fatfroghmm"
             available = True

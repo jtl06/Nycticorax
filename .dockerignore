@@ -11,7 +11,13 @@ __pycache__
 *.py[cod]
 *.sqlite*
 *.db
+*.db-*
 tests
 scripts
-SETUP_REVIEW.md
-END_USER_IMPROVEMENTS.md
+.local
+.claude
+build
+dist
+docs
+benchmarks/results
+**/*.egg-info

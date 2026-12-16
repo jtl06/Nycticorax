@@ -1,36 +1,18 @@
-from contextlib import asynccontextmanager
+from db_fakes import DatabaseCase
+from nycti.feedback_store import load_run_telemetry
 import json
 from types import SimpleNamespace
-import unittest
 
-from nycti.db.models import AgentRunEvent, AgentStepEvent, ToolCallEvent, UsageEvent
-from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
+from tool_fakes import tool_outcome
+from sqlalchemy import select
+from nycti.db.models import ToolCallEvent, UsageEvent
+from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolStatus
+from nycti.chat.run_state import RequestScope
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.agent_trace import diagnostic_json, steps_json, tool_fixtures_json
 
 
-class _Session:
-    def __init__(self) -> None:
-        self.rows: list[object] = []
-        self.commits = 0
-
-    def add_all(self, rows: list[object]) -> None:
-        self.rows.extend(rows)
-
-    async def commit(self) -> None:
-        self.commits += 1
-
-
-class _Database:
-    def __init__(self) -> None:
-        self.session_value = _Session()
-
-    @asynccontextmanager
-    async def session(self):
-        yield self.session_value
-
-
-class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
+class AgentRunTelemetryTests(DatabaseCase):
     def test_diagnostic_message_serialization_omits_image_payloads(self) -> None:
         rendered = diagnostic_json(
             [
@@ -106,7 +88,7 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
     def test_tool_fixture_serialization_preserves_status_and_arguments(self) -> None:
         rendered = tool_fixtures_json(
             [
-                ToolOutcome(
+                tool_outcome(
                     call_id="call-1",
                     tool_name="web",
                     arguments='{"queries":["current news"]}',
@@ -123,9 +105,9 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["https://example.test/news"], payload[0]["provenance"])
 
     async def test_flush_persists_run_outcome_steps_and_usage_together(self) -> None:
-        database = _Database()
-        writer = AgentRunTelemetryWriter(database)  # type: ignore[arg-type]
-        run = AgentRun(messages=[])
+        writer = AgentRunTelemetryWriter(self.database)
+        metrics = {}
+        run = AgentRun(messages=[], metrics=metrics)
         run.final_status = "fallback"
         run.final_failure_reason = "provider_error"
         run.stop_reason = StopReason.PROVIDER_ERROR
@@ -148,54 +130,37 @@ class AgentRunTelemetryTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        self.assertTrue(writer.submit(run, guild_id=1, channel_id=2, user_id=3))
+        run.finish("No quote.")
+        run.started_at -= 60
+        self.assertTrue(writer.submit(run, scope=RequestScope(guild_id=1, channel_id=2, user_id=3)))
         # The queue must not keep the mutable run alive or measure database backlog.
         run.started_at -= 60
         run.step_records.clear()
         run.usage_records.clear()
         await writer.close()
 
-        rows = database.session_value.rows
-        run_event = next(row for row in rows if isinstance(row, AgentRunEvent))
+        telemetry = await load_run_telemetry(self.database, run_id=run.run_id)
+        run_event = telemetry.run
+        self.assertEqual(metrics["agent_latency_ms"], run_event.latency_ms)
+        self.assertEqual(metrics["agent_model_turn_count"], run_event.model_turn_count)
         self.assertLess(run_event.latency_ms, 60_000)
         self.assertEqual("fallback", run_event.final_status)
         self.assertEqual("provider_error", run_event.failure_reason)
-        self.assertTrue(any(isinstance(row, AgentStepEvent) for row in rows))
-        [tool] = [row for row in rows if isinstance(row, ToolCallEvent)]
+        self.assertEqual("done", telemetry.steps[-1].state)
+        async with self.sessions() as session:
+            tool = await session.scalar(select(ToolCallEvent))
+            usage = await session.scalar(select(UsageEvent))
         self.assertEqual(("quote", "ok", 45, 3), (tool.tool_name, tool.status, tool.latency_ms, tool.user_id))
-        [usage] = [row for row in rows if isinstance(row, UsageEvent)]
         self.assertEqual(("clarifai", 12, 1, 2, 3), (
             usage.provider, usage.total_tokens, usage.guild_id, usage.channel_id, usage.user_id,
         ))
-        self.assertEqual(1, database.session_value.commits)
-
-    async def test_submit_is_nonblocking_and_close_drains_queue(self) -> None:
-        database = _Database()
-        writer = AgentRunTelemetryWriter(database)  # type: ignore[arg-type]
-        run = AgentRun(messages=[])
-        run.stop_reason = StopReason.FINAL_TEXT
         run.add_step_record(state=AgentStep.DONE, status="stopped")
-
-        self.assertTrue(writer.submit(run, guild_id=1, channel_id=2, user_id=3))
-        await writer.close()
-
-        self.assertEqual(1, database.session_value.commits)
-        self.assertTrue(any(isinstance(row, AgentRunEvent) for row in database.session_value.rows))
-
-    async def test_submit_after_close_is_rejected(self) -> None:
-        writer = AgentRunTelemetryWriter(_Database())  # type: ignore[arg-type]
-        await writer.close()
-
-        self.assertFalse(writer.submit(AgentRun(messages=[]), guild_id=1, channel_id=2, user_id=3))
+        self.assertFalse(writer.submit(run, scope=RequestScope(user_id=3)))
 
     async def test_submit_without_persistable_data_does_not_start_worker(self) -> None:
         writer = AgentRunTelemetryWriter(SimpleNamespace())  # type: ignore[arg-type]
         run = AgentRun(messages=[])
         run.add_step_record(state=AgentStep.DONE, status="stopped")
 
-        self.assertFalse(writer.submit(run, guild_id=1, channel_id=2, user_id=3))
+        self.assertFalse(writer.submit(run, scope=RequestScope(guild_id=1, channel_id=2, user_id=3)))
         self.assertIsNone(writer._jobs.task)
-
-
-if __name__ == "__main__":
-    unittest.main()

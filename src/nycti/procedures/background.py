@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import logging
-from typing import Iterable, Mapping
 
 from nycti.background_worker import BoundedBackgroundWorker
+from nycti.chat.run_state import AgentReply, AgentStep, StopReason, ToolStatus
+from nycti.procedures.policy import parse_procedure_ids, parse_tool_names
 from nycti.procedures.recipe import execution_recipe_from_steps
-from nycti.procedures.service import ProcedureMemoryService, parse_procedure_ids, parse_tool_names
+from nycti.procedures.service import ProcedureMemoryService
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_PROCEDURE_QUEUE_MAXSIZE = 32
@@ -92,7 +94,7 @@ class BackgroundProcedureLearner:
         LOGGER.warning("Procedure-learning queue is full; dropping optional run %s.", source_run_id)
         return False
 
-    def schedule_from_metrics(
+    def schedule_from_reply(
         self,
         *,
         guild_id: int | None,
@@ -100,28 +102,24 @@ class BackgroundProcedureLearner:
         user_id: int | None,
         source_message_id: int | None,
         request_text: str,
-        metrics: Mapping[str, int | str] | None,
+        reply: AgentReply,
     ) -> bool:
         """Only uncorrected, successful final-text runs may feed candidate collection."""
-        if (
-            metrics is None
-            or str(metrics.get("agent_final_status", "")).casefold() != "success"
-            or str(metrics.get("agent_stop_reason", "")).casefold() != "final_text"
-            or int(metrics.get("agent_correction_count", 0) or 0) > 0
-        ):
+        if (reply.status != "success" or reply.stop_reason != StopReason.FINAL_TEXT
+                or reply.corrections or reply.correction_context):
+            return False
+        steps = tuple(
+            step for step in reply.steps
+            if step.state == AgentStep.TOOLS and step.status == ToolStatus.OK
+            and step.tool_name and step.tool_name not in NON_LEARNABLE_TOOLS
+        )
+        if not steps:
             return False
         return self.schedule(
-            guild_id=guild_id,
-            channel_id=channel_id,
-            user_id=user_id,
-            source_message_id=source_message_id,
-            source_run_id=str(metrics.get("agent_run_id", "") or "") or None,
-            request_text=request_text,
-            successful_tools=parse_tool_names(
-                metrics.get("agent_successful_tool_sequence", metrics.get("routing_successful_tools", ""))
-            ),
-            selected_procedure_ids=parse_procedure_ids(metrics.get("procedure_memory_ids", "")),
-            execution_recipe=execution_recipe_from_steps(metrics.get("_diagnostic_agent_steps_json", "")),
+            guild_id=guild_id, channel_id=channel_id, user_id=user_id, source_message_id=source_message_id,
+            source_run_id=reply.run_id, request_text=request_text,
+            successful_tools=tuple(dict.fromkeys(step.tool_name for step in steps)),
+            selected_procedure_ids=reply.procedure_ids, execution_recipe=execution_recipe_from_steps(steps),
         )
 
     async def run(self, job: ProcedureLearningJob) -> None:

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Collection, Sequence
+import asyncio
+from collections.abc import Awaitable, Collection
 from dataclasses import dataclass, field
-from typing import Callable, get_type_hints
+from enum import Enum, auto
+from typing import TYPE_CHECKING, Callable, get_type_hints
 
-from nycti.chat.run_state import ToolExecutionResult
+from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools import content, handlers, market, memory, research, stock_workflows
 from nycti.chat.tools.schemas import (
     ToolInput,
+    MARKET_REPORT_TOOL_NAME,
+    WATCHLIST_TOOL_NAME,
     ANNUAL_PERFORMANCE_TOOL_NAME,
-    BROWSER_EXTRACT_TOOL_NAME,
     CREATE_REMINDER_TOOL_NAME,
     DEEP_RESEARCH_TOOL_NAME,
     EXTRACT_URL_TOOL_NAME,
@@ -25,15 +28,51 @@ from nycti.chat.tools.schemas import (
     YOUTUBE_TRANSCRIPT_TOOL_NAME,
 )
 
+if TYPE_CHECKING:
+    from nycti.chat.tools.executor import ChatToolExecutor
+
+
+def _scoped(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return scope.isolated is None and scope.guild_id is not None and scope.channel_id is not None
+
+
+def _discord(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return _scoped(runtime, scope) and runtime.bot is not None
+
+
+def _message(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return _discord(runtime, scope) and scope.source_message_id is not None
+
+
+def _tavily(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return runtime.tavily_client is not None and bool(getattr(runtime.tavily_client, "api_key", True))
+
+
+def _prices(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    primary = runtime.market_data_client
+    return runtime.yahoo_finance_client is not None or (primary is not None and bool(getattr(primary, "api_key", True)))
+
+
+def _extract(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return runtime.market_page_client is not None or _tavily(runtime, scope)
+
+
+class Schedule(Enum):
+    INDEPENDENT = auto()
+    SETTINGS = auto()  # Ordered, committed mutations, not action proposals.
+    AFTER_SETTINGS = auto()
+
 
 @dataclass(frozen=True, slots=True)
 class ToolSpec:
     name: str
     description: str
     handler: Callable[..., Awaitable[ToolExecutionResult]]
-    capability: str
+    available: Callable[[ChatToolExecutor, RequestScope], bool]
     read_only: bool
     timeout_seconds: float
+    schedule: Schedule = Schedule.INDEPENDENT
+    once_per_run: bool = False
     budget_cost_units: int = 1
     min_work_seconds_to_start: float = 0.0
     fallback: str = "Explain the failed tool result briefly and answer from available context."
@@ -42,9 +81,15 @@ class ToolSpec:
 
     def __post_init__(self) -> None:
         # Resolve once at registration; schema and dispatch cannot pick different parsers.
+        if self.timeout_seconds <= 0 or self.budget_cost_units < 1 or self.min_work_seconds_to_start < 0:
+            raise ValueError(f"Invalid execution limits for tool {self.name}")
+        if self.read_only and self.schedule is Schedule.SETTINGS:
+            raise ValueError(f"Read-only tool cannot commit settings: {self.name}")
         inputs = get_type_hints(self.handler)["payload"]
         if not issubclass(inputs, ToolInput):
             raise TypeError(f"{self.name} requires a ToolInput payload")
+        if not self.read_only and not inputs.strict_json:
+            raise ValueError(f"Stateful tool must require an exact JSON object: {self.name}")
         inputs.arguments()
         object.__setattr__(self, "inputs", inputs)
 
@@ -54,6 +99,26 @@ class ToolSpec:
 
     def parse_arguments(self, arguments: str) -> ToolInput | None:
         return self.inputs.parse(arguments)
+
+    async def invoke(self, runtime: ChatToolExecutor, arguments: str, scope: RequestScope) -> ToolExecutionResult:
+        """Admission, validation and timeout are the same for live and replayed provider calls."""
+        if not self.available(runtime, scope):
+            return ToolExecutionResult(f"`{self.name}` is unavailable for this request.", ToolStatus.ERROR)
+        payload = self.parse_arguments(arguments)
+        if payload is None:
+            return ToolExecutionResult(
+                f"Tool arguments were invalid for `{self.name}`.", ToolStatus.ERROR,
+                metrics={"invalid_tool_arguments_count": 1}, retryable=True,
+            )
+        try:
+            result = await asyncio.wait_for(self.handler(runtime, payload, scope), timeout=self.timeout_seconds)
+        except TimeoutError:
+            return ToolExecutionResult(
+                f"{self.name} failed because it exceeded its {self.timeout_seconds:g}s timeout.",
+                ToolStatus.ERROR, metrics={"tool_timeout_count": 1}, retryable=True,
+            )
+        result.content = result.content.strip()
+        return result
 
     def openai_schema(self) -> dict[str, object]:
         return {
@@ -69,48 +134,37 @@ class ToolSpec:
 
 _SPECS = (
     ToolSpec(
-        name="watchlist",
-        handler=stock_workflows.watchlist, capability="scope", read_only=False,
+        name=WATCHLIST_TOOL_NAME, schedule=Schedule.SETTINGS,
+        handler=stock_workflows.watchlist, available=_scoped, read_only=False,
         timeout_seconds=8,
         description=(
-            "Read or explicitly edit the calling user's saved stock watchlist. Use for every requested add/remove/"
-            "replace; only a successful result confirms persistence. No other user's identity is accepted. "
-            "replace sets the exact list (empty clears); add/remove edit the effective list; reset restores inherited "
-            "defaults. Expand named groups into verified symbols before saving; do not store group labels as tickers. "
-            "Call market_report after saving if prices were also requested. Returned rows override older prompt state."
+            "Read or explicitly edit the caller's saved watchlist. Replace sets the exact list (empty clears); "
+            "add/remove edit the effective list; reset restores inherited defaults. Verify named groups before saving. "
+            "Only a successful receipt confirms a save and supersedes older lists. To save and quote, use finish=false "
+            "here then market_report with empty symbols and finish=true."
         ),
     ),
     ToolSpec(
-        name="market_report",
-        handler=stock_workflows.market_report, capability="prices", read_only=True,
+        name=MARKET_REPORT_TOOL_NAME, schedule=Schedule.AFTER_SETTINGS,
+        handler=stock_workflows.market_report, available=_prices, read_only=True,
         timeout_seconds=25, budget_cost_units=4,
         description=(
-            "Produce a complete, server-rendered price update as a shaded watchlist image by default (color caps at +/-15%), "
-            "or display=text when requested. Includes session, change basis, "
-            "unavailable rows; timestamps stay in tool evidence, not the displayed report. Prefer for simple watchlist/market/overnight quote requests. "
-            "Empty symbols loads the caller's saved full watchlist. Explicit symbols select a subset, up to 40; "
-            "the server fetches all in bounded parallel groups. Use latest for current updates/retries: "
-            "casual 'after hours', 'AH' or 'overnight' wording asks for current extended trading, not a strict "
-            "session filter. Show the available session accurately without asking the user to rephrase. "
-            "Use a specific session only for explicit session-only comparisons or historical requests; "
-            "never relabel overnight prices as AH. "
-            "Set view=performance for daily price returns, drawdown for close vs the selected range high "
-            "(not an all-time high), or valuation for market caps ranked within the requested basket and currency. "
-            "Analysis views are compact text, regular daily data only, up to 20 symbols and one year; "
-            "missing coverage stays unavailable. Valuation is NOT a global company ranking. "
-            "For questions needing interpretation or catalysts, use quote and research instead. "
-            "Successful reports are delivered verbatim; all-unavailable reports return for recovery."
+            "Return a complete server-rendered quote report (image by default; text on request). Empty symbols use the "
+            "caller's full saved watchlist, explicit symbols select up to 40. Use latest for casual AH/overnight "
+            "requests; reserve strict sessions for explicit session-only requests. Never relabel the session. "
+            "Performance, drawdown and valuation are text analyses for up to 20 symbols over at most a year. Drawdown "
+            "uses the range high, not ATH. Rank valuation only within the basket and currency, not globally. For "
+            "interpretation use quote and research. Reports include unavailable rows and render automatically; add "
+            "only requested analysis, not duplicate rows."
         ),
     ),
     ToolSpec(
         name=DEEP_RESEARCH_TOOL_NAME,
         description=(
-            "Research a complex web question across multiple sources. This is slower than a direct lookup. "
-            "Use web for ordinary search, and url_extract for a supplied page. For quotes, calculations, "
-            "or transcripts, call the matching tools directly, in parallel when independent. "
-            "This tool returns web evidence only; it does not execute other tools."
+            "Research a complex web question across sources; slower than a direct lookup. Returns web evidence only. "
+            "For other requirements call the matching tools directly, in parallel where independent."
         ),
-        handler=research.deep_research, capability="research", read_only=True,
+        handler=research.deep_research, available=lambda r, _: r.deep_research_service is not None, read_only=True,
         timeout_seconds=35,
         # One research call can expand into several searches, extracts, and
         # economy-model reductions, so it must not consume the same budget as
@@ -126,49 +180,37 @@ _SPECS = (
     ToolSpec(
         name=MEMORY_SEARCH_TOOL_NAME,
         description=(
-            "Search Nycti's stored memories only when the request depends on user-specific, guild-specific, "
-            "lore, or prior-conversation facts and background-prefetched context is incomplete. Do not use "
-            "memory as a fallback for public facts, product/version knowledge, or web research. "
-            "The server enforces private (requester only), guild_shared, and lore visibility; "
-            "the model cannot expand access. This is read-only."
+            "Recall missing user, conversation, server or lore details only when supplied context is insufficient. Do "
+            "not use memory as a fallback for public facts. Private records are requester-only."
         ),
-        handler=memory.memory_search, capability="memory", read_only=True,
+        handler=memory.memory_search, available=lambda r, s: s.isolated is None and r.memory_service is not None, read_only=True,
         timeout_seconds=12,
         fallback="Continue from prefetched memory/context and do not infer private memories.",
     ),
     ToolSpec(
         name=WEB_SEARCH_TOOL_NAME,
         description=(
-            "Search fresh public web info. Batch up to 4 independent focused queries in one call. "
-            "Use for current facts and dated reference facts; set time_range when recency matters."
+            "Search fresh public facts. Batch up to four focused queries. Prefer official filings/releases for "
+            "earnings. For catalysts, use topic=finance with company and same-session market or sector queries "
+            "together. Distinguish verified causes from forecasts; do not infer a deal's terms. Use local-language "
+            "queries for regional research and translate the results. Extract a discovered page only for missing or "
+            "conflicting evidence."
         ),
-        handler=content.web_search, capability="tavily", read_only=True,
+        handler=content.web_search, available=_tavily, read_only=True,
         timeout_seconds=15,
         fallback="If search fails, say fresh web lookup failed and avoid guessing current facts.",
     ),
     ToolSpec(
         name=STOCK_QUOTE_TOOL_NAME,
         description=(
-            "Fetch latest quotes for up to 10 stocks, ETFs, indexes, futures, or FX pairs, including available "
-            "pre/post-market data when the regular market is closed. Public-company results also include current "
-            "market cap and shares outstanding when Yahoo exposes them, so use one batched call for market-cap "
-            "comparisons and price-to-match-valuation calculations instead of searching headlines. "
-            "Start with a plausible supplied or discovered symbol. Once search identifies a candidate ticker, "
-            "try this lookup before extracting another page solely to reconfirm the listing; a search-result "
-            "URL is not a user-supplied page request. Research further only for unresolved identity or missing facts. "
-            "This lookup can resolve plausible ticker shorthand in mixed requests; unknown symbols return a "
-            "provider result or failure rather than requiring a guess from memory. If the user supplies ticker-form symbols, "
-            "call this directly even when a symbol is unfamiliar. Batch every known requested symbol into one "
-            "call. Pass currency pairs as BASE/QUOTE, such as USD/JPY; common Yahoo =X aliases are accepted too. "
-            "For a current sector or universe screen, use web once when needed to identify symbols, then batch "
-            "a representative benchmark plus representative or named constituents here. If more than 10 symbols "
-            "are needed, emit disjoint quote calls together in one assistant turn so the server runs them in "
-            "parallel. Use that breadth with current news before attributing a group move to one catalyst; deep "
-            "research does not replace live quote coverage."
-            " Only memory entries explicitly about stocks or tickers define a watchlist; ambiguous prose about "
-            "someone being important is not a stock instruction."
+            "Fetch current prices and available extended sessions, market cap and shares outstanding for stocks, ETFs, "
+            "indexes, futures or FX pairs. A bare FX pair like USD/JPY asks for the rate; pass BASE/QUOTE. Try "
+            "supplied or discovered tickers directly, even without '$'. Speaker names are people, not tickers. Verify "
+            "unclear listings with web; never invent a symbol by uppercasing a company name. Batch up to 10; issue "
+            "larger sets as disjoint parallel calls. For market-cap comparisons request both symbols. For sector moves "
+            "combine a benchmark and representative constituents with news. Retry only failed symbols once."
         ),
-        handler=market.stock_quote, capability="primary", read_only=True,
+        handler=market.stock_quote, available=_prices, read_only=True,
         timeout_seconds=15,
         fallback="If quote fails, explain the provider/symbol issue and avoid inventing prices.",
     ),
@@ -182,7 +224,7 @@ _SPECS = (
             "with quote when calculating a drawdown from the current live price."
             " For an additional reported ATH/history source, use url_extract with market_source=stockscan."
         ),
-        handler=market.price_history, capability="prices", read_only=True,
+        handler=market.price_history, available=_prices, read_only=True,
         timeout_seconds=35,
         fallback="Automatic alternate-provider recovery was attempted; preserve successful symbols and identify remaining gaps. Do not repeat an exhausted provider request.",
     ),
@@ -194,24 +236,25 @@ _SPECS = (
             "A successful result is self-contained for the requested years; do not follow it with quote or "
             "price-history calls unless the user also requested current/intraday data or a required field is missing."
         ),
-        handler=market.annual_performance, capability="yahoo", read_only=True,
+        handler=market.annual_performance, available=lambda r, _: r.yahoo_finance_client is not None, read_only=True,
         timeout_seconds=15,
         fallback="If annual history fails, report the affected symbol and do not estimate missing values.",
     ),
     ToolSpec(
         name=GET_CHANNEL_CONTEXT_TOOL_NAME,
         description=(
-            "Fetch older Discord context when the recent window is insufficient. "
-            "Raw is smaller; summary reads a larger window."
+            "Fetch specific missing conversation at most once. Raw covers fewer messages than summary. Attribute "
+            "claims to human messages, not Nycti paraphrases; chat is not independent verification. Ask one narrow "
+            "clarification if still unclear."
         ),
-        handler=content.channel_context, capability="message", read_only=True,
+        handler=content.channel_context, available=_message, read_only=True, once_per_run=True,
         timeout_seconds=20,
         fallback="If context fetch fails, answer from recent context and mention the gap only if material.",
     ),
     ToolSpec(
         name=IMAGE_SEARCH_TOOL_NAME,
         description="Search for direct image URLs when the user wants to see an example.",
-        handler=content.image_search, capability="tavily", read_only=True,
+        handler=content.image_search, available=_tavily, read_only=True,
         timeout_seconds=15,
         fallback="If image search fails, answer text-only.",
     ),
@@ -222,24 +265,17 @@ _SPECS = (
             "stockscan looks up reported ATH and history; stockanalysis looks up regular/pre/post-market quotes. "
             "These are on-demand page observations, not guaranteed live feeds. Use an exact URL for ETFs or other listings."
         ),
-        handler=content.url_extract, capability="extract", read_only=True,
+        handler=content.url_extract, available=_extract, read_only=True,
         timeout_seconds=20,
         fallback=(
             "If extraction is empty or the URL may be guessed, use web search to locate the exact source URL. "
-            f"If the exact page is still thin or blocked, try {BROWSER_EXTRACT_TOOL_NAME} when configured."
+            "If the exact page is still thin or blocked, summarize from available search context and name the gap."
         ),
-    ),
-    ToolSpec(
-        name=BROWSER_EXTRACT_TOOL_NAME,
-        description="Extract a JavaScript-heavy or blocked page with Chromium after normal extraction fails.",
-        handler=content.browser_extract, capability="browser", read_only=True,
-        timeout_seconds=40,
-        fallback="If browser extraction fails, summarize from available URL/search context.",
     ),
     ToolSpec(
         name=YOUTUBE_TRANSCRIPT_TOOL_NAME,
         description="Extract and summarize a transcript from a specific YouTube video URL.",
-        handler=content.youtube_transcript, capability="youtube", read_only=True,
+        handler=content.youtube_transcript, available=lambda r, _: r.youtube_client is not None and bool(r.youtube_client.enabled), read_only=True,
         timeout_seconds=30,
         fallback="If extraction fails, say the transcript was unavailable and do not infer its contents.",
     ),
@@ -250,19 +286,18 @@ _SPECS = (
             "math, statistics, numpy, and networkx; files, network, subprocesses, arbitrary modules, and unsafe "
             "load/save APIs remain unavailable."
         ),
-        handler=content.python, capability="python", read_only=True,
+        handler=content.python, available=lambda r, _: bool(getattr(r.settings, "python_tool_enabled", False)), read_only=True,
         timeout_seconds=8,
         fallback="If Python is disabled or rejected, answer without executing code.",
     ),
     ToolSpec(
         name=REPORT_RESPONSE_ISSUE_TOOL_NAME,
         description=(
-            "Archive diagnostics for Nycti's immediately previous response when the user clearly says it was "
-            "wrong, stale, misleading, unhelpful, or failed to follow the request. Use this once before correcting "
-            "the answer. Do not use it for ordinary follow-up questions, harmless ambiguity, or disagreement where "
-            "there is no concrete response-quality problem."
+            "Log a concrete mistake in the immediately previous answer once, before correcting it. Only the current "
+            "request can trigger feedback; no exact 'bad bot' phrase required. Exclude generic continuations "
+            "('finish', 'try again') and unsupported disagreement."
         ),
-        handler=handlers.report_issue, capability="message", read_only=False,
+        handler=handlers.report_issue, available=_message, read_only=False, once_per_run=True,
         timeout_seconds=10,
         fallback="Continue correcting the answer even if diagnostic logging is unavailable.",
     ),
@@ -272,7 +307,7 @@ _SPECS = (
             "Propose an exact future reminder for the current user. This never creates the reminder directly; "
             "the user must confirm the validated proposal with /confirm."
         ),
-        handler=handlers.create_reminder, capability="discord", read_only=False,
+        handler=handlers.create_reminder, available=_discord, read_only=False,
         timeout_seconds=10,
         fallback="Ask for a clearer future time if the reminder proposal is invalid or ambiguous.",
     ),
@@ -283,34 +318,28 @@ _SPECS = (
             "content, including mapped member mentions, directly in the reply. Cross-channel sends never execute "
             "directly; the requesting user must confirm the validated target and content with /confirm."
         ),
-        handler=handlers.send_message, capability="discord", read_only=False,
+        handler=handlers.send_message, available=_discord, read_only=False,
         timeout_seconds=10,
         fallback="Do not create a proposal if the target channel or message content is unclear.",
     ),
 )
 TOOL_SPECS = {spec.name: spec for spec in _SPECS}
+if len(TOOL_SPECS) != len(_SPECS):
+    raise ValueError("Tool names must be unique")
 
 
 def get_tool_spec(name: str) -> ToolSpec | None:
     return TOOL_SPECS.get(name)
 
 
-def build_registered_tools(
-    enabled_names: Collection[str] | None = None,
-    *,
-    promoted_tool_names: Sequence[str] = (),
-) -> list[dict[str, object]]:
-    selected = set(enabled_names) if enabled_names is not None else None
-    promoted_order = {
-        name: index for index, name in enumerate(dict.fromkeys(promoted_tool_names))
-    }
-    specs = [
-        spec for name, spec in TOOL_SPECS.items() if selected is None or name in selected
+def tool_schedule(name: str) -> Schedule:
+    spec = get_tool_spec(name)
+    return spec.schedule if spec is not None else Schedule.INDEPENDENT
+
+
+def build_chat_tools(enabled_names: Collection[str] | None = None) -> list[dict[str, object]]:
+    """Keep the provider's cache prefix stable; relevance hints belong to the user turn."""
+    return [
+        TOOL_SPECS[name].openai_schema() for name in sorted(TOOL_SPECS)
+        if enabled_names is None or name in enabled_names
     ]
-    specs.sort(
-        key=lambda spec: (
-            0 if spec.name in promoted_order else 2 if spec.budget_cost_units > 1 else 1,
-            promoted_order.get(spec.name, 0),
-        )
-    )
-    return [spec.openai_schema() for spec in specs]

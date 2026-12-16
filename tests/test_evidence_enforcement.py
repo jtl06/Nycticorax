@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import unittest
 
+from tool_fakes import tool_outcome
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.evidence_enforcement import (
     append_evidence_guidance,
@@ -19,7 +20,7 @@ from nycti.chat.run_state import (
     ToolOutcome,
     ToolStatus,
 )
-from nycti.chat.tool_fallback import fallback_tool_result
+from nycti.chat.tool_fallback import fallback_text
 
 
 class EvidenceEnforcementTests(unittest.TestCase):
@@ -34,6 +35,7 @@ class EvidenceEnforcementTests(unittest.TestCase):
         guidance = str(run.messages[-1]["content"])
         self.assertIn("ACME, OTHER", guidance)
         self.assertIn("Verify the current quote", guidance)
+        self.assertNotIn("Do not call more tools", guidance)
         self.assertIn("URLs absent from tool provenance", guidance)
         self.assertEqual(1, run.corrections)
         self.assertFalse(request_answer_repair(run, draft, metrics=metrics))
@@ -57,7 +59,7 @@ class EvidenceEnforcementTests(unittest.TestCase):
     def test_guidance_covers_sources_in_one_compact_refreshable_block(self) -> None:
         run = _run()
         run.outcomes = [
-            ToolOutcome(
+            tool_outcome(
                 call_id="broad",
                 tool_name="deep_research",
                 arguments='{"question":"many sources"}',
@@ -83,7 +85,7 @@ class EvidenceEnforcementTests(unittest.TestCase):
         run = _run()
         shared_url = "https://example.com/report"
         run.outcomes = [
-            ToolOutcome(
+            tool_outcome(
                 call_id="broad",
                 tool_name="deep_research",
                 arguments='{"question":"research"}',
@@ -97,7 +99,7 @@ class EvidenceEnforcementTests(unittest.TestCase):
         original_message_count = len(run.messages)
 
         run.outcomes.append(
-            ToolOutcome(
+            tool_outcome(
                 call_id="precise",
                 tool_name="url_extract",
                 arguments='{"url":"https://example.com/report"}',
@@ -117,38 +119,20 @@ class EvidenceEnforcementTests(unittest.TestCase):
         self.assertEqual(original_message_count, len(run.messages))
 
     def test_routing_guidance_cases(self) -> None:
-        # (name, fresh-run factory, request_text or None, required phrases, forbidden phrases)
-        price_request = "What's the current price of SpaceX?"
-        cases = (
-            ("composite_and_annual_results_self_contained", _composite_annual_run, None,
-             ("answer immediately from that result", "Do not call web or url_extract merely to recheck",
-              "specific user-requested fact is absent", "annual_perf is sufficient"), ()),
-            ("current_price_web_result_routes_to_quote", _web_run_with_quote_eligible, price_request,
-             ("call quote next", "Do not call url_extract", "For a remaining price or valuation requirement",
-              "search-result URL is not a user-supplied page request"), ()),
-            ("current_price_does_not_name_unavailable_quote", _web_run_without_quote, price_request,
-             (), ("call quote next", "quote is the authoritative next step")),
-            ("company_move_accepts_no_specific_catalyst", _company_move_run,
-             "Why did Snowflake stock move today?",
-             ("no specific event is itself useful evidence", "do not call web again just to manufacture",
-              "wrong company/date"), ()),
-            ("broad_quote_batch_prompts_synthesis", _broad_quote_batch_run, "Semiconductor sector today?",
-             ("data for 8 instruments", "lead with the latest supported session",
-              "Preserve an explicit historical/closing request", "neither is a rolling 24h return",
-              "synthesize the snapshot now", "Do not call calc merely to rank"),
-             ("returned live data",)),
-            ("valuation_batch_blocks_headline_replacement", _valuation_batch_run,
-             "What AAPL price would match NVDA's market cap?",
-             ("market caps/share counts", "Availability does not imply identical timestamps",
-              "answer now", "not intraday ranking headlines"), ()),
-            ("overlapping_small_batches_do_not_inflate_coverage", _overlapping_batches_run, None,
-             (), ("synthesize the snapshot now",)),
-        )
-        for name, make_run, request_text, present, absent in cases:
-            with self.subTest(name):
+        for make_run, present, absent in (
+            (_composite_annual_run, ("deep_research directly", "annual_perf is sufficient"), ()),
+            (_web_run_with_quote_eligible, ("call quote next", "search-result URL"), ()),
+            (_web_run_without_quote, (), ("call quote next",)),
+            (_company_move_run, ("no specific catalyst", "Do not repeat", "wrong company/date"), ()),
+            (_broad_quote_batch_run, ("data for 8 instruments", "latest supported session",
+                "historical requests", "neither is a rolling 24h return", "no calc just to rank"), ("returned live data",)),
+            (_valuation_batch_run, ("market caps/share counts", "price basis and timestamps",
+                                    "not ranking headlines"), ()),
+            (_overlapping_batches_run, (), ("no calc just to rank",)),
+        ):
+            with self.subTest(make_run.__name__):
                 run = make_run()
-                kwargs = {} if request_text is None else {"request_text": request_text}
-                append_evidence_guidance(run, metrics=None, **kwargs)
+                append_evidence_guidance(run, metrics=None)
                 guidance = str(run.messages[-1]["content"])
                 for phrase in present:
                     self.assertIn(phrase, guidance)
@@ -210,6 +194,7 @@ class EvidenceEnforcementTests(unittest.TestCase):
         self.assertEqual({CorrectionKind.ANSWER_REPAIR}, run.correction_kinds)
         self.assertEqual(1, metrics["evidence_repair_count"])
         self.assertIn("URLs absent from tool provenance", str(run.messages[-1]["content"]))
+        self.assertIn("Do not call more tools", str(run.messages[-1]["content"]))
         self.assertFalse(request_answer_repair(run, turn, metrics=metrics))
         self.assertEqual(1, run.corrections)
 
@@ -286,15 +271,27 @@ class EvidenceEnforcementTests(unittest.TestCase):
                 self.assertEqual("Supported claim.", delivered)
                 self.assertNotIn(evidence_id, delivered)
 
-    def test_generic_fallback_hides_sources_unless_cited_mode_requests_them(self) -> None:
-        raw = "Deep evidence. URL: https://example.com/report\n- [Report](https://example.com/report)"
+    def test_recovery_uses_only_public_snippets_and_verified_sources(self) -> None:
+        from nycti.tavily.formatting import format_search_fallback
+        from nycti.tavily.models import TavilySearchResponse, TavilySearchResult
 
-        internal = fallback_tool_result(raw)
-        self.assertNotIn("https://example.com", internal)
-        self.assertNotIn("[]()", internal)
-        self.assertNotIn("URL:", internal)
-        self.assertIn("Report", internal)
-        self.assertIn("https://example.com", fallback_tool_result(raw, include_sources=True))
+        url = "https://example.com/report"
+        results = TavilySearchResponse("market", [
+            TavilySearchResult("Headline", url, "Memory stocks were particularly hard hit. [Report](https://unverified.test)"),
+            TavilySearchResult("More", url, "x" * 5000),
+        ])
+        for mode in (EvidenceMode.INTERNAL, EvidenceMode.CITED):
+            run = AgentRun(messages=[], evidence_mode=mode)
+            run.outcomes.append(tool_outcome(
+                "q", "web", "{}", ToolStatus.OK, "Internal instructions", provenance=(url,),
+                fallback_reply=format_search_fallback(results),
+            ))
+            answer = prepare_answer_for_delivery(run, fallback_text(run), metrics=None)
+            self.assertIn("Headline: Memory stocks were particularly hard hit. Report", answer)
+            self.assertNotIn("Internal instructions", answer)
+            self.assertNotIn("unverified.test", answer)
+            self.assertEqual(mode == EvidenceMode.CITED, url in answer)
+            self.assertLess(len(answer), 600)
 
     def test_internal_mode_preserves_a_provenanced_inline_link(self) -> None:
         run = _run(evidence_mode=EvidenceMode.INTERNAL)
@@ -327,7 +324,7 @@ def _run(
         evidence_mode=evidence_mode,
     )
     run.outcomes.append(
-        ToolOutcome(
+        tool_outcome(
             call_id="call-1",
             tool_name="web" if external else "calc",
             arguments='{"query":"example"}',
@@ -340,7 +337,7 @@ def _run(
 
 
 def _quote(call_id: str, symbols: str, content: str, metrics: dict[str, int | str]) -> ToolOutcome:
-    return ToolOutcome(
+    return tool_outcome(
         call_id=call_id,
         tool_name="quote",
         arguments=f'{{"symbols":{symbols}}}',
@@ -353,24 +350,20 @@ def _quote(call_id: str, symbols: str, content: str, metrics: dict[str, int | st
 def _composite_annual_run() -> AgentRun:
     run = _run()
     run.outcomes = [
-        ToolOutcome(call_id="deep", tool_name="deep_research", arguments='{"question":"compare"}',
+        tool_outcome(call_id="deep", tool_name="deep_research", arguments='{"question":"compare"}',
                     status=ToolStatus.OK, content="Deep evidence."),
-        ToolOutcome(call_id="annual", tool_name="annual_perf", arguments='{"symbols":["ALFA"]}',
+        tool_outcome(call_id="annual", tool_name="annual_perf", arguments='{"symbols":["ALFA"]}',
                     status=ToolStatus.OK, content="Annual evidence."),
     ]
     return run
 
 
 def _web_run_with_quote_eligible() -> AgentRun:
-    run = _run(eligible_tool_names=frozenset({"quote"}))
-    run.successful_tools.add("web")
-    return run
+    return _run(eligible_tool_names=frozenset({"quote"}))
 
 
 def _web_run_without_quote() -> AgentRun:
-    run = _run()
-    run.successful_tools.add("web")
-    return run
+    return _run()
 
 
 def _company_move_run() -> AgentRun:
@@ -384,7 +377,6 @@ def _broad_quote_batch_run() -> AgentRun:
     run = _run(external=False)
     run.outcomes = [_quote("quotes", '["NVDA","TSM","AVGO","AMD","QCOM","TXN","MU","INTC"]',
                            "Eight current semiconductor quotes.", {"stock_quote_success_symbol_count": 8})]
-    run.successful_tools.add("quote")
     return run
 
 
@@ -393,7 +385,6 @@ def _valuation_batch_run() -> AgentRun:
     run.outcomes = [_quote("valuation-quotes", '["AAPL","NVDA"]',
                            "Two current quotes with market caps and share counts.",
                            {"stock_quote_success_symbol_count": 2, "stock_quote_valuation_symbol_count": 2})]
-    run.successful_tools.add("quote")
     return run
 
 
@@ -404,7 +395,6 @@ def _overlapping_batches_run() -> AgentRun:
                {"stock_quote_success_symbol_count": 5})
         for index in range(2)
     ]
-    run.successful_tools.add("quote")
     return run
 
 

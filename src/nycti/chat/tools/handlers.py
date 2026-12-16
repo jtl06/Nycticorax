@@ -1,28 +1,16 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import time
 
 from nycti.chat.action_confirmation import ActionProposal, render_action_proposal_card
-from nycti.chat.run_state import AgentPermissions, ToolExecutionResult, ToolStatus
+from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.parsing import (
     ChannelMessageToolArguments, IssueArguments, ReminderToolArguments,
 )
 from nycti.timing import elapsed_ms
 
 
-@dataclass(frozen=True, slots=True)
-class ToolExecutionContext:
-    guild_id: int | None
-    channel_id: int | None
-    user_id: int
-    source_message_id: int | None
-    permissions: AgentPermissions
-    run_id: str
-    step_index: int
-
-
-async def report_issue(runtime, payload: IssueArguments, context: ToolExecutionContext) -> ToolExecutionResult:
+async def report_issue(runtime, payload: IssueArguments, context: RequestScope) -> ToolExecutionResult:
     if context.guild_id is None or context.channel_id is None or context.source_message_id is None:
         return _error("Response issue logging is available only for a Discord server message.")
 
@@ -53,7 +41,7 @@ async def report_issue(runtime, payload: IssueArguments, context: ToolExecutionC
         feedback_text=f"Nycti runtime-report: {payload.reason}",
         allow_latest=True,
     )
-    metrics = {
+    metrics: dict[str, int | str] = {
         "response_issue_log_ms": elapsed_ms(started_at),
         "response_issue_log_count": int(result.logged),
     }
@@ -70,11 +58,12 @@ async def report_issue(runtime, payload: IssueArguments, context: ToolExecutionC
     return ToolExecutionResult(
         content="The previous Nycti response was logged for review. Now correct the answer without dwelling on the log.",
         status=ToolStatus.OK,
+        feedback_logged=True,
         metrics=metrics,
     )
 
 
-async def create_reminder(runtime, payload: ReminderToolArguments, context: ToolExecutionContext) -> ToolExecutionResult:
+async def create_reminder(runtime, payload: ReminderToolArguments, context: RequestScope) -> ToolExecutionResult:
     started_at = time.perf_counter()
     result = await runtime.actions.propose_reminder(
         guild_id=context.guild_id,
@@ -87,7 +76,7 @@ async def create_reminder(runtime, payload: ReminderToolArguments, context: Tool
     return _proposal_result(result, "create_reminder", started_at)
 
 
-async def send_message(runtime, payload: ChannelMessageToolArguments, context: ToolExecutionContext) -> ToolExecutionResult:
+async def send_message(runtime, payload: ChannelMessageToolArguments, context: RequestScope) -> ToolExecutionResult:
     started_at = time.perf_counter()
     result = await runtime.actions.propose_message(
         guild_id=context.guild_id,
@@ -115,12 +104,13 @@ def _error(
 
 
 def _proposal_result(result: ActionProposal | str, kind: str, started_at: float) -> ToolExecutionResult:
-    proposed = isinstance(result, ActionProposal)
+    proposal = result if isinstance(result, ActionProposal) else None
     return ToolExecutionResult(
-        render_action_proposal_card(result) if proposed else result,
-        ToolStatus.OK if proposed else ToolStatus.ERROR,
+        render_action_proposal_card(proposal) if proposal else str(result),
+        ToolStatus.OK if proposal else ToolStatus.ERROR,
+        proposal=proposal,
         metrics={
             "action_proposal_ms": elapsed_ms(started_at), "action_proposal_attempt_count": 1,
-            "action_proposal_count": int(proposed), "action_proposal_kind": kind,
+            "action_proposal_count": int(proposal is not None), "action_proposal_kind": kind,
         },
     )

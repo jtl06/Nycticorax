@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import unittest
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from db_fakes import DatabaseCase
 
-from nycti.db.models import Base, ProcedureMemory
+from nycti.db.models import ProcedureMemory
 from nycti.llm.types import LLMResult, LLMUsage
 from nycti.procedures.background import (
     BackgroundProcedureLearner,
@@ -49,24 +49,7 @@ class _FakeLLMClient:
         )
 
 
-class _TestDatabase:
-    def __init__(self, factory) -> None:  # type: ignore[no-untyped-def]
-        self.factory = factory
-
-    def session(self):  # type: ignore[no-untyped-def]
-        return self.factory()
-
-
-class ProceduralMemoryTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
-
-    async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
-
+class ProceduralMemoryTests(DatabaseCase):
     def _service(self, client: _FakeLLMClient) -> ProcedureMemoryService:
         return ProcedureMemoryService(
             settings=SimpleNamespace(openai_memory_model="memory-model"),
@@ -86,7 +69,7 @@ class ProceduralMemoryTests(unittest.IsolatedAsyncioTestCase):
         )
         service = self._service(client)
         learner = BackgroundProcedureLearner(
-            database=_TestDatabase(self.sessions),
+            database=self.database,
             service=service,
         )
         first = ProcedureLearningJob(
@@ -255,7 +238,7 @@ class ProceduralMemoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_single_step_tool_does_not_create_learning_work(self) -> None:
         client = _FakeLLMClient("{}")
         learner = BackgroundProcedureLearner(
-            database=_TestDatabase(self.sessions),
+            database=self.database,
             service=self._service(client),
         )
 

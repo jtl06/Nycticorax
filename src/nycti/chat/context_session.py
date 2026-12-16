@@ -20,7 +20,7 @@ async def prepare_chat_context(
 
     async def resolve(session):
         return await builder.resolve_members(
-            session, guild_id=guild_id, user_id=user_id, query_text=f"{prompt}\n{context_text}",
+            session, guild_id=guild_id, user_id=user_id, prompt=prompt, context_text=context_text,
             mentioned_user_ids=mentions, include_memories=include_memories, metrics=timing_metrics,
         )
 
@@ -44,11 +44,11 @@ async def prepare_chat_context(
             return await finish(session, await resolve(session))
         # Personal recall already justifies one shared embedding. Defer member lookup
         # until afterwards rather than loading identities we would have to discard.
-        personal = should_retrieve_personal_memories_for_prompt(prompt=prompt, context_text=context_text)
-        if not (personal and await service.is_enabled(session, user_id)):
-            members = await resolve(session)
-            if not members.related_user_ids:
-                return await finish(session, members)
+        members = None if should_retrieve_personal_memories_for_prompt(prompt) else await resolve(session)
+        if members is not None and not members.related_user_ids:
+            return await finish(session, members)
+        if not await service.is_enabled(session, user_id):
+            return await finish(session, members or await resolve(session))
         await session.commit()
 
     started = time.perf_counter()

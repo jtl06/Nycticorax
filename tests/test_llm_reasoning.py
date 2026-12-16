@@ -1,13 +1,9 @@
 import unittest
-from types import SimpleNamespace
 
-from nycti.llm.client import (
-    DEFAULT_PRICING,
-    OpenAIClient,
-    _build_chat_completion_request,
-    _reasoning_effort_for_feature,
-)
-from nycti.llm.provider_policy import capabilities_for_base_url
+from llm_fakes import chat_completion, install, make_client, respond, run_turn, with_fallback
+from nycti.llm.endpoint import build_chat_completion_request
+from nycti.llm.provider_policy import capabilities_for_base_url, reasoning_effort_for_feature
+from nycti.llm.types import DEFAULT_PRICING
 
 
 class ReasoningRequestTests(unittest.TestCase):
@@ -23,7 +19,7 @@ class ReasoningRequestTests(unittest.TestCase):
         )
         for name, model, messages, effort, expected, absent in cases:
             with self.subTest(name):
-                request = _build_chat_completion_request(
+                request = build_chat_completion_request(
                     model=model, messages=messages, max_tokens=700, temperature=0.7,
                     capabilities=capabilities_for_base_url(None), reasoning_effort=effort,
                 )
@@ -41,42 +37,28 @@ class ReasoningRequestTests(unittest.TestCase):
         cases = (
             ("memory extraction uses efficiency effort", "memory_extract", None, "minimal"),
             ("memory consolidation uses efficiency effort", "memory_consolidate", None, "minimal"),
+            ("deep research planning uses efficiency effort", "deep_research_plan", None, "minimal"),
             ("answer plan override takes precedence", "chat_reply", "low", "low"),
         )
         for name, feature, override, expected in cases:
             with self.subTest(name):
                 kwargs = {} if override is None else {"override": override}
-                effort = _reasoning_effort_for_feature(
+                effort = reasoning_effort_for_feature(
                     feature=feature, foreground_effort="high", efficiency_effort="minimal", **kwargs,
                 )
                 self.assertEqual(expected, effort)
 
-    def test_deep_research_uses_efficiency_reasoning_without_strong_fallback(self) -> None:
-        effort = _reasoning_effort_for_feature(
-            feature="deep_research_plan",
-            foreground_effort="high",
-            efficiency_effort="minimal",
-        )
-        client = object.__new__(OpenAIClient)
-        client.settings = SimpleNamespace(
-            openai_chat_model="economy-model",
-            openai_quick_model=None,
-            openai_deep_model=None,
-            openai_chat_model_fallbacks=("strong-fallback",),
-            openai_memory_model="economy-model",
-            openai_vision_model=None,
-        )
-        client.fallback_client = object()  # type: ignore[assignment]
-        client._unhealthy_chat_models_until = {}
+    def test_economy_research_never_reaches_strong_or_cross_provider_fallbacks(self) -> None:
+        client = make_client(openai_chat_model="economy-model", openai_memory_model="economy-model",
+                             openai_chat_model_fallbacks=("strong-fallback",), **with_fallback())
+        primary = install(client.primary, chat_create=respond(Exception("403 Forbidden")))
+        fallback = install(client.fallback_client, chat_create=respond(chat_completion()))
 
-        self.assertEqual("minimal", effort)
-        self.assertEqual(
-            ["economy-model"],
-            client._chat_model_candidates("economy-model", feature="deep_research_plan"),
-        )
-        self.assertFalse(
-            client._can_use_cross_provider_fallback(model="economy-model", feature="deep_research_plan")
-        )
+        with self.assertRaisesRegex(Exception, "403 Forbidden"):
+            run_turn(client, model="economy-model", feature="deep_research_plan", temperature=0)
+
+        self.assertEqual(["economy-model"], primary.models())
+        self.assertEqual([], fallback.requests)
 
 
 if __name__ == "__main__":

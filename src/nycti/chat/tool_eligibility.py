@@ -5,7 +5,6 @@ import re
 
 from nycti.chat.run_state import (
     AgentBudget,
-    AgentPermissions,
     AnswerPlan,
     AnswerProfile,
 )
@@ -25,25 +24,10 @@ URL_RE = re.compile(r"https?://", re.IGNORECASE)
 YOUTUBE_URL_RE = re.compile(r"https?://(?:www\.)?(?:youtu\.be/|youtube\.com/)", re.IGNORECASE)
 READ_ONLY_TOOL_NAMES = frozenset(spec.name for spec in TOOL_SPECS.values() if spec.read_only)
 QUICK_AGENT_BUDGET = AgentBudget(
-    # Leave one recovery turn for an empty or mistaken read-tool choice. This
-    # does not slow ordinary one-turn replies, and keeps a corrected grounded
-    # answer inside the normal loop instead of forcing finalization.
-    max_model_turns=3,
-    max_tool_calls=12,
-    max_deep_research_calls=1,
-    max_corrections=4,
-    max_continuations=0,
-    total_timeout_seconds=18.0,
-    finalization_reserve_seconds=4.0,
+    max_model_turns=3, max_continuations=0, total_timeout_seconds=18.0, finalization_reserve_seconds=4.0,
 )
 DEEP_AGENT_BUDGET = AgentBudget(
-    max_model_turns=8,
-    max_tool_calls=16,
-    max_deep_research_calls=1,
-    max_corrections=4,
-    max_continuations=1,
-    total_timeout_seconds=60.0,
-    finalization_reserve_seconds=10.0,
+    max_model_turns=8, max_tool_calls=16, total_timeout_seconds=60.0, finalization_reserve_seconds=10.0,
 )
 
 
@@ -54,7 +38,7 @@ def select_answer_plan(
     guild_id: int | None,
     default_budget: AgentBudget | None = None,
     depth_override: AnswerProfile | str | None = None,
-) -> tuple[AnswerPlan, AgentPermissions]:
+) -> AnswerPlan:
     match = DEPTH_OVERRIDE_RE.match(request_text)
     override = match.group(1) if match else depth_override
     raw = str(override).strip().casefold() if override is not None else ""
@@ -71,7 +55,7 @@ def select_answer_plan(
     if guild_id is not None:
         selected = frozenset(TOOL_SPECS)
 
-    plan = AnswerPlan(
+    return AnswerPlan(
         profile=profile,
         eligible_tool_names=selected,
         budget=_profile_budget(profile, default_budget or AgentBudget()),
@@ -84,46 +68,31 @@ def select_answer_plan(
         explicit_override=explicit,
         promoted_tool_names=promoted,
     )
-    return plan, AgentPermissions()
 
 
 def _profile_budget(profile: AnswerProfile, base: AgentBudget) -> AgentBudget:
     if profile == AnswerProfile.GROUNDED:
         return base
     if profile == AnswerProfile.QUICK:
-        timeout = min(base.total_timeout_seconds, QUICK_AGENT_BUDGET.total_timeout_seconds)
+        limit = QUICK_AGENT_BUDGET
+        timeout = min(base.total_timeout_seconds, limit.total_timeout_seconds)
         return replace(
             base,
-            max_model_turns=min(base.max_model_turns, QUICK_AGENT_BUDGET.max_model_turns),
-            max_deep_research_calls=min(
-                base.max_deep_research_calls,
-                QUICK_AGENT_BUDGET.max_deep_research_calls,
-            ),
+            max_model_turns=min(base.max_model_turns, limit.max_model_turns),
+            max_deep_research_calls=min(base.max_deep_research_calls, limit.max_deep_research_calls),
             max_continuations=0,
             total_timeout_seconds=timeout,
-            finalization_reserve_seconds=min(
-                base.finalization_reserve_seconds,
-                QUICK_AGENT_BUDGET.finalization_reserve_seconds,
-                timeout * 0.4,
-            ),
+            finalization_reserve_seconds=min(base.finalization_reserve_seconds, limit.finalization_reserve_seconds, timeout * 0.4),
         )
+    floor = DEEP_AGENT_BUDGET
     return AgentBudget(
-        max_model_turns=max(base.max_model_turns, DEEP_AGENT_BUDGET.max_model_turns),
-        max_tool_calls=max(base.max_tool_calls, DEEP_AGENT_BUDGET.max_tool_calls),
-        max_deep_research_calls=max(
-            base.max_deep_research_calls,
-            DEEP_AGENT_BUDGET.max_deep_research_calls,
-        ),
-        max_corrections=max(base.max_corrections, DEEP_AGENT_BUDGET.max_corrections),
-        max_continuations=max(base.max_continuations, DEEP_AGENT_BUDGET.max_continuations),
-        total_timeout_seconds=max(
-            base.total_timeout_seconds,
-            DEEP_AGENT_BUDGET.total_timeout_seconds,
-        ),
-        finalization_reserve_seconds=max(
-            base.finalization_reserve_seconds,
-            DEEP_AGENT_BUDGET.finalization_reserve_seconds,
-        ),
+        max_model_turns=max(base.max_model_turns, floor.max_model_turns),
+        max_tool_calls=max(base.max_tool_calls, floor.max_tool_calls),
+        max_deep_research_calls=max(base.max_deep_research_calls, floor.max_deep_research_calls),
+        max_corrections=max(base.max_corrections, floor.max_corrections),
+        max_continuations=max(base.max_continuations, floor.max_continuations),
+        total_timeout_seconds=max(base.total_timeout_seconds, floor.total_timeout_seconds),
+        finalization_reserve_seconds=max(base.finalization_reserve_seconds, floor.finalization_reserve_seconds),
     )
 
 
@@ -134,19 +103,3 @@ def _promote_read_tools(request_text: str) -> tuple[str, ...]:
     if URL_RE.search(request_text):
         return (EXTRACT_URL_TOOL_NAME,)
     return ()
-
-
-def select_eligible_tools(
-    *,
-    request_text: str,
-    context_text: str = "",
-    guild_id: int | None,
-    depth_override: AnswerProfile | str | None = None,
-) -> tuple[set[str], AgentPermissions]:
-    plan, permissions = select_answer_plan(
-        request_text=request_text,
-        context_text=context_text,
-        guild_id=guild_id,
-        depth_override=depth_override,
-    )
-    return set(plan.eligible_tool_names), permissions

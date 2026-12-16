@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import urlparse
-
-from nycti.llm.types import LLMProviderAttempt
 
 
 class ProviderErrorKind(StrEnum):
@@ -25,8 +23,6 @@ class ProviderErrorKind(StrEnum):
 class ProviderCapabilities:
     name: str
     label: str
-    native_tools: bool
-    vision: bool
     request_timeout_seconds: float
     request_max_retries: int
 
@@ -76,10 +72,10 @@ _ERROR_SIGNALS = {
     ),
 }
 EFFICIENCY_FEATURES = frozenset({
-    "ambient_addressedness", "extended_context_summary", "deep_research_plan", "deep_research_reduce",
+    "extended_context_summary", "deep_research_plan", "deep_research_reduce",
     "memory_consolidate", "memory_extract", "procedure_extract", "youtube_transcript_summary",
 })
-ECONOMY_ONLY_FEATURES = frozenset({"ambient_addressedness", "deep_research_plan", "deep_research_reduce"})
+ECONOMY_ONLY_FEATURES = frozenset({"deep_research_plan", "deep_research_reduce"})
 _GPT61_REASONING = ("gpt-6.1-terra", "gpt-6.1-sol")
 
 
@@ -116,17 +112,11 @@ def summarize_provider_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {text}"
 
 
-def offset_provider_attempts(attempts: object, *, offset: int) -> list[LLMProviderAttempt]:
-    if not isinstance(attempts, list):
-        return []
-    return [replace(a, attempt=a.attempt + offset) for a in attempts if isinstance(a, LLMProviderAttempt)]
-
-
 def capabilities_for_base_url(base_url: str | None) -> ProviderCapabilities:
     normalized = str(base_url or "").strip().rstrip("/")
     hostname = (urlparse(normalized).hostname or "").casefold()
     name = "openai" if not normalized or hostname == "api.openai.com" else hostname or "openai-compatible"
-    return ProviderCapabilities(name=name, label=normalized or "openai-default", native_tools=True, vision=True,
+    return ProviderCapabilities(name=name, label=normalized or "openai-default",
                                 request_timeout_seconds=30, request_max_retries=0)
 
 

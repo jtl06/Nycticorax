@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
+
+from nycti.chat.run_state import ToolStatus
+from tool_fakes import tool_outcome
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from nycti.bot import NyctiBot
 from nycti.chat.evidence import EvidenceItem, EvidenceLedger
 from nycti.chat.evidence_enforcement import _record_ledger_metrics
-from nycti.discord.reply_controls import _dispatch, reply_actions, reply_view
+from nycti.discord.reply_controls import _dispatch, reply_view, snapshot_actions
 from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
 from nycti.market_receipts import RECEIPTS_KEY
 from nycti.request_control import ActiveRequestRegistry
@@ -21,7 +24,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         )
         cache = ResponseDiagnosticCache()
         cache.record(self.snapshot, bot_message_ids=[5])
-        self.runner = AsyncMock(return_value=[SimpleNamespace(content="internal packet", direct_reply="Report")])
+        self.runner = AsyncMock(return_value=[tool_outcome("id", "market_report", "{}", ToolStatus.OK, "internal packet", direct_reply="Report", latency_ms=1)])
         self.bot = SimpleNamespace(
             database=None, settings=SimpleNamespace(persist_bad_bot_diagnostics=False, discord_guild_id=1),
             _response_diagnostic_cache=cache, _active_requests=ActiveRequestRegistry(), _reply_cooldowns={},
@@ -44,12 +47,12 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.interaction.user.id = 99
         receipt = {"requested_symbols": ["AMD", "MU"], "requested_session": "overnight", "view": "quotes"}
         self.metrics[RECEIPTS_KEY] = json.dumps([receipt])
-        actions = reply_actions(self.metrics, "quotes")
+        actions = list(snapshot_actions(self.snapshot))
         self.assertEqual(actions, ["refresh", "performance", "drawdown"])
         view = reply_view(actions)
         for button, action in zip(view.children, actions):
             await button.callback(self.interaction)
-            self.assertEqual(99, self.runner.await_args.kwargs["user_id"])
+            self.assertEqual(99, self.runner.await_args.kwargs["scope"].user_id)
             args = json.loads(self.runner.await_args.args[0][0].arguments)
             self.assertEqual(args["symbols"], ["AMD", "MU"])
             self.assertEqual(args["session"], "overnight" if action == "refresh" else "latest")
@@ -68,14 +71,15 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Report", self.interaction.followup.send.await_args.args[0])
         self.assertFalse(self.interaction.followup.send.await_args.kwargs["ephemeral"])
         for malformed in ([receipt, receipt], [{}], [{"requested_symbols": []}], "bad"):
-            self.assertFalse(reply_actions({RECEIPTS_KEY: json.dumps(malformed)}, "quotes"))
+            self.metrics[RECEIPTS_KEY] = json.dumps(malformed)
+            self.assertFalse(snapshot_actions(self.snapshot))
 
     async def test_refresh_failure_is_private_and_immediate_retry_is_public(self):
         self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AAA"]}])
         refresh = reply_view(["refresh"]).children[0]
         self.runner.side_effect = [
-            [SimpleNamespace(direct_reply="", content="private", status="error", latency_ms=12)],
-            [SimpleNamespace(direct_reply="Recovered")],
+            [tool_outcome("id", "market_report", "{}", ToolStatus.ERROR, "private", latency_ms=12)],
+            [tool_outcome("id", "market_report", "{}", ToolStatus.OK, "", direct_reply="Recovered", latency_ms=1)],
         ]
         with self.assertLogs("nycti.discord.reply_controls", level="WARNING"):
             await refresh.callback(self.interaction)
@@ -89,8 +93,8 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_market_action_can_retry_without_exposing_internal_result(self):
         self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AAA"]}])
         self.runner.side_effect = [
-            [SimpleNamespace(direct_reply="", content="private", status="error", latency_ms=12)],
-            [SimpleNamespace(direct_reply="Recovered")],
+            [tool_outcome("id", "market_report", "{}", ToolStatus.ERROR, "private", latency_ms=12)],
+            [tool_outcome("id", "market_report", "{}", ToolStatus.OK, "", direct_reply="Recovered", latency_ms=1)],
         ]
         with self.assertLogs("nycti.discord.reply_controls", level="WARNING"):
             error = await _dispatch(self.bot, self.interaction, "performance")
@@ -116,7 +120,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             EvidenceItem("E-2", "memory_search", "https://private.invalid", "private"),
         ))
         _record_ledger_metrics(ledger, self.metrics)
-        self.assertEqual(["sources", "research", "summary"], reply_actions(self.metrics, self.snapshot.reply_text))
+        self.assertEqual(["sources", "research", "summary"], list(snapshot_actions(self.snapshot)))
         self.assertEqual("<https://example.org/article>", await _dispatch(self.bot, self.interaction, "sources"))
         self.bot.agent.respond.assert_not_awaited()
         await _dispatch(self.bot, self.interaction, "summary")

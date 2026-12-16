@@ -4,12 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-try:
-    import discord as _discord
-except ModuleNotFoundError:  # pragma: no cover - production installs discord.py
-    _discord = None
-
-discord: Any = _discord
+import discord
 
 from nycti.chat.action_confirmation import (
     ActionConfirmationStore,
@@ -243,10 +238,7 @@ class ActionService:
         if not await self._claim_send_once(proposal.proposal_id):
             return f"Message to <#{payload.target_channel_id}> was already sent for this proposal."
         try:
-            send_kwargs: dict[str, object] = {}
-            if discord is not None:
-                send_kwargs["allowed_mentions"] = discord.AllowedMentions.none()
-            sent_message = await channel.send(payload.message_text, **send_kwargs)
+            sent_message = await channel.send(payload.message_text, allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc)
             # Discord may have accepted the message before the client observed

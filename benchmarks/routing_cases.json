@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "description": "Labeled routing regressions. Product and language names live here as tests, never as runtime authorization or tool-suppression rules.",
   "cases": [
     {
@@ -134,7 +134,7 @@
       "category": "url",
       "grounding_required": true,
       "required_exposed_tools": ["url_extract"],
-      "acceptable_called_tools": ["url_extract", "browser_extract"],
+      "acceptable_called_tools": ["url_extract"],
       "expected_promoted_tools": ["url_extract"]
     },
     {

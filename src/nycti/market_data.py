@@ -1,16 +1,39 @@
-"""Bounded provider reads and session-aware price selection. No Discord formatting."""
+"""The single quote retrieval path: bounded provider reads, recovery and session-aware price selection.
+
+Reports, valuation analysis and research quotes all read both feeds through `fetch_quote_inputs` and fan
+out through `market_batch`. No Discord formatting.
+"""
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 import re
 from typing import TypeVar
+from zoneinfo import ZoneInfo
 
 from nycti.market_models import SESSION_LABELS, MarketReport, QuoteRow, finite_number
-from nycti.twelvedata.models import TwelveDataDataError, TwelveDataQuote
-from nycti.yahoo.models import YahooMarketSnapshot
+from nycti.market_research import QuoteResearch
+from nycti.twelvedata.models import (
+    TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataHTTPError, TwelveDataQuote,
+)
+from nycti.yahoo import (
+    YahooExtendedHoursQuote, YahooFinanceDataError, YahooFinanceHTTPError, YahooFinanceNoExtendedHoursError,
+    YahooMarketSnapshot, yahoo_extended_hours_from_snapshot,
+)
+
+FEED_TIMEOUT_SECONDS = 8.0
+REPORT_TIMEOUT_SECONDS = 20.0
+_PRIMARY_FAILURES = (TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError, TimeoutError)
+_YAHOO_FAILURES = (YahooFinanceHTTPError, YahooFinanceDataError, TimeoutError)
+# Symbol search spends a primary credit, so only lookup-style errors that are not outages trigger it.
+_NOT_A_LOOKUP_ERROR = (
+    "api key", "unauthorized", "forbidden", "permission", "quota", "rate limit", "too many requests",
+    "limit exceeded", "temporarily unavailable", "internal error", "service unavailable", "timeout",
+    "timed out", "connection", "network",
+)
+_LOOKUP_ERROR = ("symbol", "instrument", "ticker", "not found", "unknown", "no data", "not available", "invalid")
 
 
 def _percent(price: float, base: float | None, supplied: float | None = None) -> float | None:
@@ -119,7 +142,6 @@ def _session_row(symbol: str, price: float, currency: str | None, previous: floa
                     "regular" if is_open else "last regular", "vs prev close", stamp, source, reference_price=previous)
 
 
-REPORT_TIMEOUT_SECONDS = 20.0
 _Row = TypeVar("_Row")
 
 
@@ -127,17 +149,18 @@ async def market_batch(
     symbols: Iterable[str], fetch: Callable[[str, float], Awaitable[_Row]], *,
     concurrency: int, timeout: float, unavailable: Callable[[str, str], _Row],
 ) -> tuple[_Row, ...]:
-    """Pass each lookup its remaining budget so multi-feed reads can time out independently."""
+    """Bound the entire batch including queued symbols and any follow-up lookups."""
     slots = asyncio.Semaphore(concurrency)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
 
     async def one(symbol: str) -> _Row:
         try:
-            async with slots:
+            async with asyncio.timeout_at(deadline), slots:
                 remaining = deadline - loop.time()
                 if remaining > 0:
-                    return await fetch(symbol, remaining)
+                    # Time out a stalled feed first, leaving room to use the other feed.
+                    return await fetch(symbol, min(FEED_TIMEOUT_SECONDS, remaining * 0.9))
         except TimeoutError:
             pass
         except Exception:
@@ -155,8 +178,8 @@ async def build_market_report(
 ) -> MarketReport:
     now = now or datetime.now(timezone.utc)
 
-    async def fetch(symbol: str, remaining: float) -> QuoteRow:
-        inputs = await fetch_quote_inputs(symbol, primary=primary, yahoo=yahoo, timeout=min(8, remaining))
+    async def fetch(symbol: str, feed_timeout: float) -> QuoteRow:
+        inputs = await fetch_quote_inputs(symbol, primary=primary, yahoo=yahoo, timeout=feed_timeout)
         return select_quote_row(symbol, inputs.primary, inputs.yahoo, requested_session=requested_session, now=now)
 
     rows = await market_batch(symbols, fetch, concurrency=10, timeout=REPORT_TIMEOUT_SECONDS,
@@ -173,9 +196,9 @@ class QuoteInputs:
 
 
 async def fetch_quote_inputs(
-    symbol: str, *, primary, yahoo, timeout: float | None = 8.0,
+    symbol: str, *, primary, yahoo, timeout: float | None = FEED_TIMEOUT_SECONDS,
 ) -> QuoteInputs:
-    """Fetch both feeds once. Reports can tolerate failures; research needs their causes."""
+    """Fetch both feeds once, each under its own timeout. Reports tolerate failures; research needs causes."""
     async def call(client, method):
         getter = getattr(client, method, None)
         if not callable(getter) or (timeout is not None and timeout <= 0):
@@ -197,3 +220,89 @@ async def fetch_quote_inputs(
         primary_error=quote if isinstance(quote, Exception) else None,
         yahoo_error=snapshot if isinstance(snapshot, Exception) else None,
     )
+
+
+async def research_quote(
+    symbol: str, *, primary, yahoo, now: datetime, timeout: float | None = None,
+) -> QuoteResearch:
+    """Observations for quote evidence, recovering a failed primary quote from Yahoo.
+
+    Expected provider failures, including feed timeouts, become research fields; anything else propagates.
+    """
+    inputs = await fetch_quote_inputs(symbol, primary=primary, yahoo=yahoo, timeout=timeout)
+    if inputs.yahoo_error is not None and not isinstance(inputs.yahoo_error, _YAHOO_FAILURES):
+        raise inputs.yahoo_error
+    if inputs.primary_error is not None and not isinstance(inputs.primary_error, _PRIMARY_FAILURES):
+        raise inputs.primary_error
+    snapshot = inputs.yahoo
+    extended: YahooExtendedHoursQuote | None = None
+    if snapshot is not None:
+        if extended_row(symbol, snapshot, now):
+            extended = yahoo_extended_hours_from_snapshot(snapshot)
+        else:
+            snapshot = replace(snapshot, extended_price=None, extended_timestamp=None, extended_session=None)
+
+    if inputs.primary is not None:
+        research = QuoteResearch(symbol, primary=inputs.primary, snapshot=snapshot)
+        if not _regular_session_closed(inputs.primary.is_market_open, now):
+            return research
+        if extended is not None:
+            return replace(research, extended=extended)
+        looked_up, warnings = await _extended_quote(symbol, yahoo, now)
+        return replace(research, extended=looked_up, warnings=warnings)
+
+    error = inputs.primary_error or TwelveDataDataError("Malformed primary quote")
+    if isinstance(error, TwelveDataHTTPError) and _looks_like_symbol_lookup(str(error)):
+        try:
+            matches = tuple(await primary.search_symbols(symbol))
+        except _PRIMARY_FAILURES:
+            matches = ()
+        if matches:
+            return QuoteResearch(symbol, primary_error=error, snapshot=snapshot, suggestions=matches)
+    research = QuoteResearch(symbol, primary_error=error, snapshot=snapshot)
+    if snapshot is not None and select_quote_row(
+        symbol, None, snapshot, requested_session="latest", now=now,
+    ).price is not None:
+        return replace(research, extended=extended, fallback="snapshot")
+    looked_up, warnings = await _extended_quote(symbol, yahoo, now)
+    if looked_up is not None:
+        return replace(research, extended=looked_up, fallback="extended")
+    return replace(research, warnings=warnings)
+
+
+async def _extended_quote(
+    symbol: str, yahoo, now: datetime,
+) -> tuple[YahooExtendedHoursQuote | None, tuple[str, ...]]:
+    """A separately fetched extended-hours quote, held to the same freshness rules as a snapshot's."""
+    lookup = getattr(yahoo, "get_extended_hours_quote", None)
+    if not callable(lookup):
+        return None, ()
+    try:
+        quote = await lookup(symbol)
+        if (not isinstance(quote, YahooExtendedHoursQuote) or quote.symbol.upper() != symbol.upper()
+                or not finite_number(quote.price) or quote.price <= 0):
+            raise YahooFinanceDataError("Invalid extended-hours quote")
+    except YahooFinanceNoExtendedHoursError:
+        return None, ()
+    except _YAHOO_FAILURES as exc:
+        return None, (f"Yahoo Finance extended-hours fallback for `{symbol.upper()}` failed: {exc}",)
+    as_snapshot = YahooMarketSnapshot(
+        symbol=quote.symbol, currency=quote.currency, regular_price=quote.regular_price,
+        regular_timestamp=quote.regular_timestamp, extended_price=quote.price,
+        extended_timestamp=quote.timestamp, extended_session=quote.session,
+    )
+    return (quote if extended_row(symbol, as_snapshot, now) else None), ()
+
+
+def _looks_like_symbol_lookup(error_text: str) -> bool:
+    normalized = error_text.strip().casefold()
+    return (not any(marker in normalized for marker in _NOT_A_LOOKUP_ERROR)
+            and any(marker in normalized for marker in _LOOKUP_ERROR))
+
+
+def _regular_session_closed(is_market_open: bool | None, now: datetime) -> bool:
+    """Trust the provider flag; without one, assume New York regular hours on weekdays."""
+    if is_market_open is not None:
+        return not is_market_open
+    local = now.astimezone(ZoneInfo("America/New_York"))
+    return local.weekday() >= 5 or not time(9, 30) <= local.time() < time(16)

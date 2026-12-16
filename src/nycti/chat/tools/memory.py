@@ -67,8 +67,10 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
         visibility = str(getattr(memory, "visibility", "private"))
         visibility_counts[visibility] += 1
         summary = " ".join(str(memory.summary).split())[:MAX_MEMORY_SUMMARY_CHARS]
+        status = getattr(memory, "status", "active")
+        history = f"historical ({status}); " if status != "active" else ""
         lines.append(
-            f"- memory_id={memory.id}; owner_user_id={memory.user_id}; "
+            f"- {history}memory_id={memory.id}; owner_user_id={memory.user_id}; "
             f"visibility={visibility}; category={memory.category}: {summary}"
         )
     content = "\n".join(lines)

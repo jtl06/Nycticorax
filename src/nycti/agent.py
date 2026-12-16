@@ -7,13 +7,13 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import time
 
-from nycti.bot_support import BENCHMARK_USER_NAME, benchmark_actor_id
 from nycti.chat.context import (
-    ChatContextBuilder, PreparedChatContext, build_user_prompt, required_watchlist_symbols_for_request,
+    ChatContextBuilder, PreparedChatContext, required_watchlist_symbols_for_request,
 )
 from nycti.chat.context_session import prepare_chat_context
+from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentReply, AnswerProfile, EvidenceMode
+from nycti.chat.run_state import AgentReply, AnswerProfile, EvidenceMode, IsolatedUserData, RequestScope, WriteReceipts
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
 from nycti.config import Settings
@@ -23,18 +23,11 @@ from nycti.formatting import (
     format_thinking_block, should_include_images_in_chat_request, strip_think_blocks,
 )
 from nycti.progress import ResponseProgressReporter
-from nycti.prompts import get_system_prompt
+from nycti.prompts import build_user_prompt, get_system_prompt
+from nycti.replay import ReplayRequest
 from nycti.timing import elapsed_ms
 from nycti.usage import record_usage
 from nycti.vision import VisionContextService
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class ReplayContext:
-    prepared: PreparedChatContext
-    lines: tuple[str, ...] = ()
-    tools: ToolRunner | None = None
-    actor: str = BENCHMARK_USER_NAME
 
 
 @dataclass(frozen=True, slots=True, repr=False, kw_only=True)
@@ -57,7 +50,7 @@ class AgentRequest:
     include_memories: bool = True
     tool_allowlist: frozenset[str] | None = None
     progress: ResponseProgressReporter | None = None
-    replay: ReplayContext | None = None
+    writes: WriteReceipts = field(default_factory=WriteReceipts, compare=False)
 
 
 @dataclass(slots=True, kw_only=True, repr=False)
@@ -78,16 +71,23 @@ class Agent:
         if writer is not None:
             await writer.close()
 
-    async def respond(self, request: AgentRequest) -> AgentReply:
+    async def respond(self, request: AgentRequest | ReplayRequest) -> AgentReply:
         started = time.perf_counter()
-        if request.replay is not None:
-            # Do not allow a replay launched from Discord to inherit live identity or history.
-            actor = request.replay.actor
-            request = replace(
-                request, user_id=benchmark_actor_id(actor), user_name=actor,
-                user_global_name=actor, guild_id=None, channel_id=None,
-                source_message_id=None, mentioned_user_ids=[], include_memories=False,
-                context_lines=list(request.replay.lines),
+        if isinstance(request, ReplayRequest):
+            replay = request
+            scope = replay.scope()
+            request = AgentRequest(
+                prompt=replay.prompt, user_id=scope.user_id, user_name=replay.actor, user_global_name=replay.actor,
+                context_lines=list(replay.lines), image_attachment_urls=list(replay.image_attachment_urls),
+                image_context_lines=list(replay.image_context_lines), request_started_at=replay.request_started_at,
+                include_memories=False,
+            )
+        else:
+            replay = None
+            scope = RequestScope(
+                guild_id=request.guild_id, channel_id=request.channel_id, user_id=request.user_id,
+                source_message_id=request.source_message_id, writes=request.writes,
+                isolated=None if request.include_memories else IsolatedUserData(),
             )
         model = self.settings.openai_chat_model
         metrics: dict[str, int | str] = {
@@ -97,21 +97,23 @@ class Agent:
             "image_attachment_count": len(request.image_attachment_urls),
         }
         recent = "\n".join(request.context_lines[-self.settings.channel_context_limit:]) or "(no recent context)"
-        context, analysis = await self._prepare(request, recent, metrics)
+        context, analysis = await self._prepare(request, recent, metrics, replay.prepared if replay else None)
         messages = await self._messages(request, recent, context, analysis, metrics)
-        reply, reasoning = await self.orchestrator.run_chat_with_tools(
-            chat_model=model, messages=messages, metrics=metrics,
-            guild_id=request.guild_id, channel_id=request.channel_id, user_id=request.user_id,
-            source_message_id=request.source_message_id,
+        conversation = Conversation(
+            chat_model=model, messages=messages,
+            scope=scope,
             request_text=request.prompt, request_context_text=recent,
             market_watchlist_symbols=context.market_watchlist_symbols,
             required_quote_symbols=required_watchlist_symbols_for_request(
                 request.prompt, context.market_watchlist_symbols,
             ),
-            tool_runner=request.replay.tools if request.replay else None,
             depth_override=request.depth_override, request_started_at=request.request_started_at,
-            evidence_mode=EvidenceMode.CITED if request.replay else EvidenceMode.INTERNAL,
-            tool_allowlist=request.tool_allowlist, progress=request.progress,
+            evidence_mode=replay.evidence_mode if replay else EvidenceMode.INTERNAL,
+            tool_allowlist=request.tool_allowlist,
+        )
+        reply, reasoning = await self.orchestrator.run(
+            conversation, metrics=metrics, progress=request.progress,
+            tool_runner=replay.tools if replay else None,
         )
         text = strip_think_blocks(reply.text) or "I didn't get enough signal there. Try asking again with a little more detail."
         if request.show_think_enabled and reasoning:
@@ -120,7 +122,7 @@ class Agent:
         if request.collect_memory_debug:
             text = append_debug_block(text, self._memory_debug(context), limit=None)
         metrics["reply_generation_ms"] = elapsed_ms(started)
-        return replace(reply, text=text)
+        return replace(reply, text=text, procedure_ids=context.procedure_memory_ids)
 
     def _direct_images(self, request: AgentRequest, analysis: str) -> bool:
         return should_include_images_in_chat_request(
@@ -129,7 +131,7 @@ class Agent:
         )
 
     async def _prepare(
-        self, request: AgentRequest, recent: str, metrics: dict[str, int | str],
+        self, request: AgentRequest, recent: str, metrics: dict[str, int | str], prepared: PreparedChatContext | None,
     ) -> tuple[PreparedChatContext, str]:
         analysis = NO_IMAGE_ANALYSIS
         task = None
@@ -139,16 +141,18 @@ class Agent:
                 image_context_lines=request.image_context_lines,
             ))
         try:
-            if request.replay:
-                context = request.replay.prepared
+            if prepared is not None:
+                context = prepared
                 metrics.update(benchmark_isolated="yes", memory_retrieval_ms=0, chat_commit_ms=0)
             else:
+                timings: dict[str, int] = {}
                 context = await prepare_chat_context(
                     self.context_builder, self.database, guild_id=request.guild_id, user_id=request.user_id,
                     prompt=request.prompt, context_text=recent, include_memories=request.include_memories,
                     mentioned_user_ids=request.mentioned_user_ids, now=datetime.now(timezone.utc),
-                    timing_metrics=metrics,
+                    timing_metrics=timings,
                 )
+                metrics.update(timings)
         except BaseException:
             if task is not None:
                 task.cancel()
@@ -176,19 +180,19 @@ class Agent:
         images = "(no included images)"
         if request.image_attachment_urls:
             images = "\n".join(request.image_context_lines) or "(included image)"
+        emoji = ""
+        if self.emoji_prompt and request.guild_id:
+            emoji = self.emoji_prompt(request.guild_id, f"{request.prompt}\n{recent}")
         prompt = build_user_prompt(
+            context,
             user_name=request.user_name, user_id=request.user_id, user_global_name=request.user_global_name,
-            owner_context="" if request.replay else self._owner_context(request.user_id),
-            current_datetime_text=context.current_datetime_text, prompt=request.prompt, context_block=recent,
-            extended_context_block="" if request.replay else (
+            owner_context=self._owner_context(request.user_id) if request.guild_id else "",
+            prompt=request.prompt, context_block=recent,
+            extended_context_block="" if request.source_message_id is None else (
                 f"(not requested yet; use `{GET_CHANNEL_CONTEXT_TOOL_NAME}` if older Discord context is needed)"
             ),
             image_context_block=images, vision_context_block=analysis,
-            personal_profile_block=context.personal_profile_block, memories_block=context.memories_block,
-            channel_alias_block=context.channel_alias_block, member_alias_block=context.member_alias_block,
-            mentioned_user_memories_block=context.mentioned_user_memories_block,
-            memory_snapshot_block=context.memory_snapshot_block, procedure_memory_block=context.procedure_memory_block,
-            market_watchlist_block=context.market_watchlist_block,
+            emoji_block=emoji,
         )
         metrics.update(
             ctx_prompt_ms=elapsed_ms(started), memory_snapshot_chars=len(context.memory_snapshot_block),
@@ -203,10 +207,7 @@ class Agent:
                 model=self.settings.openai_chat_model, image_urls=request.image_attachment_urls,
             )
             content = build_multimodal_user_content(prompt, inputs)
-        system = get_system_prompt()
-        if self.emoji_prompt and request.guild_id:
-            system += self.emoji_prompt(request.guild_id, f"{request.prompt}\n{recent}")
-        return [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        return [{"role": "system", "content": get_system_prompt()}, {"role": "user", "content": content}]
 
     def _memory_debug(self, context: PreparedChatContext) -> str:
         settings = self.settings
@@ -224,8 +225,6 @@ class Agent:
 
     def _owner_context(self, user_id: int) -> str:
         owner_id = self.settings.discord_admin_user_id
-        if owner_id is None:
-            return "No owner/admin user ID is configured."
         if user_id == owner_id:
             return f"Current user is the configured bot owner/admin (Discord user ID {owner_id})."
-        return f"Configured bot owner/admin Discord user ID: {owner_id}. Current user is not the owner/admin."
+        return ""

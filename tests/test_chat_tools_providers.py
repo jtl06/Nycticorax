@@ -5,85 +5,49 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
+from nycti.chat.run_state import RequestScope
 from nycti.chat.run_state import ToolStatus
 from tool_fakes import offline_executor
 from nycti.chat.tools.market import single_quote
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.schemas import (
-    BROWSER_EXTRACT_TOOL_NAME,
+    EXTRACT_URL_TOOL_NAME,
     GET_CHANNEL_CONTEXT_TOOL_NAME,
     PRICE_HISTORY_TOOL_NAME,
     STOCK_QUOTE_TOOL_NAME,
     YOUTUBE_TRANSCRIPT_TOOL_NAME,
 )
-
-class _FakeMarketDataClient:
-    def __init__(self) -> None:
-        self.quote_error: Exception | None = None
-        self.quote_result = None
-        self.history_error: Exception | None = None
-        self.history_result = None
-        self.history_results: list[object] = []
-        self.history_calls: list[dict[str, object]] = []
-        self.search_result: list[object] = []
-        self.search_calls: list[str] = []
-
-    async def get_market_quote(self, symbol: str, **kwargs):  # type: ignore[no-untyped-def]
-        if self.quote_error is not None:
-            raise self.quote_error
-        return replace(self.quote_result, symbol=symbol) if self.quote_result is not None else None
-
-    async def search_symbols(self, symbol: str):  # type: ignore[no-untyped-def]
-        self.search_calls.append(symbol)
-        return self.search_result
-
-    async def get_price_history(  # type: ignore[no-untyped-def]
-        self,
-        symbol: str,
-        *,
-        interval: str,
-        outputsize: int,
-        start_date: str | None,
-        end_date: str | None,
-        **kwargs,
-    ):
-        self.history_calls.append(
-            {
-                "symbol": symbol,
-                "interval": interval,
-                "outputsize": outputsize,
-                "start_date": start_date,
-                "end_date": end_date,
-            }
-        )
-        if self.history_error is not None:
-            raise self.history_error
-        if self.history_results:
-            return self.history_results.pop(0)
-        return self.history_result
+from nycti.twelvedata.models import (
+    TwelveDataHTTPError, TwelveDataQuote, TwelveDataTimeSeries, TwelveDataTimeSeriesPoint,
+)
+from nycti.yahoo import YahooAnnualPerformance, YahooExtendedHoursQuote, YahooFinanceDataError, YahooMarketSnapshot
 
 
-class _FakeYahooFinanceClient:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-        self.quote_result = None
-        self.quote_error: Exception | None = None
-        self.snapshot_calls: list[str] = []
-        self.snapshot_result = None
-        self.snapshot_error: Exception | None = None
+def _quote(symbol: str = "NVDA", **overrides) -> TwelveDataQuote:  # type: ignore[no-untyped-def]
+    values = dict(symbol=symbol, name="NVIDIA Corp", exchange="NASDAQ", instrument_type="Common Stock",
+                  currency="USD", datetime="2026-04-28 16:00:00", close=200.0, previous_close=198.0,
+                  change=2.0, percent_change=1.01, is_market_open=False)
+    return TwelveDataQuote(**(values | overrides))
 
-    async def get_extended_hours_quote(self, symbol: str):  # type: ignore[no-untyped-def]
-        self.calls.append(symbol)
-        if self.quote_error is not None:
-            raise self.quote_error
-        return self.quote_result
 
-    async def get_market_snapshot(self, symbol: str):  # type: ignore[no-untyped-def]
-        self.snapshot_calls.append(symbol)
-        if self.snapshot_error is not None:
-            raise self.snapshot_error
-        return self.snapshot_result
+def _primary(*, quote=None, error=None, history=None):  # type: ignore[no-untyped-def]
+    """Primary-provider fake; quotes echo the requested symbol like the real client."""
+    async def get_market_quote(symbol):  # type: ignore[no-untyped-def]
+        if error is not None:
+            raise error
+        return replace(quote, symbol=symbol) if quote is not None else None
+
+    return SimpleNamespace(get_market_quote=AsyncMock(side_effect=get_market_quote),
+                           search_symbols=AsyncMock(return_value=[]),
+                           get_price_history=AsyncMock(return_value=history))
+
+
+def _yahoo(*, snapshot=None, extended=None):  # type: ignore[no-untyped-def]
+    return SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot),
+                           get_extended_hours_quote=AsyncMock(return_value=extended))
 
 
 class _FakeHistoryChannel:
@@ -102,22 +66,9 @@ class _FakeHistoryChannel:
             yield item
 
 
-class _FakeBrowserClient:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str | None, bool]] = []
-        self.result = SimpleNamespace(
-            requested_url="https://example.com/page",
-            final_url="https://example.com/page",
-            title="Example Title",
-            content="Example extracted content",
-        )
-
-    async def extract(self, *, url: str, query: str | None, headed: bool):  # type: ignore[no-untyped-def]
-        self.calls.append((url, query, headed))
-        return self.result
-
-
 class _FakeYouTubeTranscriptClient:
+    enabled = True
+
     def __init__(self) -> None:
         from nycti.youtube.models import YouTubeTranscriptResponse, YouTubeTranscriptSegment
 
@@ -155,134 +106,121 @@ class _FakeTranscriptSummaryLLM:
 async def _execute_direct(executor: ChatToolExecutor, tool_name: str, arguments: str):  # type: ignore[no-untyped-def]
     return await executor.execute(
         tool_name=tool_name, arguments=arguments,
-        guild_id=None, channel_id=None, user_id=1, source_message_id=None,
+        scope=RequestScope(user_id=1),
     )
 
 
 class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
-    def _build_executor(
-        self,
-        market_data_client: _FakeMarketDataClient,
-        yahoo_finance_client: _FakeYahooFinanceClient | None = None,
-    ) -> ChatToolExecutor:
-        return offline_executor(
-            market_data_client=market_data_client,
-            yahoo_finance_client=yahoo_finance_client,
-        )
+    def _build_executor(self, market_data_client, yahoo_finance_client=None) -> ChatToolExecutor:  # type: ignore[no-untyped-def]
+        return offline_executor(market_data_client=market_data_client, yahoo_finance_client=yahoo_finance_client)
 
     async def test_single_stock_quote_surfaces_provider_error_without_symbol_lookup_retry(self) -> None:
-        from nycti.twelvedata.models import TwelveDataHTTPError
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_error = TwelveDataHTTPError("API key is invalid.")
+        market_data_client = _primary(error=TwelveDataHTTPError("API key is invalid."))
         executor = self._build_executor(market_data_client)
 
         result = (await single_quote(executor, symbol="SPX")).content
 
         self.assertEqual(result, "Market quote for `SPX` failed: API key is invalid.")
-        self.assertEqual(market_data_client.search_calls, [])
+        market_data_client.search_symbols.assert_not_awaited()
 
-    async def test_stock_quote_uses_yahoo_when_primary_provider_credits_are_exhausted(self) -> None:
-        from nycti.twelvedata.models import TwelveDataHTTPError
-        from nycti.yahoo.models import YahooExtendedHoursQuote
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_error = TwelveDataHTTPError("API credits exhausted.")
-        yahoo_finance_client = _FakeYahooFinanceClient()
-        yahoo_finance_client.quote_result = YahooExtendedHoursQuote(
-            symbol="NVDA",
-            price=205.50,
-            timestamp=int(datetime.now(timezone.utc).timestamp()),
-            session="post",
-            currency="USD",
-            exchange_name="NMS",
-            timezone_name="America/New_York",
-            market_state="POST",
+    async def test_stock_quote_recovers_from_exhausted_primary_with_either_yahoo_source(self) -> None:
+        extended = YahooExtendedHoursQuote(
+            symbol="NVDA", price=205.50, timestamp=int(datetime.now(timezone.utc).timestamp()), session="post",
+            currency="USD", exchange_name="NMS", timezone_name="America/New_York", market_state="POST",
             regular_price=201.00,
         )
-        executor = self._build_executor(market_data_client, yahoo_finance_client)
+        snapshot = YahooMarketSnapshot(
+            symbol="NVDA", currency="USD", exchange_name="NasdaqGS", timezone_name="America/New_York",
+            market_state="REGULAR", regular_price=206.55, regular_previous_close=203.28, regular_change=3.27,
+            regular_percent_change=1.61, regular_timestamp=1_784_645_940,
+        )
+        for name, yahoo, expected in (
+            ("extended lookup", _yahoo(extended=extended), ("After-hours price: USD 205.5000",)),
+            ("regular snapshot", _yahoo(snapshot=snapshot), (
+                "Yahoo Finance current-session fallback for: NVDA | NasdaqGS",
+                "Regular-session price: USD 206.5500 +3.2700 (+1.61%)",
+            )),
+        ):
+            with self.subTest(name):
+                primary = _primary(error=TwelveDataHTTPError("You have run out of API credits for the current minute."))
+                execution = await _execute_direct(
+                    self._build_executor(primary, yahoo), STOCK_QUOTE_TOOL_NAME, '{"symbols":["NVDA"]}')
 
-        execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["NVDA"]}')
+                self.assertEqual(ToolStatus.OK, execution.status)
+                self.assertEqual(1, execution.metrics["stock_quote_success_symbol_count"])
+                self.assertEqual("yahoo", execution.metrics["market_data_provider"])
+                self.assertIn("Primary quote provider was unavailable", execution.content)
+                for text in expected:
+                    self.assertIn(text, execution.content)
+                primary.search_symbols.assert_not_awaited()
+
+    async def test_primary_feed_timeout_recovers_from_yahoo_snapshot(self) -> None:
+        async def hang(symbol):  # type: ignore[no-untyped-def]
+            await asyncio.Event().wait()
+
+        snapshot = YahooMarketSnapshot(symbol="NVDA", currency="USD", market_state="REGULAR", regular_price=206.55,
+                                       regular_timestamp=int(datetime.now(timezone.utc).timestamp()) - 60)
+        executor = self._build_executor(SimpleNamespace(get_market_quote=hang), _yahoo(snapshot=snapshot))
+
+        result = await asyncio.wait_for(single_quote(executor, symbol="NVDA", timeout=0.02), timeout=1)
+
+        self.assertTrue(result.success)
+        self.assertIn("Yahoo Finance current-session fallback for: NVDA", result.content)
+
+    async def test_quote_batch_keeps_finished_symbols_when_one_hangs_or_crashes(self) -> None:
+        cancelled = []
+
+        async def get_market_quote(symbol):  # type: ignore[no-untyped-def]
+            if symbol == "BAD":
+                raise RuntimeError("provider bug")
+            return _quote(symbol, is_market_open=symbol != "SLOW")
+
+        async def get_extended_hours_quote(symbol):  # type: ignore[no-untyped-def]
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(symbol)
+
+        yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=None),
+                                get_extended_hours_quote=get_extended_hours_quote)
+        executor = self._build_executor(SimpleNamespace(get_market_quote=get_market_quote), yahoo)
+        with patch("nycti.chat.tools.market.QUOTE_BATCH_TIMEOUT_SECONDS", 0.05):
+            execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["AAA","SLOW","BAD"]}')
 
         self.assertEqual(ToolStatus.OK, execution.status)
+        self.assertEqual("mixed", execution.metrics["stock_quote_status"])
         self.assertEqual(1, execution.metrics["stock_quote_success_symbol_count"])
-        self.assertEqual("yahoo", execution.metrics["market_data_provider"])
-        self.assertIn("Primary quote provider was unavailable", execution.content)
+        self.assertIn("Twelve Data market quote for: NVIDIA Corp (AAA)", execution.content)
+        self.assertIn("`SLOW` unavailable: batch deadline reached", execution.content)
+        self.assertIn("`BAD` unavailable: provider recovery failed", execution.content)
+        self.assertEqual(["SLOW"], cancelled)
 
-    async def test_stock_quote_uses_yahoo_regular_session_when_primary_quota_is_exhausted(self) -> None:
-        from nycti.twelvedata.models import TwelveDataHTTPError
-        from nycti.yahoo.models import YahooMarketSnapshot
+    async def test_annual_results_survive_malformed_history_and_a_stalled_ticker(self):
+        stopped = asyncio.Event()
 
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_error = TwelveDataHTTPError(
-            "You have run out of API credits for the current minute."
-        )
-        yahoo_finance_client = _FakeYahooFinanceClient()
-        yahoo_finance_client.snapshot_result = YahooMarketSnapshot(
-            symbol="NVDA",
-            currency="USD",
-            exchange_name="NasdaqGS",
-            timezone_name="America/New_York",
-            market_state="REGULAR",
-            regular_price=206.55,
-            regular_previous_close=203.28,
-            regular_change=3.27,
-            regular_percent_change=1.61,
-            regular_timestamp=1_784_645_940,
-        )
-        executor = self._build_executor(market_data_client, yahoo_finance_client)
+        async def history(symbol, *, start_year):
+            if symbol == "SLOW":
+                try:
+                    await asyncio.Future()
+                finally:
+                    stopped.set()
+            if symbol == "BAD":
+                raise YahooFinanceDataError("bad data")
+            return YahooAnnualPerformance(symbol, symbol, "USD", None, (), "https://example.com")
 
-        execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["NVDA"]}')
-
-        self.assertEqual(ToolStatus.OK, execution.status)
-        self.assertEqual(1, execution.metrics["stock_quote_success_symbol_count"])
-        self.assertEqual("yahoo", execution.metrics["market_data_provider"])
-        self.assertIn(
-            "Yahoo Finance current-session fallback for: NVDA | NasdaqGS",
-            execution.content,
-        )
-        self.assertIn("Regular-session price: USD 206.5500 +3.2700 (+1.61%)", execution.content)
-        self.assertIn("Primary quote provider was unavailable", execution.content)
-
-    async def test_single_stock_quote_uses_symbol_search_for_lookup_style_errors(self) -> None:
-        from nycti.twelvedata.models import TwelveDataHTTPError, TwelveDataSymbolMatch
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_error = TwelveDataHTTPError("Symbol not found.")
-        market_data_client.search_result = [
-            TwelveDataSymbolMatch(
-                symbol="ES",
-                instrument_name="E-mini S&P 500",
-                exchange="CME",
-                instrument_type="Future",
-                country="United States",
-            )
-        ]
-        executor = self._build_executor(market_data_client)
-
-        result = (await single_quote(executor, symbol="ES=F")).content
-
-        self.assertIn("could not quote `ES=F` directly", result)
-        self.assertEqual(market_data_client.search_calls, ["ES=F"])
+        executor = self._build_executor(None, SimpleNamespace(get_annual_performance=history))
+        with patch("nycti.chat.tools.market.ANNUAL_BATCH_TIMEOUT_SECONDS", 0.05):
+            result = await asyncio.wait_for(_execute_direct(
+                executor, "annual_perf", '{"symbols":["AAA","SLOW","BAD"]}',
+            ), timeout=1)
+        self.assertEqual(ToolStatus.OK, result.status)
+        self.assertIn("annual performance for AAA", result.content)
+        self.assertIn("`SLOW` unavailable: batch deadline reached", result.content)
+        self.assertIn("`BAD` failed because Yahoo returned malformed history", result.content)
+        self.assertTrue(stopped.is_set())
 
     async def test_execute_stock_quote_keeps_tool_call_count_separate_from_symbol_count(self) -> None:
-        from nycti.twelvedata.models import TwelveDataQuote
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_result = TwelveDataQuote(
-            symbol="SPX",
-            name="S&P 500 Index",
-            exchange="CBOE",
-            instrument_type="Index",
-            currency="USD",
-            datetime="2026-04-09 16:00:00",
-            close=5234.12,
-            previous_close=5200.00,
-            change=34.12,
-            percent_change=0.66,
-            is_market_open=False,
-        )
-        executor = self._build_executor(market_data_client)
+        executor = self._build_executor(_primary(quote=_quote("SPX", name="S&P 500 Index", instrument_type="Index")))
 
         execution = await _execute_direct(executor, STOCK_QUOTE_TOOL_NAME, '{"symbols":["SPX","ES"]}')
 
@@ -290,220 +228,52 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution.metrics["stock_quote_symbol_count"], 2)
         self.assertEqual(execution.metrics["stock_quote_success_symbol_count"], 2)
 
-    async def test_single_stock_quote_adds_yahoo_extended_hours_when_market_closed(self) -> None:
-        from nycti.twelvedata.models import TwelveDataQuote
-        from nycti.yahoo.models import YahooExtendedHoursQuote
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_result = TwelveDataQuote(
-            symbol="NVDA",
-            name="NVIDIA Corp",
-            exchange="NASDAQ",
-            instrument_type="Common Stock",
-            currency="USD",
-            datetime="2026-04-28 16:00:00",
-            close=200.00,
-            previous_close=198.00,
-            change=2.00,
-            percent_change=1.01,
-            is_market_open=False,
-        )
-        yahoo_finance_client = _FakeYahooFinanceClient()
-        yahoo_finance_client.quote_result = YahooExtendedHoursQuote(
-            symbol="NVDA",
-            price=205.50,
-            timestamp=int(datetime.now(timezone.utc).timestamp()),
-            session="post",
-            currency="USD",
-            exchange_name="NMS",
-            timezone_name="America/New_York",
-            market_state="POST",
-            regular_price=201.00,
-        )
-        executor = self._build_executor(market_data_client, yahoo_finance_client)
-
-        outcome = await single_quote(executor, symbol="NVDA")
-        result = outcome.content
-
-        self.assertNotIn("Last price: USD 200.0000", result)
-        self.assertIn(
-            "Current provider identity: NVDA resolves to NVIDIA Corp on NASDAQ",
-            result,
-        )
-        self.assertIn(
-            "Yahoo's same-page regular and extended-hours prices override",
-            result,
-        )
-        self.assertIn("Yahoo Finance extended-hours fallback for: NVDA | NMS", result)
-        self.assertIn("After-hours price: USD 205.5000", result)
-        self.assertIn("Regular close (Yahoo): USD 201.0000", result)
-        self.assertLess(result.index("After-hours price:"), result.index("Regular close (Yahoo):"))
-        self.assertLess(result.index("After-hours price:"), result.index("Twelve Data market quote for:"))
-        self.assertEqual("ok", outcome.status)
-        self.assertIn(
-            "Extended-hours change: +4.5000 (+2.24%) vs Yahoo regular close 201.0000",
-            result,
-        )
-
-        self.assertIn(
-            "Provider conflict: Twelve Data close 200.0000 differs from Yahoo regular close 201.0000",
-            result,
-        )
-        self.assertTrue(outcome.success)
-        self.assertEqual(("twelvedata", "yahoo"), outcome.providers)
-        self.assertEqual(yahoo_finance_client.calls, ["NVDA"])
-
-    async def test_single_stock_quote_skips_yahoo_when_market_open(self) -> None:
-        from nycti.twelvedata.models import TwelveDataQuote
-        from nycti.yahoo.models import YahooMarketSnapshot
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_result = TwelveDataQuote(
-            symbol="NVDA",
-            name="NVIDIA Corp",
-            exchange="NASDAQ",
-            instrument_type="Common Stock",
-            currency="USD",
-            datetime="2026-04-28 12:00:00",
-            close=200.00,
-            previous_close=198.00,
-            change=2.00,
-            percent_change=1.01,
-            is_market_open=True,
-        )
-        yahoo_finance_client = _FakeYahooFinanceClient()
-        yahoo_finance_client.snapshot_result = YahooMarketSnapshot(
-            symbol="NVDA",
-            currency="USD",
-            exchange_name="NasdaqGS",
-            timezone_name="America/New_York",
-            market_state="REGULAR",
-            regular_price=200.0,
-            regular_timestamp=1_777_410_000,
-            market_cap=4_800_000_000_000,
-            shares_outstanding=24_000_000_000,
-        )
-        executor = self._build_executor(market_data_client, yahoo_finance_client)
-
-        result = (await single_quote(executor, symbol="NVDA")).content
-
-        self.assertIn("Yahoo Finance public-company valuation for: NVDA | NasdaqGS", result)
-        self.assertIn("Market cap (regular-price basis): USD 4.8000T", result)
-        self.assertIn("Shares outstanding: 24.0000B", result)
-        self.assertNotIn("extended-hours fallback", result)
-        self.assertEqual(yahoo_finance_client.snapshot_calls, ["NVDA"])
-        self.assertEqual(yahoo_finance_client.calls, [])
-
     async def test_single_stock_quote_starts_primary_and_yahoo_concurrently(self) -> None:
-        from nycti.twelvedata.models import TwelveDataQuote
-        from nycti.yahoo.models import YahooMarketSnapshot
-
         primary_started = asyncio.Event()
         yahoo_started = asyncio.Event()
 
-        class CoordinatedMarketDataClient(_FakeMarketDataClient):
-            async def get_market_quote(self, symbol: str, **kwargs):  # type: ignore[no-untyped-def]
-                primary_started.set()
-                await asyncio.wait_for(yahoo_started.wait(), timeout=1)
-                return TwelveDataQuote(
-                    symbol=symbol,
-                    name="NVIDIA Corp",
-                    exchange="NASDAQ",
-                    instrument_type="Common Stock",
-                    currency="USD",
-                    datetime="2026-04-28 12:00:00",
-                    close=200.00,
-                    previous_close=198.00,
-                    change=2.00,
-                    percent_change=1.01,
-                    is_market_open=True,
-                )
+        async def get_market_quote(symbol):  # type: ignore[no-untyped-def]
+            primary_started.set()
+            await asyncio.wait_for(yahoo_started.wait(), timeout=1)
+            return _quote(symbol, is_market_open=True)
 
-        class CoordinatedYahooClient(_FakeYahooFinanceClient):
-            async def get_market_snapshot(self, symbol: str):  # type: ignore[no-untyped-def]
-                yahoo_started.set()
-                await asyncio.wait_for(primary_started.wait(), timeout=1)
-                return YahooMarketSnapshot(
-                    symbol=symbol,
-                    market_state="REGULAR",
-                    regular_price=200.0,
-                    market_cap=4_800_000_000_000,
-                )
+        async def get_market_snapshot(symbol):  # type: ignore[no-untyped-def]
+            yahoo_started.set()
+            await asyncio.wait_for(primary_started.wait(), timeout=1)
+            return YahooMarketSnapshot(symbol=symbol, market_state="REGULAR", regular_price=200.0,
+                                       market_cap=4_800_000_000_000)
 
-        executor = self._build_executor(
-            CoordinatedMarketDataClient(),
-            CoordinatedYahooClient(),
-        )
+        executor = self._build_executor(SimpleNamespace(get_market_quote=get_market_quote),
+                                        SimpleNamespace(get_market_snapshot=get_market_snapshot))
 
-        result = await asyncio.wait_for(
-            single_quote(executor, symbol="NVDA"),
-            timeout=2,
-        )
+        result = await asyncio.wait_for(single_quote(executor, symbol="NVDA"), timeout=2)
 
         self.assertTrue(primary_started.is_set())
         self.assertTrue(yahoo_started.is_set())
         self.assertIn("Twelve Data market quote for: NVIDIA Corp (NVDA)", result.content)
 
     async def test_single_stock_quote_tries_yahoo_when_market_open_is_unknown(self) -> None:
-        from unittest.mock import patch
-        from zoneinfo import ZoneInfo
-        from datetime import datetime
+        primary = _primary(quote=_quote("STX", name="Seagate Technology Holdings plc", close=595.86,
+                                        previous_close=595.86, change=None, percent_change=None, is_market_open=None))
+        yahoo = _yahoo(extended=YahooExtendedHoursQuote(
+            symbol="STX", price=579.31, timestamp=1_777_410_092, session="post", currency="USD",
+            exchange_name="NMS", timezone_name="America/New_York", market_state="POST",
+        ))
+        executor = self._build_executor(primary, yahoo)
 
-        from nycti.twelvedata.models import TwelveDataQuote
-        from nycti.yahoo.models import YahooExtendedHoursQuote
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.quote_result = TwelveDataQuote(
-            symbol="STX",
-            name="Seagate Technology Holdings plc",
-            exchange="NASDAQ",
-            instrument_type="Common Stock",
-            currency="USD",
-            datetime="2026-04-28 16:00:00",
-            close=595.86,
-            previous_close=595.86,
-            change=None,
-            percent_change=None,
-            is_market_open=None,
-        )
-        yahoo_finance_client = _FakeYahooFinanceClient()
-        yahoo_finance_client.quote_result = YahooExtendedHoursQuote(
-            symbol="STX",
-            price=579.31,
-            timestamp=1_777_410_092,
-            session="post",
-            currency="USD",
-            exchange_name="NMS",
-            timezone_name="America/New_York",
-            market_state="POST",
-        )
-        executor = self._build_executor(market_data_client, yahoo_finance_client)
-
-        with patch(
-            "nycti.chat.tools.market.datetime",
-            wraps=datetime,
-        ) as datetime_mock:
+        with patch("nycti.chat.tools.market.datetime", wraps=datetime) as datetime_mock:
             datetime_mock.now.return_value = datetime(2026, 4, 28, 17, 15, tzinfo=ZoneInfo("America/New_York"))
             result = (await single_quote(executor, symbol="STX")).content
 
         self.assertIn("Yahoo Finance extended-hours fallback for: STX | NMS", result)
         self.assertIn("After-hours price: USD 579.3100", result)
-        self.assertEqual(yahoo_finance_client.calls, ["STX"])
+        yahoo.get_extended_hours_quote.assert_awaited_once_with("STX")
 
     async def test_execute_price_history_exposes_metrics(self) -> None:
-        from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.history_result = TwelveDataTimeSeries(
-            symbol="SPY",
-            name="SPDR S&P 500 ETF Trust",
-            exchange="NYSE",
-            instrument_type="ETF",
-            currency="USD",
-            interval="1day",
-            values=[TwelveDataTimeSeriesPoint(datetime="2026-04-09", close=679.86)],
-        )
-        executor = self._build_executor(market_data_client)
+        executor = self._build_executor(_primary(history=TwelveDataTimeSeries(
+            "SPY", "SPDR S&P 500 ETF Trust", "NYSE", "ETF", "USD", "1day",
+            [TwelveDataTimeSeriesPoint(datetime="2026-04-09", close=679.86)],
+        )))
 
         execution = await _execute_direct(
             executor, PRICE_HISTORY_TOOL_NAME, '{"symbol":"SPY","interval":"1day","outputsize":5}'
@@ -516,25 +286,12 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution.metrics["price_history_status"], "ok")
 
     async def test_execute_price_history_extrema_processes_without_raw_candles(self) -> None:
-        from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
-
-        market_data_client = _FakeMarketDataClient()
-        market_data_client.history_result = TwelveDataTimeSeries(
-            symbol="INTC",
-            name="Intel Corporation",
-            exchange="NASDAQ",
-            instrument_type="Common Stock",
-            currency="USD",
-            interval="1day",
-            values=[
-                TwelveDataTimeSeriesPoint(
-                    datetime="2026-07-15", high=109.49, low=99.20, close=100.72
-                ),
-                TwelveDataTimeSeriesPoint(
-                    datetime="2026-06-30", high=142.35, low=136.00, close=140.94
-                ),
+        market_data_client = _primary(history=TwelveDataTimeSeries(
+            "INTC", "Intel Corporation", "NASDAQ", "Common Stock", "USD", "1day", [
+                TwelveDataTimeSeriesPoint(datetime="2026-07-15", high=109.49, low=99.20, close=100.72),
+                TwelveDataTimeSeriesPoint(datetime="2026-06-30", high=142.35, low=136.00, close=140.94),
             ],
-        )
+        ))
         executor = self._build_executor(market_data_client)
 
         execution = await _execute_direct(
@@ -548,7 +305,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Highest intraday: USD 142.3500 on 2026-06-30", execution.content)
         self.assertIn("raw candles were not sent to the model", execution.content)
         self.assertNotIn("Recent candles:", execution.content)
-        self.assertEqual(market_data_client.history_calls[0]["outputsize"], 5000)
+        self.assertEqual(5000, market_data_client.get_price_history.await_args.kwargs["outputsize"])
 
     async def test_execute_get_channel_context_raw_fetches_older_window(self) -> None:
         messages = [
@@ -565,17 +322,13 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         channel = _FakeHistoryChannel(messages, source_message)
         executor = offline_executor(
             settings=SimpleNamespace(channel_context_limit=2, openai_memory_model="cheap-model"),
-            market_data_client=_FakeMarketDataClient(),
             bot=SimpleNamespace(get_channel=lambda channel_id: channel),
         )
 
         execution = await executor.execute(
             tool_name=GET_CHANNEL_CONTEXT_TOOL_NAME,
             arguments='{"mode":"raw","multiplier":1}',
-            guild_id=1,
-            channel_id=123,
-            user_id=1,
-            source_message_id=99,
+            scope=RequestScope(user_id=1, guild_id=1, channel_id=123, source_message_id=99),
         )
 
         self.assertIn("Older Discord channel context (raw", execution.content)
@@ -588,37 +341,31 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution.metrics["channel_context_status"], "ok")
         self.assertEqual(execution.metrics["channel_context_expand"], "no")
 
-    async def test_execute_browser_extract_tool_uses_browser_client(self) -> None:
-        browser_client = _FakeBrowserClient()
-        executor = offline_executor(
-            settings=SimpleNamespace(channel_context_limit=2, openai_memory_model="cheap-model"),
-            market_data_client=_FakeMarketDataClient(),
-            browser_client=browser_client,
-            bot=SimpleNamespace(get_channel=lambda _: None),
-        )
+    async def test_url_extract_reports_tavily_failure_without_secondary_fallback(self) -> None:
+        from nycti.tavily.models import TavilyHTTPError
+
+        tavily = SimpleNamespace(api_key="key", extract=AsyncMock(side_effect=TavilyHTTPError("down")))
+        executor = offline_executor(tavily_client=tavily)
 
         execution = await executor.execute(
-            tool_name=BROWSER_EXTRACT_TOOL_NAME,
-            arguments='{"url":"https://example.com/page","query":"example","headed":true}',
-            guild_id=1,
-            channel_id=2,
-            user_id=3,
-            source_message_id=4,
+            tool_name=EXTRACT_URL_TOOL_NAME,
+            arguments='{"url":"https://example.com/page","query":"example"}',
+            scope=RequestScope(user_id=3, guild_id=1, channel_id=2, source_message_id=4),
         )
 
-        self.assertIn("Browser extract for: https://example.com/page", execution.content)
-        self.assertIn("Title: Example Title", execution.content)
-        self.assertEqual(browser_client.calls, [("https://example.com/page", "example", True)])
-        self.assertEqual(execution.metrics["browser_extract_count"], 1)
-        self.assertEqual(execution.metrics["browser_extract_headed"], "yes")
+        self.assertEqual(ToolStatus.ERROR, execution.status)
+        self.assertIn("Tavily request failed", execution.content)
+        self.assertEqual("tavily", execution.metrics["url_extract_provider"])
+        self.assertEqual(1, execution.metrics["url_extract_count"])
+        tavily.extract.assert_awaited_once()
 
     async def test_transcript_is_usable_when_summary_model_is_offline(self):
-        executor = self._build_executor(_FakeMarketDataClient())
+        executor = offline_executor()
         executor.youtube_client = _FakeYouTubeTranscriptClient()
         executor.llm_client = SimpleNamespace(is_model_available=lambda model: False)
         result = await executor.execute(
             tool_name=YOUTUBE_TRANSCRIPT_TOOL_NAME, arguments='{"url":"https://youtu.be/dQw4w9WgXcQ","query":"chorus"}',
-            guild_id=1, channel_id=2, user_id=3, source_message_id=4,
+            scope=RequestScope(user_id=3, guild_id=1, channel_id=2, source_message_id=4),
         )
         self.assertEqual("ok", result.status)
         self.assertEqual("ok", result.metrics["youtube_transcript_status"])
@@ -639,10 +386,7 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         execution = await executor.execute(
             tool_name=YOUTUBE_TRANSCRIPT_TOOL_NAME,
             arguments='{"url":"https://youtu.be/dQw4w9WgXcQ","query":"chorus"}',
-            guild_id=1,
-            channel_id=2,
-            user_id=3,
-            source_message_id=4,
+            scope=RequestScope(user_id=3, guild_id=1, channel_id=2, source_message_id=4),
         )
 
         self.assertIn(

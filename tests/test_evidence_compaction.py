@@ -1,15 +1,16 @@
 import json
 import unittest
 
+from tool_fakes import tool_outcome
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_tool_outcomes
-from nycti.chat.run_state import AgentRun, ToolOutcome, ToolStatus
+from nycti.chat.run_state import AgentRun, ToolStatus
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY, build_responses_request
 
 
 def outcome(call_id, content, **kwargs):
-    return ToolOutcome(call_id=call_id, tool_name="web", arguments=json.dumps({"query": call_id}),
+    return tool_outcome(call_id=call_id, tool_name="web", arguments=json.dumps({"query": call_id}),
                        status=ToolStatus.OK, content=content, **kwargs)
 
 
@@ -24,16 +25,16 @@ class EvidenceCompactionTests(unittest.TestCase):
         second = outcome("second", repeated + "\n\nNVDA 102 USD overnight vs close 100",
                          provenance=("https://example.com/second",))
         append_tool_outcomes(run, [first, second])
-        self.assertEqual(first.content, run.messages[0]["content"])
+        self.assertEqual(first.result.content, run.messages[0]["content"])
         self.assertNotIn(repeated, run.messages[1]["content"])
         self.assertIn("see tool call first", run.messages[1]["content"])
         self.assertIn("NVDA 102 USD overnight vs close 100", run.messages[1]["content"])
-        self.assertIn(repeated, run.outcomes[1].content)
+        self.assertIn(repeated, run.outcomes[1].result.content)
         self.assertGreater(metrics["tool_evidence_saved_chars"], 500)
         self.assertEqual({"https://example.com/first", "https://example.com/second"},
                          set(build_evidence_ledger(run.outcomes).provenance_urls))
         failed = outcome("failed", repeated)
-        failed.status = ToolStatus.ERROR
+        failed.result.status = ToolStatus.ERROR
         append_tool_outcomes(run, [failed])
         self.assertEqual(failed.model_content(), run.messages[-1]["content"])
 
@@ -66,6 +67,6 @@ class EvidenceCompactionTests(unittest.TestCase):
         self.assertEqual(6, len([i for i in items if i.get("type") == "reasoning"]))
         for index in range(6):
             self.assertIn(f"Unique observation {index}", str(items))
-        raw_chars = sum(len(o.content) for o in run.outcomes)
+        raw_chars = sum(len(o.result.content) for o in run.outcomes)
         model_chars = sum(len(str(m["content"])) for m in run.messages if m.get("role") == "tool")
         self.assertLess(model_chars, raw_chars // 3)

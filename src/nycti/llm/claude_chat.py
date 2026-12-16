@@ -1,12 +1,20 @@
 """First-party Messages API route scoped to one foreground conversation."""
+from __future__ import annotations
+
 import json
 import logging
 import time
+from typing import TYPE_CHECKING, Any, Unpack
 
 import httpx
 
+from nycti.llm.endpoint import ChatProvider
 from nycti.llm.tool_calls import LLMToolCall
-from nycti.llm.types import LLMProviderAttempt, ParsedTurn
+from nycti.llm.types import LLMChatTurn, LLMProviderAttempt, ParsedTurn, TurnOptions
+
+if TYPE_CHECKING:
+    from nycti.llm.claude_budget import ClaudeBudget
+    from nycti.llm.client import OpenAIClient
 
 LOGGER = logging.getLogger(__name__)
 # Model, effort, speed, microdollars per input/output token. No hosted tools or cache writes.
@@ -17,8 +25,10 @@ PROFILES = {
 _REJECTED = (400, 401, 402, 403, 404, 413, 429)
 
 
-class ClaudeChat:
-    def __init__(self, fallback, *, budget, http: httpx.AsyncClient):
+class ClaudeChat(ChatProvider):
+    """Claude under its own rolling dollar budget; any doubt hands the turn to the metered configured route."""
+
+    def __init__(self, fallback: OpenAIClient, *, budget: ClaudeBudget, http: httpx.AsyncClient) -> None:
         self.fallback = fallback
         self.budget = budget
         self.http = http
@@ -27,21 +37,22 @@ class ClaudeChat:
         ]
         self.disabled = False
         # Keep signed reasoning out of Discord, diagnostics and fallback requests.
-        self.tool_turns = {}
+        self.tool_turns: dict[str, list[dict[str, Any]]] = {}
 
-    async def complete_chat_turn(self, **kwargs):
-        if not self.disabled and all(isinstance(m.get("content"), str) for m in kwargs["messages"]):
+    async def _turn(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
+        if not self.disabled and all(isinstance(m.get("content"), str) for m in options["messages"]):
             try:
-                turn = await self._attempt(kwargs)
+                turn = await self._attempt(options)
                 if turn is not None:
                     return turn
             except Exception as exc:
                 LOGGER.warning("Claude unavailable (%s); using configured route.", type(exc).__name__)
         self.disabled = True
-        return await self.fallback.complete_chat_turn(**kwargs)
+        return await self.fallback.complete_chat_turn(**options)
 
     def _payload(self, messages, tools, max_tokens):
-        history, system = [], []
+        history: list[dict[str, Any]] = []
+        system: list[str] = []
         for message in messages:
             role, content = message["role"], message["content"]
             if role == "system":

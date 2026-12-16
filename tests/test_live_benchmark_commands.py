@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 import unittest
@@ -9,18 +8,18 @@ from unittest.mock import AsyncMock, Mock, patch
 from discord import app_commands
 
 from nycti.discord.live_benchmarks import (
-    _available_tools_for_case,
-    _benchmark_request_context,
+    _managed_request_context,
     _run_suite,
-    _send_benchmark_notice,
-    _send_suite_completion,
+    _deliver,
+    register_live_benchmark_commands,
+)
+from nycti_benchmarks.reporting import (
     build_live_benchmark_attempt_input,
     format_live_benchmark_failures,
     format_live_benchmark_batch_report,
     format_live_benchmark_suite_summary,
-    register_live_benchmark_commands,
 )
-from nycti.live_benchmarks import (
+from nycti_benchmarks.contracts import (
     LiveBenchmarkAttempt,
     LiveBenchmarkCase,
     LiveBenchmarkCheckResult,
@@ -58,7 +57,6 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         bot = SimpleNamespace(
             _active_requests=active_requests,
-            _live_benchmark_lock=asyncio.Lock(),
         )
         register_live_benchmark_commands(bot, group)
         command = next(command for command in group.commands if command.name == "suite")
@@ -81,12 +79,15 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
                 "nycti.discord.live_benchmarks.DISCORD_OUTBOUND_CIRCUIT_BREAKER",
                 breaker,
             ),
-            patch("nycti.discord.live_benchmarks.can_manage_guild", return_value=True),
+            patch("nycti.discord.common.can_manage_guild", return_value=True),
         ):
             await command.callback(interaction)
+            self.assertTrue(breaker.is_open)
+            # Once the cooldown passes, a second invocation can acquire the suite lock.
+            with patch("nycti.discord.live_benchmarks.DISCORD_OUTBOUND_CIRCUIT_BREAKER", DiscordRateLimitCircuitBreaker()):
+                await command.callback(interaction)
 
-        self.assertTrue(breaker.is_open)
-        self.assertFalse(bot._live_benchmark_lock.locked())
+        self.assertEqual(2, interaction.response.defer.await_count)
         active_requests.run.assert_not_awaited()
         interaction.followup.send.assert_not_awaited()
 
@@ -162,30 +163,20 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(rendered), 1950)
         self.assertIn("Recent live-benchmark failures", rendered)
 
-    def test_available_tools_switch_between_fixture_and_production_runners(self) -> None:
-        fixture = SimpleNamespace(
-            executor=_AvailabilityExecutor({"web", "calc"})
-        )
-        production = SimpleNamespace(
-            executor=_AvailabilityExecutor({"web", "quote"})
-        )
-        bot = SimpleNamespace(
-            agent=SimpleNamespace(tools=production)
-        )
+    async def test_missing_canary_provider_skips_before_model_call(self):
+        from nycti_benchmarks.discord_context import run_agent_suite
+        from nycti_benchmarks.suite import load_live_benchmark_manifest
 
-        fixture_names = _available_tools_for_case(
-            bot,
-            fixture_tool_runner=fixture,
-            case=_case(LiveBenchmarkMode.FIXTURES),
+        respond, bot = _reply_bot("not used", {})
+        result = await run_agent_suite(
+            bot.agent, load_live_benchmark_manifest(), mode="canaries", case_id="canary-spy-quote", repeats=1,
         )
-        canary_names = _available_tools_for_case(
-            bot,
-            fixture_tool_runner=fixture,
-            case=_case(LiveBenchmarkMode.CANARIES),
-        )
-
-        self.assertEqual({"web", "calc"}, set(fixture_names or ()))
-        self.assertEqual({"web", "quote"}, set(canary_names or ()))
+        respond.assert_not_awaited()
+        self.assertEqual(1, result.count(LiveBenchmarkStatus.SKIP))
+        self.assertFalse(result.passed)
+        self.assertIn("market_report", result.attempts[0].evaluation.reason)
+        self.assertIsNotNone(bot.agent.tools.scope.isolated)
+        self.assertIsNone(bot.agent.tools.scope.guild_id)
 
     async def test_request_context_rejects_dm_with_awaited_response(self) -> None:
         response = SimpleNamespace(send_message=AsyncMock())
@@ -196,15 +187,15 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
             response=response,
         )
 
-        self.assertIsNone(await _benchmark_request_context(interaction))
+        self.assertIsNone(await _managed_request_context(interaction, "run benchmarks"))
         response.send_message.assert_awaited_once()
 
     async def test_expired_interaction_delivers_to_channel(self) -> None:
         async def batch_report(interaction):  # type: ignore[no-untyped-def]
-            await _send_suite_completion(interaction, summary="Batch complete.", report="# report\n")
+            await _deliver(interaction, "Batch complete.", report="# report\n")
 
         async def late_notice(interaction):  # type: ignore[no-untyped-def]
-            await _send_benchmark_notice(interaction, "Cancelled safely.")
+            await _deliver(interaction, "Cancelled safely.")
 
         for name, deliver, mention, filename in (
             ("batch_report", batch_report, "<@42>", "nycti-live-benchmark-results.md"),
@@ -230,56 +221,39 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_suite_runs_real_reply_path_isolated_and_persists_attempt(self) -> None:
         generate_reply, bot = _reply_bot(
             "568826903",
-            {
-                "agent_run_id": "run-live-1",
-                "active_chat_model": "DeepSeek-V4-Pro",
-                "active_chat_provider": "deepinfra",
-                "routing_called_tools": "calc",
-                "routing_successful_tools": "calc",
-                "agent_tool_call_count": 1,
-                "agent_model_turn_count": 2,
-                "reply_generation_ms": 1_000,
-                "agent_total_tokens": 1_000,
-                "agent_stop_reason": "final_text",
-            },
+            _slo_metrics(
+                agent_run_id="run-live-1",
+                active_chat_model="DeepSeek-V4-Pro",
+                active_chat_provider="deepinfra",
+                routing_called_tools="calc",
+                routing_successful_tools="calc",
+                agent_tool_call_count=1,
+                agent_model_turn_count=2,
+                reply_generation_ms=1_000,
+                agent_total_tokens=1_000,
+            ),
         )
 
-        with patch(
-            "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
-            new=AsyncMock(return_value=77),
-        ) as save_attempt:
-            result, stored_ids = await _run_suite(bot, mode="fixtures", case_id="fixture-calculation", repeats=1)
+        result, stored_ids, save_attempt = await _run_saved(bot, "fixtures", "fixture-calculation")
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
         self.assertEqual({result.attempts[0].attempt_id: 77}, stored_ids)
         request = generate_reply.await_args.args[0]
-        self.assertIsNotNone(request.replay)
-        self.assertEqual("(none)", request.replay.prepared.memories_block)
-        self.assertFalse(request.include_memories)
-        self.assertGreater(request.user_id, 0)
-        self.assertIsNotNone(request.replay.tools)
+        self.assertEqual("(none)", request.prepared.memories_block)
+        self.assertIsNotNone(request.scope().isolated)
+        self.assertGreater(request.scope().user_id, 0)
+        self.assertIsNotNone(request.tools)
         save_attempt.assert_awaited_once()
 
     async def test_suite_injects_only_manifest_fixture_memory_context(self) -> None:
         generate_reply, bot = _reply_bot(
-            "You prefer Helix and concise replies; failed deploys are moon launches.",
-            {
-                "agent_tool_call_count": 0,
-                "agent_model_turn_count": 1,
-                "reply_generation_ms": 500,
-                "agent_total_tokens": 500,
-                "agent_stop_reason": "final_text",
-            },
+            "You prefer Helix and concise replies; failed deploys are moon launches.", _slo_metrics()
         )
 
-        with patch(
-            "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
-            new=AsyncMock(return_value=78),
-        ):
-            result, _ = await _run_suite(bot, mode="fixtures", case_id="fixture-memory-prefetch", repeats=1)
+        result, _, _ = await _run_saved(bot, "fixtures", "fixture-memory-prefetch")
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
-        benchmark_context = generate_reply.await_args.args[0].replay.prepared
+        benchmark_context = generate_reply.await_args.args[0].prepared
         self.assertIn("Uses Helix", benchmark_context.memory_snapshot_block)
         self.assertIn("MemberA uses Vim", benchmark_context.memory_snapshot_block)
         self.assertIn("concise replies", benchmark_context.personal_profile_block)
@@ -302,23 +276,9 @@ B 05 19 35 42 66 | 25
 C 11 32 35 53 62 | 12
 D 09 24 34 44 64 | 09
 E 03 04 17 46 57 | 14"""
-        generate_reply, bot = _reply_bot(
-            answer,
-            {
-                "agent_tool_call_count": 0,
-                "agent_model_turn_count": 1,
-                "agent_total_tokens": 500,
-                "image_attachment_count": 1,
-                "reply_generation_ms": 500,
-                "agent_stop_reason": "final_text",
-            },
-        )
+        generate_reply, bot = _reply_bot(answer, _slo_metrics(image_attachment_count=1))
 
-        with patch(
-            "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
-            new=AsyncMock(return_value=79),
-        ):
-            result, _ = await _run_suite(bot, mode="canaries", case_id="canary-vision-ocr", repeats=1)
+        result, _, _ = await _run_saved(bot, "canaries", "canary-vision-ocr")
 
         self.assertEqual(1, result.count(LiveBenchmarkStatus.PASS))
         request = generate_reply.await_args.args[0]
@@ -332,7 +292,7 @@ def _reply_bot(text: str, metrics: dict[str, object]) -> tuple[AsyncMock, Simple
     bot = SimpleNamespace(
         agent=SimpleNamespace(
             respond=generate_reply,
-            tools=SimpleNamespace(),
+            tools=_AvailabilityRunner(set()),
             settings=SimpleNamespace(channel_context_limit=12),
         ),
         database=SimpleNamespace(),
@@ -340,11 +300,33 @@ def _reply_bot(text: str, metrics: dict[str, object]) -> tuple[AsyncMock, Simple
     return generate_reply, bot
 
 
-class _AvailabilityExecutor:
+def _slo_metrics(**overrides: object) -> dict[str, object]:
+    return {
+        "agent_tool_call_count": 0,
+        "agent_model_turn_count": 1,
+        "reply_generation_ms": 500,
+        "agent_total_tokens": 500,
+        "agent_stop_reason": "final_text",
+        **overrides,
+    }
+
+
+async def _run_saved(bot: SimpleNamespace, mode: str, case_id: str):  # type: ignore[no-untyped-def]
+    """Run one attempt through the real reply path with persistence stubbed to row id 77."""
+    with patch(
+        "nycti.discord.live_benchmarks.save_live_benchmark_attempt",
+        new=AsyncMock(return_value=77),
+    ) as save_attempt:
+        result, stored_ids = await _run_suite(bot, mode=mode, case_id=case_id, repeats=1)
+    return result, stored_ids, save_attempt
+
+
+class _AvailabilityRunner:
     def __init__(self, names: set[str]) -> None:
         self.names = names
 
-    def available_tool_names(self, **_kwargs: object) -> set[str]:
+    def available_tool_names(self, scope) -> set[str]:
+        self.scope = scope
         return self.names
 
 

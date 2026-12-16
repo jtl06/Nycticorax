@@ -5,27 +5,18 @@ import os
 from dataclasses import MISSING, dataclass, field, fields
 from typing import Any, Callable, Mapping
 
-from nycti.db.backup_config import BackupConfig
-from nycti.discord.invocation import InvocationMode
+from dotenv import load_dotenv as _load_dotenv
 
-try:
-    from dotenv import load_dotenv
-except ImportError:  # pragma: no cover - optional during bare test runs
-    load_dotenv = None
+from nycti.discord.invocation import InvocationMode
 
 LOGGER = logging.getLogger(__name__)
 Parser = Callable[[Mapping[str, str], str, Any], Any]
 REASONING_EFFORTS = ("high", "low", "medium", "minimal")
-DATABASE_PREFIXES = ("postgresql+psycopg://", "sqlite+aiosqlite:///", "sqlite:///")
+DATABASE_PREFIXES = ("sqlite+aiosqlite:///", "sqlite:///")
 
 
 class ConfigurationError(ValueError):
     pass
-
-
-def _load_dotenv() -> None:
-    if load_dotenv is not None:
-        load_dotenv()
 
 
 def _is_int(value: object) -> bool:
@@ -36,14 +27,6 @@ def _required(env: Mapping[str, str], key: str, default: Any) -> str:
     if value := env.get(key, "").strip():
         return value
     raise ConfigurationError(f"Missing required environment variable: {key}")
-
-
-def _database_url(env: Mapping[str, str], key: str, default: Any) -> str:
-    url = _required(env, key, default)
-    for scheme in ("postgresql://", "postgres://"):
-        if url.startswith(scheme):
-            return url.replace(scheme, "postgresql+psycopg://", 1)
-    return url
 
 
 def _text(env: Mapping[str, str], key: str, default: str | None) -> str | None:
@@ -88,13 +71,6 @@ def _token_budgets(env: Mapping[str, str], key: str, default: Any) -> tuple[tupl
         raise ConfigurationError(f"{key} must contain model=positive-integer pairs.") from exc
 
 
-def _int_csv(env: Mapping[str, str], key: str, default: Any) -> tuple[int, ...]:
-    try:
-        return tuple(dict.fromkeys(map(int, _csv(env, key))))
-    except ValueError as exc:
-        raise ConfigurationError(f"{key} must be a comma-separated list of integers.") from exc
-
-
 def _invocation_modes(env: Mapping[str, str], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(mode.lower().replace("-", "_") for mode in _csv(env, key) or default)
 
@@ -113,7 +89,7 @@ def _env(default: Any = MISSING, *, parse: Parser | None = None, key: str | None
 class Settings:
     discord_token: str = _env(parse=_required)
     openai_api_key: str = _env(parse=_required)
-    database_url: str = _env(parse=_database_url)
+    database_url: str = _env(parse=_required)
     openai_base_url: str | None = None
     openai_fallback_api_key: str | None = None
     openai_fallback_base_url: str | None = None
@@ -129,8 +105,6 @@ class Settings:
     error_debug_channel_id: int | None = _env(None, parse=_number)
     discord_invocation_modes: tuple[str, ...] = _env((InvocationMode.MENTION_REPLY.value,), parse=_invocation_modes)
     discord_invocation_name: str = "Nycti"
-    discord_ambient_channel_ids: tuple[int, ...] = _env((), parse=_int_csv)
-    discord_ambient_cooldown_seconds: int = _env(30, bounds=(1, 3600))
     persist_bad_bot_diagnostics: bool = False
     emoji_auto_import_limit: int = _env(20, bounds=(0, 20))
     emoji_learning_enabled: bool = True
@@ -157,24 +131,17 @@ class Settings:
     memory_guild_snapshot_max_chars: int = _env(2200, bounds=(600, 8000))
     memory_retention_never_retrieved_days: int = _env(180, bounds=(30, 3650))
     memory_retention_stale_retrieved_days: int = 365
-    procedural_memory_enabled: bool = True
+    procedural_memory_enabled: bool = False
     max_completion_tokens: int = _env(700, bounds=(64, 8192), clamp=True)
     reminder_poll_seconds: int = _env(60, bounds=(30, 300))
-    browser_tool_enabled: bool = False
-    browser_tool_timeout_seconds: float = _env(20.0, bounds=(5, 120))
-    browser_tool_headless: bool = True
-    browser_tool_allow_headed: bool = False
     python_tool_enabled: bool = True
     python_tool_timeout_seconds: float = _env(3.0, bounds=(1, 10))
     python_tool_max_output_chars: int = _env(4000, bounds=(500, 12000))
     youtube_transcript_enabled: bool = True
     youtube_transcript_timeout_seconds: float = _env(10.0, bounds=(3, 30))
     youtube_transcript_max_chars: int = _env(6000, bounds=(1000, 20000))
-    database_pool_size: int = _env(2, bounds=(1, 20))
-    database_max_overflow: int = _env(13, bounds=(0, 30))
     resource_profile_interval_seconds: int = 300
     io_max_workers: int = _env(0, bounds=(0, 32))
-    sqlite_backup: BackupConfig | None = _env(None, parse=lambda env, key, default: BackupConfig.from_env(env))
     maintenance_mode: bool = _env(False, key="NYCTI_MAINTENANCE_MODE")
     anthropic_api_key: str = ""
     anthropic_credit_usd: int = _env(0, key="ANTHROPIC_CREDIT")
@@ -185,12 +152,6 @@ class Settings:
             raise ConfigurationError("Invalid ANTHROPIC_CHAT_PROFILE")
         if self.anthropic_chat_profile and (not self.anthropic_api_key or self.anthropic_credit_usd <= 0):
             raise ConfigurationError("Claude requires ANTHROPIC_API_KEY and positive ANTHROPIC_CREDIT")
-        if self.sqlite_backup is not None:
-            from sqlalchemy.engine import make_url
-
-            backup_url = make_url(self.database_url)
-            if backup_url.get_backend_name() != "sqlite" or backup_url.database in (None, "", ":memory:"):
-                raise ConfigurationError("SQLITE_BACKUP_ENABLED requires a file-backed SQLite DATABASE_URL.")
         interval = self.resource_profile_interval_seconds
         if not _is_int(interval) or (interval != 0 and not 60 <= interval <= 3600):
             raise ConfigurationError("RESOURCE_PROFILE_INTERVAL_SECONDS must be 0 or between 60 and 3600.")
@@ -218,10 +179,9 @@ class Settings:
             )
         self._validate_token_budgets()
         self._validate_invocation()
-        if not self.database_url.startswith(DATABASE_PREFIXES):
-            raise ConfigurationError(
-                "DATABASE_URL must start with postgresql+psycopg://, postgresql://, postgres://, or sqlite:///."
-            )
+        if not any(self.database_url.startswith(p) and self.database_url[len(p):].split("?", 1)[0].strip()
+                   for p in DATABASE_PREFIXES):
+            raise ConfigurationError("DATABASE_URL must specify a SQLite file or :memory: using sqlite:/// or sqlite+aiosqlite:///.")
 
     def _validate_token_budgets(self) -> None:
         if not self.openai_daily_token_budgets:
@@ -249,15 +209,16 @@ class Settings:
             raise ConfigurationError(f"DISCORD_INVOCATION_MODES must contain only: {', '.join(sorted(supported))}.")
         if not self.discord_invocation_name.strip() or len(self.discord_invocation_name) > 64:
             raise ConfigurationError("DISCORD_INVOCATION_NAME must be between 1 and 64 characters.")
-        if InvocationMode.AMBIENT.value in configured and not self.discord_ambient_channel_ids:
-            raise ConfigurationError("DISCORD_AMBIENT_CHANNEL_IDS is required when ambient invocation is enabled.")
-        if any(not _is_int(channel_id) or channel_id <= 0 for channel_id in self.discord_ambient_channel_ids):
-            raise ConfigurationError("DISCORD_AMBIENT_CHANNEL_IDS values must be positive integers.")
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
-        _load_dotenv()
-        source = os.environ if env is None else env
+    def from_env(
+        cls, env: Mapping[str, str] | None = None, *, overrides: Mapping[str, str] | None = None,
+    ) -> Settings:
+        """Only implicit startup configuration may read the local .env file."""
+        if env is None:
+            _load_dotenv()
+            env = os.environ
+        source = {**env, **overrides} if overrides else env
         values: dict[str, Any] = {}
         for option in fields(cls):
             meta, default = option.metadata, option.default

@@ -12,6 +12,7 @@ from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nycti.timezones import as_utc
 from nycti.db.models import DailyModelTokenCounter as Counter, ModelTokenReservation as Reservation
 
 logger = logging.getLogger(__name__)
@@ -218,7 +219,7 @@ class DailyTokenQuota:
         Returns False only when the reservation does not exist; an already-finalized one is a no-op.
         """
         reservation = await session.scalar(
-            select(Reservation).where(Reservation.reservation_id == reservation_id, *filters).with_for_update()
+            select(Reservation).where(Reservation.reservation_id == reservation_id, *filters)
         )
         if reservation is None:
             return False
@@ -266,8 +267,7 @@ class DailyTokenQuota:
         })
 
     def _utc_now(self) -> datetime:
-        value = self._now()
-        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        return as_utc(self._now())
 
 
 def _serialized_bytes(value: object) -> int:

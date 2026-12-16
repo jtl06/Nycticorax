@@ -4,39 +4,36 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from nycti.chat.tools.registry import get_tool_spec
+from nycti.chat.tools.registry import Schedule, get_tool_spec, tool_schedule
 from nycti.chat.tools.schemas import DEEP_RESEARCH_TOOL_NAME
+from nycti.llm.tool_calls import call_signature
 
 if TYPE_CHECKING:
-    from nycti.chat.tool_runner import ToolCallLike
+    from nycti.llm.tool_calls import LLMToolCall
     from nycti.chat.run_state import AgentRun, ToolOutcome
 
 
 @dataclass(frozen=True, slots=True)
 class ToolBudgetSelection:
-    executable: tuple[ToolCallLike, ...]
-    skipped: tuple[tuple[ToolCallLike, str], ...]
+    executable: tuple[LLMToolCall, ...]
+    skipped: tuple[tuple[LLMToolCall, str], ...]
     cost_units: int
     deep_research_calls: int
 
-    def record_execution(
-        self,
-        run: AgentRun,
-        outcomes: Sequence[ToolOutcome] = (),
-    ) -> None:
-        run.tool_calls += len(self.executable)
+    def reserve(self, run: AgentRun) -> None:
+        """Reserve only scheduled calls. A timeout spends the budget even without a receipt."""
+        run.tool_attempts.update(map(call_signature, self.executable))
         run.tool_cost_units += self.cost_units
-        invalid_deep_call_ids = {
-            outcome.call_id
-            for outcome in outcomes
-            if outcome.tool_name == DEEP_RESEARCH_TOOL_NAME
-            and str(outcome.metrics.get("deep_research_status", ""))
-            in {"invalid_arguments", "invalid_inputs"}
-        }
-        run.deep_research_calls += sum(
-            call.name == DEEP_RESEARCH_TOOL_NAME and call.id not in invalid_deep_call_ids
-            for call in self.executable
-        )
+        run.deep_research_calls += self.deep_research_calls
+
+    def release_invalid_research(self, run: AgentRun, outcomes: Sequence[ToolOutcome]) -> None:
+        """Only reconciled input errors return the separate research allowance, never cost units."""
+        if self.deep_research_calls:
+            run.deep_research_calls -= sum(
+                o.call.name == DEEP_RESEARCH_TOOL_NAME
+                and o.result.metrics.get("deep_research_status") in ("invalid_arguments", "invalid_inputs")
+                for o in outcomes
+            )
 
 
 def available_tools_after_budget_skip(
@@ -52,7 +49,7 @@ def available_tools_after_budget_skip(
 
 
 def select_tool_calls_for_run(
-    calls: Sequence[ToolCallLike],
+    calls: Sequence[LLMToolCall],
     run: AgentRun,
 ) -> ToolBudgetSelection:
     return select_tool_calls_within_budget(
@@ -64,57 +61,38 @@ def select_tool_calls_for_run(
 
 
 def select_tool_calls_within_budget(
-    calls: Sequence[ToolCallLike],
+    calls: Sequence[LLMToolCall],
     *,
     remaining_cost_units: int,
     remaining_deep_research_calls: int,
     remaining_work_seconds: float | None = None,
 ) -> ToolBudgetSelection:
-    """Select a stable-order batch using server-owned cost and fan-out limits."""
+    """Reserve settings changes before dependent reads; otherwise keep request order."""
 
-    executable: list[ToolCallLike] = []
-    skipped: list[tuple[ToolCallLike, str]] = []
+    executable: list[LLMToolCall] = []
+    skipped: list[tuple[LLMToolCall, str]] = []
     cost_units = 0
     deep_research_calls = 0
-    available_units = max(remaining_cost_units, 0)
-    available_deep_calls = max(remaining_deep_research_calls, 0)
-
-    for call in calls:
-        is_deep_research = call.name == DEEP_RESEARCH_TOOL_NAME
-        if is_deep_research and deep_research_calls >= available_deep_calls:
-            skipped.append(
-                (call, "Skipped because the per-run deep-research limit was reached.")
-            )
-            continue
-
+    settings_skipped = False
+    for call in sorted(calls, key=lambda item: tool_schedule(item.name) is not Schedule.SETTINGS):
         spec = get_tool_spec(call.name)
-        if (
-            spec is not None
-            and remaining_work_seconds is not None
-            and remaining_work_seconds < spec.min_work_seconds_to_start
-        ):
-            skipped.append(
-                (
-                    call,
-                    "Skipped because too little work time remains to start this expensive tool; "
-                    "answer from existing evidence.",
-                )
-            )
+        schedule = tool_schedule(call.name)
+        cost = max(spec.budget_cost_units if spec else 1, 1)
+        research = call.name == DEEP_RESEARCH_TOOL_NAME
+        if settings_skipped and schedule is Schedule.AFTER_SETTINGS:
+            reason = "a required settings change was outside the tool budget."
+        elif research and deep_research_calls >= remaining_deep_research_calls:
+            reason = "the per-run deep-research limit was reached."
+        elif spec and remaining_work_seconds is not None and remaining_work_seconds < spec.min_work_seconds_to_start:
+            reason = "too little work time remains to start this expensive tool; answer from existing evidence."
+        elif cost_units + cost > remaining_cost_units:
+            reason = "the weighted tool-call budget was exhausted."
+        else:
+            executable.append(call)
+            cost_units += cost
+            deep_research_calls += int(research)
             continue
-        call_cost = max(spec.budget_cost_units if spec is not None else 1, 1)
-        if cost_units + call_cost > available_units:
-            skipped.append(
-                (call, "Skipped because the weighted tool-call budget was exhausted.")
-            )
-            continue
+        skipped.append((call, "Skipped because " + reason))
+        settings_skipped |= schedule is Schedule.SETTINGS
 
-        executable.append(call)
-        cost_units += call_cost
-        deep_research_calls += int(is_deep_research)
-
-    return ToolBudgetSelection(
-        executable=tuple(executable),
-        skipped=tuple(skipped),
-        cost_units=cost_units,
-        deep_research_calls=deep_research_calls,
-    )
+    return ToolBudgetSelection(tuple(executable), tuple(skipped), cost_units, deep_research_calls)

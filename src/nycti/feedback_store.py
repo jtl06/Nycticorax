@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import logging
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from sqlalchemy import delete, select, tuple_
 
+from nycti.timezones import as_utc
 from nycti.db.models import AgentRunEvent, AgentStepEvent, BadBotFeedbackRecord
 from nycti.db.models import ResponseDiagnosticMessageRecord as Message
 from nycti.db.models import ResponseDiagnosticSnapshotRecord as Snapshot
@@ -54,35 +55,9 @@ class FeedbackArchiveEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class RunSummaryRecord:
-    final_status: str
-    stop_reason: str | None
-    failure_reason: str | None
-    model_turn_count: int
-    tool_call_count: int
-    latency_ms: int
-
-
-@dataclass(frozen=True, slots=True)
-class RunStepRecord:
-    step_index: int
-    state: str
-    feature: str | None
-    provider: str | None
-    requested_model: str | None
-    active_model: str | None
-    tool_name: str | None
-    status: str | None
-    stop_reason: str | None
-    latency_ms: int
-    total_tokens: int
-    details: dict[str, object]
-
-
-@dataclass(frozen=True, slots=True)
 class RunTelemetryRecord:
-    run: RunSummaryRecord | None
-    steps: tuple[RunStepRecord, ...]
+    run: AgentRunEvent | None
+    steps: tuple[AgentStepEvent, ...]
 
 
 async def persist_response_diagnostic_snapshot(
@@ -237,22 +212,7 @@ async def load_run_telemetry(database: Any, *, run_id: str) -> RunTelemetryRecor
         steps = (await session.scalars(
             select(AgentStepEvent).where(AgentStepEvent.run_id == run_id).order_by(AgentStepEvent.step_index)
         )).all()
-        return RunTelemetryRecord(
-            run=None if run is None else RunSummaryRecord(
-                final_status=run.final_status, stop_reason=run.stop_reason, failure_reason=run.failure_reason,
-                model_turn_count=run.model_turn_count, tool_call_count=run.tool_call_count,
-                latency_ms=run.latency_ms,
-            ),
-            steps=tuple(
-                RunStepRecord(
-                    step_index=row.step_index, state=row.state, feature=row.feature, provider=row.provider,
-                    requested_model=row.requested_model, active_model=row.active_model,
-                    tool_name=row.tool_name, status=row.status, stop_reason=row.stop_reason,
-                    latency_ms=row.latency_ms, total_tokens=row.total_tokens, details=row.details,
-                )
-                for row in steps
-            ),
-        )
+        return RunTelemetryRecord(run, tuple(steps))
 
     return await _in_session(database, load, default=None,
                              failure="Failed to load correlated run telemetry for feedback.")
@@ -291,7 +251,7 @@ async def _upsert(session: Any, model: Any, key: int, values: dict[str, object])
 
 def redacted_snapshot_payload(snapshot: ResponseDiagnosticSnapshot) -> dict[str, object]:
     """Single redaction boundary for persisted snapshots, including legacy AppState migration."""
-    captured_at = _as_utc(snapshot.captured_at)
+    captured_at = as_utc(snapshot.captured_at)
     return {
         "captured_at": captured_at,
         "expires_at": captured_at + FEEDBACK_MAX_AGE,
@@ -312,7 +272,7 @@ def redacted_snapshot_payload(snapshot: ResponseDiagnosticSnapshot) -> dict[str,
 def _snapshot_from_record(row: Any, *, bot_message_ids: tuple[int, ...]) -> ResponseDiagnosticSnapshot:
     raw_metrics = row.metrics if isinstance(row.metrics, dict) else {}
     return ResponseDiagnosticSnapshot(
-        captured_at=_as_utc(row.captured_at),
+        captured_at=as_utc(row.captured_at),
         guild_id=int(row.guild_id),
         channel_id=int(row.channel_id),
         source_message_id=int(row.source_message_id),
@@ -325,12 +285,6 @@ def _snapshot_from_record(row: Any, *, bot_message_ids: tuple[int, ...]) -> Resp
         metrics={str(key): item for key, item in raw_metrics.items() if type(item) in {int, str}},
         bot_message_ids=bot_message_ids,
     )
-
-
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 def _redact_fields(values: dict[str, object]) -> dict[str, object]:

@@ -14,3 +14,7 @@ dist/
 .claude/
 .DS_Store
 .local/maintenance/
+/example_prompt.md
+*.db
+*.db-*
+*.sqlite*

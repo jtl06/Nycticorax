@@ -7,7 +7,10 @@ import logging
 from typing import Any
 
 from nycti.discord.emoji_pool import DAY, popularity
-from nycti.emoji_catalog import EMOJI_TOKEN, MAX_OBSERVED, ObservedEmoji, parse_emoji
+from nycti.emoji_catalog import (
+    MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, is_public_channel, parse_emoji, trim_oldest,
+    use_count,
+)
 from nycti.emoji_learning import emoji_use_key
 
 LOGGER = logging.getLogger(__name__)
@@ -63,9 +66,8 @@ async def collect_emoji_history(bot: Any, guild: Any, *, now: datetime, channels
         if channel.guild.id != guild.id:
             continue
         permissions = channel.permissions_for(me)
-        if (not channel.permissions_for(guild.default_role).view_channel or not permissions.view_channel
-                or not permissions.read_message_history
-                or (callable(getattr(channel, "is_private", None)) and channel.is_private())):
+        if (not is_public_channel(channel, guild.default_role) or not permissions.view_channel
+                or not permissions.read_message_history):
             continue
         if history.channels >= MAX_CHANNELS:
             history.capped = True
@@ -79,10 +81,8 @@ async def collect_emoji_history(bot: Any, guild: Any, *, now: datetime, channels
                 channel_messages += 1
                 history.messages += 1
                 if not message.author.bot:
-                    found = {emoji.id: emoji for match in EMOJI_TOKEN.finditer(message.content)
-                             if (emoji := parse_emoji(match[0])) is not None}
-                    for emoji in list(found.values())[:4]:
-                        add(emoji, message, kind="message", user_id=message.author.id)
+                    for token in distinct_emojis(message.content, 4):
+                        add(token, message, kind="message", user_id=message.author.id)
                 for reaction in message.reactions:
                     emoji = parse_emoji(str(reaction.emoji))
                     if emoji is None:
@@ -128,15 +128,13 @@ async def merge_emoji_history(catalog: Any, guild_id: int, history: EmojiHistory
             # unions instead of adding duplicates or replacing newer live counters.
             usage[source] = {
                 **old, "messages": message_floor, "reactions": reaction_floor,
-                "uses": max(old.get("uses", old.get("messages", 0)), message_floor + reaction_floor),
+                "uses": max(use_count(old), message_floor + reaction_floor),
                 "score": max(popularity(old, anchor), sum(0.5 ** (max(0, anchor-ts)/(7*DAY)) for _, ts in entry.uses.values())),
                 "last_used": anchor,
                 "last_message": max(old.get("last_message", 0), entry.last_message),
                 "history_uses": list(entry.uses),
             }
-        while len(usage) > MAX_OBSERVED:
-            removable = set(usage) - set(state.get("managed", {}))
-            del usage[min(removable, key=lambda key: usage[key].get("last_used", 0))]
+        trim_oldest(usage, "last_used", keep=state.get("managed", {}))
     await catalog.update_learning(guild_id, merge)
 
 
@@ -192,7 +190,7 @@ class EmojiHistoryBackfill:
                 before = sum(bool(item.get("id")) for item in state.get("managed", {}).values())
                 for source in candidates[:20]:
                     state = await catalog.learning_state(guild.id)
-                    if state.get("flags", {}).get(str(source), {}).get("blocked"):
+                    if emoji_flags(state, str(source)).get("blocked"):
                         continue
                     try:
                         await self.bot._emoji_learner.try_import(guild, history.emojis[source].emoji, source, state)

@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from nycti.live_benchmark_discord import build_live_benchmark_message_context
-from nycti.live_benchmarks import (
-    LIVE_BENCHMARK_FIXTURE_NOW,
-    load_live_benchmark_manifest,
-)
+from nycti_benchmarks.discord_context import build_live_benchmark_message_context
+from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW
+from nycti_benchmarks.suite import load_live_benchmark_manifest
 
 
 class LiveBenchmarkDiscordContextTests(unittest.IsolatedAsyncioTestCase):

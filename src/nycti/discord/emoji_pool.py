@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import logging
 from typing import Any
 
@@ -78,13 +79,13 @@ async def maintain_emoji_pool(bot: Any, guild: Any, emoji: ObservedEmoji, *, now
         # the write so a concurrent pin cannot race the deletion.
         async with catalog._lock:
             root = await catalog._load(guild.id)
-            from copy import deepcopy
             latest = deepcopy(root.get("learning", {}))
             if latest.get("flags", {}).get(source, {}).get("blocked"):
                 return
             if victim:
                 protected = set(root.get("overrides", {}).values())
-                if rotation_victim(latest, source, now, protected) != victim:
+                if (old is None or latest.get("managed", {}).get(victim) != owned[victim]
+                        or rotation_victim(latest, source, now, protected) != victim):
                     return
                 await old.delete(reason="Nycti managed emoji pool: unused for a week; replaced by a more popular emoji")
                 latest["managed"].pop(victim)

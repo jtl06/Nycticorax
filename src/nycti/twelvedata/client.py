@@ -5,6 +5,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping
+from typing import TypedDict
 from urllib.parse import urlencode
 
 from nycti.market_transport import clean_text, coerce_float, coerce_int, read_json, require_symbol
@@ -26,8 +27,14 @@ TWELVE_DATA_USER_AGENT = (
     "Chrome/123.0.0.0 Safari/537.36"
 )
 _YAHOO_FOREX_SYMBOL_RE = re.compile(r"^(?P<pair>[A-Z]{3}(?:[A-Z]{3})?)=X$")
-_IDENTITY_FIELDS = (("name", "name"), ("exchange", "exchange"), ("instrument_type", "type"), ("currency", "currency"))
 _PRICE_FIELDS = ("open", "high", "low", "close")
+
+
+class _Identity(TypedDict):
+    name: str | None
+    exchange: str | None
+    instrument_type: str | None
+    currency: str | None
 
 
 class TwelveDataClient:
@@ -54,8 +61,13 @@ class TwelveDataClient:
         return TwelveDataQuote(
             symbol=str(payload.get("symbol", "")).strip() or normalized_symbol,
             **_identity(payload), datetime=clean_text(payload.get("datetime")),
-            **{key: coerce_float(payload.get(key))
-               for key in ("previous_close", "change", "percent_change", *_PRICE_FIELDS)},
+            close=coerce_float(payload.get("close")),
+            previous_close=coerce_float(payload.get("previous_close")),
+            change=coerce_float(payload.get("change")),
+            percent_change=coerce_float(payload.get("percent_change")),
+            high=coerce_float(payload.get("high")),
+            low=coerce_float(payload.get("low")),
+            open=coerce_float(payload.get("open")),
             volume=coerce_int(payload.get("volume")),
             is_market_open=_coerce_bool(payload.get("is_market_open")),
         )
@@ -140,8 +152,11 @@ class TwelveDataClient:
         )
 
 
-def _identity(payload: Mapping[str, object]) -> dict[str, str | None]:
-    return {name: clean_text(payload.get(key)) for name, key in _IDENTITY_FIELDS}
+def _identity(payload: Mapping[str, object]) -> _Identity:
+    return _Identity(
+        name=clean_text(payload.get("name")), exchange=clean_text(payload.get("exchange")),
+        instrument_type=clean_text(payload.get("type")), currency=clean_text(payload.get("currency")),
+    )
 
 
 def _http_error(status_code: int | None, detail: str) -> TwelveDataHTTPError:

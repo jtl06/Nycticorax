@@ -9,7 +9,7 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Iterable
-from typing import Any, Callable
+from typing import Callable
 
 
 class ActionKind(StrEnum):
@@ -387,21 +387,9 @@ def render_action_proposal_card(proposal: ActionProposal) -> str:
     return "\n".join(lines)
 
 
-def append_authoritative_action_cards(text: str, outcomes: Iterable[Any]) -> str:
-    """Append successful server-rendered cards even if model synthesis omitted them."""
-
-    cards: list[str] = []
-    for outcome in outcomes:
-        metrics = getattr(outcome, "metrics", {})
-        content = str(getattr(outcome, "content", "")).strip()
-        status = str(getattr(outcome, "status", ""))
-        if (
-            isinstance(metrics, dict)
-            and int(metrics.get("action_proposal_count", 0)) > 0
-            and status == "ok"
-            and content.startswith("Confirmation required\n")
-        ):
-            cards.append(content)
+def append_authoritative_action_cards(text: str, proposals: Iterable[ActionProposal]) -> str:
+    """Show only server-created proposals, even if model synthesis says an action already ran."""
+    cards = [render_action_proposal_card(proposal) for proposal in proposals]
     if not cards:
         return text
     authoritative = "\n\n".join(dict.fromkeys(cards))

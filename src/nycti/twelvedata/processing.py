@@ -61,12 +61,18 @@ def summarize_price_extrema(pages: list[TwelveDataTimeSeries], *, coverage_compl
         symbol=first.symbol, name=first.name, exchange=first.exchange,
         instrument_type=first.instrument_type, currency=first.currency,
         coverage_start=points[-1].datetime, coverage_end=points[0].datetime, candle_count=len(points),
-        highest_intraday=max(highs, key=lambda point: float(point.high)),
-        highest_close=max(closes, key=lambda point: float(point.close)),
-        lowest_intraday=min(lows, key=lambda point: float(point.low)),
+        highest_intraday=max(highs, key=lambda point: _price(point.high)),
+        highest_close=max(closes, key=lambda point: _price(point.close)),
+        lowest_intraday=min(lows, key=lambda point: _price(point.low)),
         latest=max(closes, key=_point_date), provider_request_count=len(pages),
         coverage_complete=coverage_complete, provider=first.provider, adjustment=first.adjustment,
     )
+
+
+def _price(value: float | None) -> float:
+    if value is None:  # pragma: no cover - callers filter missing prices
+        raise TwelveDataDataError("Historical point did not include a price.")
+    return float(value)
 
 
 def _parse_date(value: str | None) -> date | None:

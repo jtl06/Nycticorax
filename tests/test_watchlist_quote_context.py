@@ -2,8 +2,9 @@ from types import SimpleNamespace
 import unittest
 
 from nycti.chat.context import format_market_watchlist_block
-from nycti.chat.orchestrator_support import format_available_tool_guidance
-from nycti.live_benchmarks import LiveBenchmarkExecution, evaluate_live_benchmark, load_live_benchmark_manifest
+from nycti.prompts import format_available_tool_guidance
+from nycti_benchmarks.contracts import LiveBenchmarkExecution
+from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest
 
 
 class WatchlistQuoteContextTests(unittest.TestCase):

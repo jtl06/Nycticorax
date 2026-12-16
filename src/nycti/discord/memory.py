@@ -5,7 +5,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.discord.core import respond
+from nycti.discord.common import in_transaction, read_session, require_user, respond
 from nycti.permissions import can_manage_user_memories, can_view_user_memories
 
 _MEMORY_USAGE = (
@@ -16,7 +16,7 @@ _MEMORY_USAGE = (
 
 
 async def _target_user(interaction: discord.Interaction, userid: str | None) -> int | None:
-    if interaction.user is None:
+    if not await require_user(interaction):
         return None
     if userid is None:
         return interaction.user.id
@@ -44,10 +44,9 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
                 "You can only view your own memories unless your user ID is configured as `DISCORD_ADMIN_USER_ID`.",
             )
             return
-        async with bot.database.session() as session:
-            rows = await bot.services.memory.list_memories(session, target_user_id, limit=10)
-            message = bot.services.memory.format_memory_list(rows)
-        await respond(interaction, message)
+        service = bot.services.memory
+        rows = await read_session(bot, lambda session: service.list_memories(session, target_user_id, limit=10))
+        await respond(interaction, service.format_memory_list(rows))
 
     @bot.tree.command(name="memory", description="Manage memory, profiles, and visibility.", guild=guild)
     @app_commands.describe(
@@ -114,12 +113,10 @@ async def _memory_action_reply(
         if target_user_id != requester_id:
             return "Only a memory's owner can change its visibility."
         try:
-            async with bot.database.session() as session:
-                updated = await service.set_memory_visibility(
-                    session, requester_user_id=requester_id, memory_id=memory_id,
-                    visibility=visibility, guild_id=interaction.guild_id,
-                )
-                await session.commit()
+            updated = await in_transaction(bot, lambda session: service.set_memory_visibility(
+                session, requester_user_id=requester_id, memory_id=memory_id,
+                visibility=visibility, guild_id=interaction.guild_id,
+            ))
         except ValueError as exc:
             return str(exc)
         if updated is None:
@@ -136,6 +133,9 @@ async def _memory_action_reply(
         return "Profile text must contain 1-1600 characters."
     if enable is not None and target_user_id != requester_id:
         return "`enable` can only be changed for yourself."
+    if profile:
+        note = await read_session(bot, lambda session: service.get_personal_profile_md(session, target_user_id))
+        return note or "No compact profile note stored yet."
     async with bot.database.session() as session:
         if profile_text is not None:
             updated = await service.apply_personal_profile_update(
@@ -145,9 +145,6 @@ async def _memory_action_reply(
         elif forget is not None:
             deleted = await service.delete_memory(session, target_user_id, forget)
             message = "Memory deleted." if deleted else "No memory found for that ID."
-        elif profile:
-            note = await service.get_personal_profile_md(session, target_user_id)
-            message = note or "No compact profile note stored yet."
         elif clear_profile:
             cleared = await service.clear_personal_profile(session, target_user_id)
             message = "Compact profile cleared." if cleared else "No compact profile note was stored."
@@ -155,6 +152,5 @@ async def _memory_action_reply(
             await service.set_enabled(session, target_user_id, bool(enable))
             message = ("Memory enabled for your future chats." if enable else
                        "Memory disabled. Existing memories are kept until you delete them.")
-        if not profile:
-            await session.commit()
+        await session.commit()
     return message

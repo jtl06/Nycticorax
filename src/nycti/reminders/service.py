@@ -123,7 +123,7 @@ class ReminderService:
                 Reminder.delivered_at < cutoff,
             )
         )
-        return int(result.rowcount or 0)
+        return int(getattr(result, "rowcount", 0) or 0)
 
     @staticmethod
     def parse_remind_at(value: str, *, now: datetime) -> ParsedReminderTime | None:

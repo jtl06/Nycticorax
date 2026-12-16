@@ -9,7 +9,7 @@ from typing import Mapping
 
 from nycti.agent_trace import diagnostic_steps
 from nycti.agent import AgentRequest
-from nycti.bot_support import BENCHMARK_USER_ID, BENCHMARK_USER_NAME
+from nycti.replay import BENCHMARK_USER_ID, BENCHMARK_USER_NAME
 from nycti.runtime import isolated_agent
 from nycti.timing import elapsed_ms
 from nycti.timing import build_additive_timing_metrics

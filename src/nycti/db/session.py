@@ -11,30 +11,20 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from nycti.config import Settings
 from nycti.db.models import Base
-from nycti.timezones import DEFAULT_TIMEZONE_NAME
+from nycti.timezones import DEFAULT_TIMEZONE_NAME, as_utc
 
 LEGACY_FEEDBACK_PREFIX = "feedback_snapshot:"
 LEGACY_SCHEMA_MIGRATION = "20260903_001_legacy_schema_normalization"
 WATCHLIST_SCHEMA_MIGRATION = "20261005_002_explicit_market_watchlist"
-
-
-def _normalize_database_url(url: str) -> str:
-    if url.startswith("sqlite:///"):
-        return url.replace("sqlite:///", "sqlite+aiosqlite:///", 1)
-    return url
+MEMORY_DATA_MIGRATION = "20261215_003_legacy_memory_metadata"
 
 
 class Database:
     def __init__(self, settings: Settings) -> None:
-        url = _normalize_database_url(settings.database_url)
-        parsed = make_url(url)
-        sqlite_file = parsed.get_backend_name() == "sqlite" and parsed.database not in (None, "", ":memory:")
-        pool_options = {}
-        if parsed.get_backend_name() == "postgresql":
-            pool_options = {"pool_size": settings.database_pool_size, "max_overflow": settings.database_max_overflow}
-        elif sqlite_file:
-            pool_options = {"pool_size": 1, "max_overflow": 0, "pool_timeout": 30}
-        self.engine = create_async_engine(url, future=True, **pool_options)
+        url = make_url(settings.database_url).set(drivername="sqlite+aiosqlite")
+        sqlite_file = url.database != ":memory:"
+        pool_options = {"pool_size": 1, "max_overflow": 0, "pool_timeout": 30} if sqlite_file else {}
+        self.engine = create_async_engine(url, **pool_options)
         if sqlite_file:
             from nycti.db.sqlite_runtime import configure_sqlite
 
@@ -59,14 +49,32 @@ class Database:
         from nycti.db.models import SchemaMigration
 
         applied = set(await connection.scalars(select(SchemaMigration.name)))
-        if LEGACY_SCHEMA_MIGRATION not in applied:
-            await self._run_legacy_schema_normalization(connection)
-            await connection.execute(insert(SchemaMigration).values(name=LEGACY_SCHEMA_MIGRATION))
-        if WATCHLIST_SCHEMA_MIGRATION not in applied:
-            columns = await connection.run_sync(self._column_names, "user_settings")
-            if "market_watchlist" not in columns:
-                await connection.execute(text("ALTER TABLE user_settings ADD COLUMN market_watchlist JSON"))
-            await connection.execute(insert(SchemaMigration).values(name=WATCHLIST_SCHEMA_MIGRATION))
+        for name, upgrade in (
+            (LEGACY_SCHEMA_MIGRATION, self._run_legacy_schema_normalization),
+            (WATCHLIST_SCHEMA_MIGRATION, self._add_watchlist),
+            (MEMORY_DATA_MIGRATION, self._upgrade_legacy_memories),
+        ):
+            if name not in applied:
+                await upgrade(connection)
+                await connection.execute(insert(SchemaMigration).values(name=name))
+
+    async def _add_watchlist(self, connection) -> None:
+        columns = await connection.run_sync(self._column_names, "user_settings")
+        if "market_watchlist" not in columns:
+            await connection.execute(text("ALTER TABLE user_settings ADD COLUMN market_watchlist JSON"))
+
+    async def _upgrade_legacy_memories(self, connection) -> None:
+        from nycti.db.models import Memory, MemorySnapshot
+        from nycti.memory.maintenance import repair_memory_store
+
+        # Discard only the old derived prompt cache. The durable source rows and schema stay intact.
+        await connection.execute(delete(MemorySnapshot))
+        # Very early databases only stored an id and summary. Never infer owners or visibility.
+        columns = await connection.run_sync(self._column_names, "memories")
+        if set(Memory.__table__.columns.keys()) <= columns:
+            async with AsyncSession(bind=connection, join_transaction_mode="rollback_only") as session:
+                await repair_memory_store(session, now=datetime.now(timezone.utc))
+                await session.commit()  # Flush into the outer migration transaction, not a separate commit.
 
     @staticmethod
     def _column_names(connection, table: str) -> set[str]:
@@ -87,11 +95,6 @@ class Database:
 
         columns = await connection.run_sync(self._column_names, "memories")
         can_backfill_memory_lifecycle = {"user_id", "category", "created_at"} <= columns
-        timestamp_type = (
-            "TIMESTAMP WITH TIME ZONE"
-            if connection.dialect.name == "postgresql"
-            else "TIMESTAMP"
-        )
         lifecycle_column_sql = {
             "memory_kind": "VARCHAR(24) NOT NULL DEFAULT 'fact'",
             "status": "VARCHAR(24) NOT NULL DEFAULT 'active'",
@@ -103,11 +106,11 @@ class Database:
             "related_entities": "JSON",
             "source_memory_ids": "JSON",
             "supersedes_id": "INTEGER",
-            "valid_from": timestamp_type,
-            "valid_until": timestamp_type,
-            "expires_at": timestamp_type,
-            "last_confirmed_at": timestamp_type,
-            "updated_at": timestamp_type,
+            "valid_from": "TIMESTAMP",
+            "valid_until": "TIMESTAMP",
+            "expires_at": "TIMESTAMP",
+            "last_confirmed_at": "TIMESTAMP",
+            "updated_at": "TIMESTAMP",
         }
         additions = {
             "embedding": "JSON",
@@ -267,7 +270,7 @@ def _parse_legacy_response_diagnostic(
         if not isinstance(payload, dict):
             return None
         captured_at = datetime.fromisoformat(_required_string(payload, "captured_at"))
-        captured_at = _as_utc(captured_at)
+        captured_at = as_utc(captured_at)
         if captured_at + LATEST_FEEDBACK_MAX_AGE <= now:
             return None
         source_message_id = _positive_int(payload["source_message_id"])
@@ -328,9 +331,3 @@ def _positive_int(value: object) -> int:
     if parsed <= 0:
         raise ValueError("Discord IDs must be positive")
     return parsed
-
-
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None or value.utcoffset() is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)

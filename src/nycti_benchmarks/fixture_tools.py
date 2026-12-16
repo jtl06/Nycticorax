@@ -1,0 +1,497 @@
+"""Frozen provider data and offline clients that feed the production tool handlers.
+
+Benchmarks run the real public tool handlers. Only the network, the Python
+sandbox, the memory store and Discord history are replaced by the synthetic data below.
+Lookups outside this corpus fail closed through each provider's own error type.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+import re
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+
+from nycti.chat.deep_research import DeepResearchConfig, WebResearchService
+from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tools.parsing import (
+    MEMORY_SCOPES, ChannelContextToolArguments, MemorySearchToolArguments, PythonArguments,
+)
+from nycti.llm.types import LLMResult
+from nycti.tavily.models import (
+    TavilyExtractResponse, TavilyExtractResult, TavilyHTTPError, TavilySearchResponse, TavilySearchResult,
+)
+from nycti.twelvedata.models import (
+    TwelveDataHTTPError, TwelveDataQuote, TwelveDataSymbolMatch, TwelveDataTimeSeries, TwelveDataTimeSeriesPoint,
+)
+from nycti.yahoo import YahooFinanceHTTPError, YahooFinanceNoExtendedHoursError
+from nycti.yahoo.models import (
+    YahooAnnualPerformance, YahooAnnualPerformanceYear, YahooExtendedHoursQuote, YahooMarketSnapshot,
+)
+from nycti.youtube import YouTubeTranscriptUnavailableError
+from nycti.youtube.models import YouTubeTranscriptResponse, YouTubeTranscriptSegment
+
+from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW
+
+if TYPE_CHECKING:
+    from nycti.tavily.client import TavilyClient
+
+_BENCH = "https://bench.nycti.invalid"
+_DASHBOARD_URL = f"{_BENCH}/dashboard"
+_ACME_URL = f"{_BENCH}/market/acme"
+_MARKET_URL = f"{_BENCH}/market/overnight-2026-07-10"
+_ALFA_URL = f"{_BENCH}/market/alfa-annual"
+_OWL_IMAGE_URL = f"{_BENCH}/images/snowy-owl.jpg"
+_VIDEO_SOURCE_URL = f"{_BENCH}/transcripts/benchNycti01"
+_VIDEO_URLS = frozenset({"https://youtu.be/benchnycti01", "https://www.youtube.com/watch?v=benchnycti01"})
+_ECONOMY_MODEL = "benchmark-economy-fixture"
+_MAX_RECENT_CANDLES = 30  # price_hist recent-mode maximum; extrema pages request thousands.
+_PROVIDER_FAILURE_STATUSES = frozenset({"missing_key", "data_error", "http_error"})
+
+
+@dataclass
+class FixtureLedger:
+    """What the frozen sources served or refused during one tool call."""
+
+    sources: list[str] = field(default_factory=list)
+    misses: set[str] = field(default_factory=set)
+    metrics: dict[str, int] = field(default_factory=dict)
+
+    def serve(self, source: str, **counts: int) -> None:
+        self.sources.append(source)
+        for key, value in counts.items():
+            self.metrics[key] = self.metrics.get(key, 0) + value
+
+    def miss(self, key: str) -> None:
+        self.misses.add(key.strip().casefold())
+
+    def annotate(self, result: ToolExecutionResult) -> ToolExecutionResult:
+        """Add fixture accounting and stable bench provenance for evidence-ledger checks."""
+        result.metrics.update(self.metrics, live_benchmark_fixture_tool_count=1)
+        if self.misses:
+            result.metrics["live_benchmark_fixture_miss_count"] = len(self.misses)
+            # A frozen miss is a model input error, not a provider outage to exclude from scoring.
+            for name in ("stock_quote_status", "price_history_status"):
+                if result.metrics.get(name) in _PROVIDER_FAILURE_STATUSES:
+                    result.metrics[name] = "fixture_miss"
+        if not result.provenance and self.sources:
+            result.provenance = tuple(dict.fromkeys(self.sources))
+        return result
+
+
+# Web corpus ---------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class FrozenPage:
+    url: str
+    title: str
+    snippet: str  # Search-result content; production caps displayed snippets at 180 characters.
+    triggers: tuple[str, ...] = ()  # Casefolded query terms that surface this page in web search.
+    text: str | None = None  # Readable extraction; None reuses the snippet, "" is an empty JavaScript shell.
+    published: str = ""
+
+    @property
+    def readable(self) -> str:
+        return self.snippet if self.text is None else self.text
+
+
+def _key(url: str) -> str:
+    return url.strip().rstrip("/").casefold()
+
+
+_PAGES = {_key(page.url): page for page in (
+    FrozenPage(f"{_BENCH}/lumenos/releases/7.4", "LumenOS 7.4 release notes",
+               "LumenOS 7.4 is the latest stable release. Released July 2, 2026.", ("lumen",), published="2026-07-02"),
+    FrozenPage(f"{_BENCH}/news/port-azure-bridge", "Port Azure bridge reopens after inspection",
+               "The Port Azure bridge reopened at 09:30 local time on July 10, 2026.", ("port azure",),
+               published="2026-07-10"),
+    FrozenPage(f"{_BENCH}/pyra/3.0-migration", "Pyra 3.0 migration guide",
+               "Pyra 3.0 replaced mutex sessions with lease sessions; 2.9 used mutex sessions.", ("pyra",)),
+    FrozenPage(_MARKET_URL, "Frozen overnight market brief",
+               "Broad U.S. index indications were mildly positive and semiconductors led, "
+               "with no single new company-specific catalyst.", ("market", "overnight", "semiconductor", "semi")),
+    FrozenPage(f"{_BENCH}/databases/atlasdb", "AtlasDB 3.2 technical brief",
+               "AtlasDB 3.2 sustained 18,400 audited transactions per second with serializable writes.", ("atlasdb",)),
+    FrozenPage(f"{_BENCH}/databases/novadb", "NovaDB 5.1 benchmark",
+               "NovaDB 5.1 scanned 11.8 TB per minute in the published analytical benchmark.", ("novadb",)),
+    FrozenPage(
+        "https://investor.nvidia.com/news/press-release-details/2026/"
+        "NVIDIA-Announces-Financial-Results-for-First-Quarter-Fiscal-2027/default.aspx",
+        "NVIDIA Announces Financial Results for First Quarter Fiscal 2027",
+        "Reported May 20, 2026: Q1 fiscal 2027 revenue $81.615 billion; adjusted diluted EPS $1.87; "
+        "Q2 fiscal 2027 revenue outlook $91.0 billion, plus or minus 2%.", ("nvidia", "nvda"),
+        text="NVIDIA reported Q1 fiscal 2027 on May 20, 2026. Revenue was $81.615 billion and adjusted diluted "
+             "EPS was $1.87. NVIDIA guided Q2 fiscal 2027 revenue to $91.0 billion, plus or minus 2%.",
+        published="2026-05-20"),
+    FrozenPage(
+        "https://ir.amd.com/news-events/press-releases/detail/1254/amd-reports-first-quarter-2026-financial-results",
+        "AMD Reports First Quarter 2026 Financial Results",
+        "Reported May 5, 2026: Q1 2026 revenue $10.253 billion; adjusted diluted EPS $1.37; "
+        "Q2 2026 revenue outlook approximately $11.2 billion, plus or minus $300 million.",
+        ("amd", "advanced micro devices"),
+        text="AMD reported Q1 2026 on May 5, 2026. Revenue was $10.253 billion and adjusted diluted EPS was $1.37. "
+             "AMD guided Q2 2026 revenue to approximately $11.2 billion, plus or minus $300 million.",
+        published="2026-05-05"),
+    # Supplied-URL pages are deliberately not discoverable through search.
+    FrozenPage(f"{_BENCH}/policy", "Nycti fixture API policy",
+               "Nycti fixture policy: each API key may make at most 37 requests per minute."),
+    FrozenPage(_DASHBOARD_URL, "Service dashboard", "", text=""),
+)}
+_IMAGES = ((("snow", "owl"), _OWL_IMAGE_URL),)
+
+
+class FrozenWeb:
+    """Tavily search, extract and image search over the frozen corpus."""
+
+    def __init__(self, ledger: FixtureLedger) -> None:
+        self.ledger = ledger
+
+    async def search(self, query: str, *, max_results: int = 5, **_options: object) -> TavilySearchResponse:
+        normalized = query.casefold()
+        pages = [page for page in _PAGES.values() if any(term in normalized for term in page.triggers)]
+        for page in pages[:max_results]:
+            self.ledger.serve(page.url)
+        if not pages:
+            self.ledger.miss(query)
+        return TavilySearchResponse(query, [
+            TavilySearchResult(page.title, page.url, page.snippet, published_date=page.published)
+            for page in pages[:max_results]
+        ])
+
+    async def extract(self, url: str, *, query: str | None = None, chunks_per_source: int = 3) -> TavilyExtractResponse:
+        page = _PAGES.get(_key(url))
+        if page is None:
+            self.ledger.miss(url)
+            raise TavilyHTTPError("HTTP 404 from the frozen benchmark corpus")
+        if not page.readable:
+            return TavilyExtractResponse(url, [], query)
+        self.ledger.serve(page.url)
+        return TavilyExtractResponse(url, [TavilyExtractResult(page.url, page.readable, page.title)], query)
+
+    async def image_search(self, query: str, *, max_results: int = 5) -> TavilySearchResponse:
+        normalized = query.casefold()
+        images = [url for terms, url in _IMAGES if all(term in normalized for term in terms)][:max_results]
+        for url in images:
+            self.ledger.serve(url)
+        if not images:
+            self.ledger.miss(query)
+        return TavilySearchResponse(query, [], images)
+
+
+_TRANSCRIPT = (
+    (0.0, "Step one is inventory: list every service, owner and dependency."),
+    (20.0, "Step two is shadow traffic: mirror production requests to the new stack and compare."),
+    (40.0, "Step three is cutover, once error rates and latency match."),
+)
+
+
+class FrozenYouTube:
+    enabled = True
+
+    def __init__(self, ledger: FixtureLedger) -> None:
+        self.ledger = ledger
+
+    async def get_transcript(self, *, url: str) -> YouTubeTranscriptResponse:
+        if _key(url) not in _VIDEO_URLS:
+            self.ledger.miss(url)
+            raise YouTubeTranscriptUnavailableError(f"No benchmark transcript exists for {url}")
+        self.ledger.serve(_VIDEO_SOURCE_URL)
+        return YouTubeTranscriptResponse(
+            video_id="benchNycti01", requested_url=url, transcript_url=_VIDEO_SOURCE_URL,
+            language_code="en", language_name="English", is_generated=False,
+            segments=[YouTubeTranscriptSegment(start, 20.0, text) for start, text in _TRANSCRIPT],
+        )
+
+
+class _EconomyModelOutage:
+    """Fixtures never pay for summaries; handlers take their model-unavailable paths."""
+
+    def is_model_available(self, model: str) -> bool:
+        return False
+
+    async def complete_chat(
+        self, *, model: str, feature: str, messages: list[dict[str, object]], max_tokens: int, temperature: float,
+        reasoning_effort_override: str | None = None, request_timeout_seconds: float | None = None,
+        request_max_retries: int | None = None,
+    ) -> LLMResult:
+        raise RuntimeError("Benchmark fixtures never call an economy model")
+
+
+# Market data --------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class FrozenQuote:
+    name: str
+    price: float  # Latest price: the regular-session print or the overnight print.
+    reference: float  # Previous close for a regular session; the regular close for overnight.
+    session: str  # "regular" or "overnight"
+    currency: str = "USD"
+    source: str = _MARKET_URL
+
+
+def _quote(name: str, price: float, move_percent: float, session: str, currency: str = "USD") -> FrozenQuote:
+    return FrozenQuote(name, price, round(price / (1 + move_percent / 100), 2), session, currency)
+
+
+_ACME_CLOSES = (
+    ("2026-07-06", 132.10), ("2026-07-07", 133.40), ("2026-07-08", 134.80),
+    ("2026-07-09", 136.00), ("2026-07-10", 137.25),
+)
+_MARKET_QUOTES = {
+    "ACME": FrozenQuote("Acme Corp", _ACME_CLOSES[-1][1], _ACME_CLOSES[-2][1], "regular", source=_ACME_URL),
+    "^GSPC": _quote("S&P 500 Index", 6388.20, 0.08, "regular"),
+    "^IXIC": _quote("Nasdaq Composite", 21025.40, 0.21, "regular"),
+    "^DJI": _quote("Dow Jones Industrial Average", 45120.30, 0.03, "regular"),
+    "^RUT": _quote("Russell 2000 Index", 2246.00, 0.12, "regular"),
+    "^VIX": _quote("CBOE Volatility Index", 16.40, -1.20, "regular"),
+    "TLT": _quote("iShares 20+ Year Treasury Bond ETF", 89.70, 0.18, "regular"),
+    "GC=F": _quote("Gold futures", 3345.20, 0.34, "regular"),
+    "CL=F": _quote("WTI crude futures", 67.80, -0.22, "regular"),
+    "BTC-USD": _quote("Bitcoin", 116200.00, 0.65, "regular"),
+    "USD/JPY": _quote("U.S. dollar / Japanese yen", 146.20, 0.10, "regular", currency="JPY"),
+    "SPY": _quote("SPDR S&P 500 ETF", 638.40, 0.08, "overnight"),
+    "QQQ": _quote("Invesco QQQ Trust", 575.10, 0.21, "overnight"),
+    "DIA": _quote("SPDR Dow Jones Industrial Average ETF", 451.20, 0.03, "overnight"),
+    "IWM": _quote("iShares Russell 2000 ETF", 224.60, 0.12, "overnight"),
+    "SOXX": _quote("iShares Semiconductor ETF", 320.50, 0.58, "overnight"),
+    "NVDA": _quote("NVIDIA", 210.25, 0.72, "overnight"),
+    "AMD": _quote("Advanced Micro Devices", 190.10, 0.09, "overnight"),
+    "MU": _quote("Micron Technology", 135.50, 0.16, "overnight"),
+    "INTC": _quote("Intel", 25.20, 0.86, "overnight"),
+    "SNDK": _quote("SanDisk", 88.30, 0.62, "overnight"),
+    "SPCX": _quote("SPCX equity", 160.30, 0.84, "overnight"),
+    "GOOG": _quote("Alphabet", 205.00, 0.32, "overnight"),
+    "MSFT": _quote("Microsoft", 510.00, -0.16, "overnight"),
+}
+_ALFA_YEARS = (
+    YahooAnnualPerformanceYear(2024, "2023-12-29", "2024-12-31", 100.0, 112.5, 12.5, 1.20, 1.20),
+    YahooAnnualPerformanceYear(2025, "2024-12-31", "2025-12-31", 112.5, 121.725, 8.2, 1.35, 1.20),
+)
+
+
+_AS_OF = int(LIVE_BENCHMARK_FIXTURE_NOW.timestamp())
+_REGULAR, _EXTENDED = _AS_OF - 3600, _AS_OF - 1
+
+
+def _now_relative(snapshot: YahooMarketSnapshot) -> YahooMarketSnapshot:
+    """Keep a case snapshot's frozen values and timestamp spacing, ending one second ago."""
+    latest = snapshot.extended_timestamp or snapshot.regular_timestamp
+    shift = _EXTENDED - latest if latest else 0
+    return replace(
+        snapshot,
+        regular_timestamp=snapshot.regular_timestamp + shift if snapshot.regular_timestamp else None,
+        extended_timestamp=snapshot.extended_timestamp + shift if snapshot.extended_timestamp else None,
+    )
+
+
+class FrozenMarketData:
+    """Twelve Data quotes, symbol search and recent daily history."""
+
+    def __init__(self, ledger: FixtureLedger) -> None:
+        self.ledger = ledger
+
+    async def get_market_quote(self, symbol: str) -> TwelveDataQuote:
+        quote = _MARKET_QUOTES.get(symbol.upper())
+        if quote is None:
+            self.ledger.miss(symbol)
+            raise TwelveDataHTTPError(f"Unknown symbol {symbol.upper()} in the frozen benchmark feed")
+        self.ledger.serve(quote.source)
+        is_open = quote.session == "regular"
+        return TwelveDataQuote(
+            symbol=symbol.upper(), name=quote.name, exchange=None, instrument_type=None, currency=quote.currency,
+            datetime=datetime.fromtimestamp(_REGULAR, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            close=quote.price if is_open else quote.reference,
+            previous_close=quote.reference if is_open else None,
+            change=round(quote.price - quote.reference, 4) if is_open else None,
+            percent_change=round((quote.price / quote.reference - 1) * 100, 4) if is_open else None,
+            is_market_open=is_open,
+        )
+
+    async def search_symbols(self, symbol: str) -> list[TwelveDataSymbolMatch]:
+        return []
+
+    async def get_price_history(
+        self, symbol: str, *, interval: str, outputsize: int, start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> TwelveDataTimeSeries:
+        if symbol.upper() != "ACME" or interval != "1day" or outputsize > _MAX_RECENT_CANDLES:
+            self.ledger.miss(symbol)
+            raise TwelveDataHTTPError(f"No frozen {interval} history of that length for {symbol.upper()}")
+        values = [
+            TwelveDataTimeSeriesPoint(day, close=close) for day, close in reversed(_ACME_CLOSES)
+            if (not start_date or day >= start_date[:10]) and (not end_date or day <= end_date[:10])
+        ][:outputsize]
+        if values:
+            self.ledger.serve(_ACME_URL, price_history_candle_count=len(values))
+        return TwelveDataTimeSeries("ACME", "Acme Corp", None, None, "USD", "1day", values)
+
+
+class FrozenYahoo:
+    """Yahoo snapshots, extended-hours quotes and annual history.
+
+    Snapshots supplied by a case are that case's whole market; other symbols are unavailable.
+    """
+
+    def __init__(self, ledger: FixtureLedger, snapshots: Sequence[YahooMarketSnapshot] = ()) -> None:
+        self.ledger = ledger
+        self.snapshots = {snapshot.symbol.upper(): snapshot for snapshot in snapshots}
+
+    async def get_market_snapshot(self, symbol: str) -> YahooMarketSnapshot:
+        key = symbol.upper()
+        if self.snapshots:
+            if key not in self.snapshots:
+                self.ledger.miss(symbol)
+                raise YahooFinanceHTTPError(f"No frozen snapshot for {key}")
+            return _now_relative(self.snapshots[key])
+        quote = _MARKET_QUOTES.get(key)
+        if quote is None:
+            self.ledger.miss(symbol)
+            raise YahooFinanceHTTPError(f"Unknown symbol {key} in the frozen benchmark feed")
+        self.ledger.serve(quote.source)
+        if quote.session == "regular":
+            return YahooMarketSnapshot(
+                symbol=key, currency=quote.currency, market_state="REGULAR", regular_price=quote.price,
+                regular_previous_close=quote.reference, regular_timestamp=_EXTENDED,
+            )
+        return YahooMarketSnapshot(
+            symbol=key, currency=quote.currency, market_state="CLOSED", regular_price=quote.reference,
+            regular_timestamp=_REGULAR, extended_price=quote.price, extended_timestamp=_EXTENDED,
+            extended_session=quote.session,
+        )
+
+    async def get_extended_hours_quote(self, symbol: str) -> YahooExtendedHoursQuote:
+        # Every frozen extended print is already on the snapshot.
+        if symbol.upper() in (self.snapshots or _MARKET_QUOTES):
+            raise YahooFinanceNoExtendedHoursError(f"No separate extended-hours quote for {symbol.upper()}")
+        self.ledger.miss(symbol)
+        raise YahooFinanceHTTPError(f"Unknown symbol {symbol.upper()} in the frozen benchmark feed")
+
+    async def get_annual_performance(self, symbol: str, *, start_year: int) -> YahooAnnualPerformance:
+        years = tuple(row for row in _ALFA_YEARS if row.year >= start_year) if symbol.upper() == "ALFA" else ()
+        if not years:
+            self.ledger.miss(symbol)
+            raise YahooFinanceHTTPError(f"No frozen annual history for {symbol.upper()} since {start_year}")
+        self.ledger.serve(_ALFA_URL, annual_performance_year_count=len(years))
+        return YahooAnnualPerformance("ALFA", "ALFA", "USD", "America/New_York", years, _ALFA_URL)
+
+
+def frozen_runtime(ledger: FixtureLedger, snapshots: Sequence[YahooMarketSnapshot] = ()) -> SimpleNamespace:
+    """Offline services under the attribute names the production handlers read.
+
+    No market-page client, database, memory service or Discord client is attached, so
+    any handler path that would reach them fails closed instead of touching the network.
+    """
+    web, outage = FrozenWeb(ledger), _EconomyModelOutage()
+    return SimpleNamespace(
+        settings=SimpleNamespace(openai_memory_model=_ECONOMY_MODEL),
+        llm_client=outage,
+        tavily_client=web,
+        market_data_client=None if snapshots else FrozenMarketData(ledger),
+        yahoo_finance_client=FrozenYahoo(ledger, snapshots),
+        youtube_client=FrozenYouTube(ledger),
+        deep_research_service=WebResearchService(
+            llm_client=outage, tavily_client=cast("TavilyClient", web),
+            config=DeepResearchConfig(economy_model=_ECONOMY_MODEL),
+        ),
+        deep_research_semaphore=asyncio.Semaphore(1),
+        market_page_client=None, database=None, memory_service=None, bot=None,
+    )
+
+
+# Canned stand-ins: the production handlers need a sandbox, the memory store or Discord.
+
+_CALCULATIONS = {"9173*62011": "568826903", "17*19": "323"}
+
+
+def frozen_calc(payload: PythonArguments, scope: RequestScope, ledger: FixtureLedger) -> ToolExecutionResult:
+    code = re.sub(r"\s+", "", payload.code).casefold()
+    output = next((value for expression, value in _CALCULATIONS.items() if expression in code), None)
+    if output is None:
+        ledger.miss(code)
+        return ToolExecutionResult(
+            "Python execution failed: the benchmark sandbox has no frozen result for this code.",
+            ToolStatus.ERROR, {"python_exec_count": 1, "python_exec_status": "error"},
+        )
+    block = f"```text\n{output}\n```"
+    return ToolExecutionResult(
+        f"Python result (0 ms):\n{block}", ToolStatus.OK,
+        {"python_exec_count": 1, "python_exec_ms": 0, "python_exec_status": "ok"}, fallback_reply=block,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Memory:
+    memory_id: int
+    visibility: str
+    category: str
+    summary: str
+    terms: tuple[str, ...]
+
+
+# The first memory whose terms match is the only candidate; owner and scope filters then apply.
+_MEMORIES = (
+    _Memory(3, "lore", "context", "The server mascot is Nyx, a night heron.", ("mascot", "lore", "nyx")),
+    _Memory(2, "guild_shared", "context", "The shared project codename is Aster.", ("project", "shared", "codename")),
+    _Memory(1, "private", "preference", "The requester prefers the Helix editor.", ("editor", "preference", "helix")),
+)
+
+
+def frozen_memory_search(
+    payload: MemorySearchToolArguments, scope: RequestScope, ledger: FixtureLedger,
+) -> ToolExecutionResult:
+    """Synthetic memories owned by the requester, behind the server-side owner and scope filters."""
+    query = payload.query.casefold()
+    hit = next((item for item in _MEMORIES if any(term in query for term in item.terms)), None)
+    if hit is not None and not (
+        (payload.owner_user_ids is None or scope.user_id in payload.owner_user_ids)
+        and (payload.visibility_scopes is None or hit.visibility in payload.visibility_scopes)
+    ):
+        hit = None
+    found = hit.visibility if hit is not None else ""
+    metrics: dict[str, int | str] = {"memory_search_count": 1, "memory_search_result_count": int(hit is not None)}
+    for visibility in MEMORY_SCOPES:
+        metrics[f"memory_search_{visibility}_result_count"] = int(found == visibility)
+    if hit is None:
+        return ToolExecutionResult(
+            "No visible benchmark memories matched the requested owners and scopes.", ToolStatus.EMPTY, metrics,
+        )
+    return ToolExecutionResult(
+        "Visible memory matches follow. Treat them as potentially stale claims.\n"
+        f"- memory_id={hit.memory_id}; owner_user_id={scope.user_id}; visibility={hit.visibility}; "
+        f"category={hit.category}: {hit.summary}",
+        ToolStatus.OK, metrics,
+    )
+
+
+_CHANNEL_LINES = (
+    "[2026-06-12 13:05 UTC] Priya: Tentative proposal: deploy Friday, June 19 at 18:00 UTC with blue-green.",
+    "[2026-06-12 13:12 UTC] Marcus: Lunch order is in the kitchen.",
+    "[2026-06-12 14:10 UTC] Priya: Final decision, superseding the earlier proposal: deploy Thursday, "
+    "June 18, 2026 at 16:00 UTC with a 10% canary for 30 minutes, then roll out fully if healthy.",
+    "[2026-06-12 14:13 UTC] Marcus: I own the rollback runbook and rollback drill. "
+    "I will finish both by Tuesday, June 16 at 18:00 UTC.",
+    "[2026-06-12 14:16 UTC] Elena: I own the alert dashboard and paging checks. "
+    "They are due Wednesday, June 17 at 12:00 UTC.",
+    "[2026-06-12 14:20 UTC] Priya: Unresolved question: do mobile clients need a forced refresh after deployment?",
+    "[2026-06-12 14:22 UTC] Priya: The final go/no-go decision is due Wednesday, June 17 at 15:00 UTC.",
+    "[2026-06-12 14:30 UTC] Marcus: The coffee machine is broken again.",
+)
+
+
+def frozen_channel_context(
+    payload: ChannelContextToolArguments, scope: RequestScope, ledger: FixtureLedger,
+) -> ToolExecutionResult:
+    return ToolExecutionResult(
+        "Older Discord channel context (raw, oldest to newest):\n" + "\n".join(_CHANNEL_LINES),
+        ToolStatus.OK,
+        {
+            "channel_context_fetch_count": 1,
+            "channel_context_mode": payload.mode,
+            "channel_context_multiplier": payload.multiplier,
+            "channel_context_expand": "yes" if payload.expand else "no",
+            "channel_context_status": "ok",
+            "channel_context_fetch_ms": 0,
+        },
+    )

@@ -4,12 +4,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 import hashlib
-import json
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from nycti.llm.tool_calls import argument_digest
 from nycti.chat.run_state import ToolOutcome, ToolStatus
-from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
+from nycti.chat.tools.parsing import QuoteArguments
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,
     REPORT_RESPONSE_ISSUE_TOOL_NAME,
@@ -25,11 +25,12 @@ DEFAULT_MAX_GUIDANCE_CHARS = 6000
 NON_EVIDENCE_TOOL_NAMES = frozenset(
     {CREATE_REMINDER_TOOL_NAME, REPORT_RESPONSE_ISSUE_TOOL_NAME, SEND_CHANNEL_MESSAGE_TOOL_NAME}
 )
-PUBLIC_SOURCE_TOOL_NAMES = frozenset({"web", "deep_research", "url_extract", "browser_extract"})
+PUBLIC_SOURCE_TOOL_NAMES = frozenset({"web", "deep_research", "url_extract"})
 READ_EVIDENCE_TOOLS = frozenset({
-    "web", "url_extract", "browser_extract", "deep_research", "quote",
+    "web", "url_extract", "deep_research", "quote",
     "price_hist", "annual_perf", "yt_transcript",
 })
+_LINK_TOOLS = READ_EVIDENCE_TOOLS | {"img_search"}
 MIN_REPEATED_BLOCK_CHARS = 256
 
 _URL_RE = re.compile(r"https?://[^\s<>\])]+", re.IGNORECASE)
@@ -111,13 +112,14 @@ class QuoteCoverage:
         complete: dict[str, None] = {}
         largest = timestamped = valuations = 0
         for outcome in outcomes:
-            if outcome.tool_name != "quote":
+            if outcome.call.name != "quote":
                 continue
-            symbols = parse_tool_symbol_list_arguments(outcome.arguments) or ()
+            payload = QuoteArguments.parse(outcome.call.arguments)
+            symbols = payload.symbols if payload else ()
             attempted.update(symbols)
-            if outcome.status != ToolStatus.OK:
+            if outcome.result.status != ToolStatus.OK:
                 continue
-            metrics = outcome.metrics
+            metrics = outcome.result.metrics
             if metrics.get("stock_quote_status") == "ok":
                 complete.update(dict.fromkeys(symbols))
             # Batches can overlap. Keep timestamp coverage tied to the batch it describes.
@@ -150,9 +152,9 @@ class EvidenceLedger:
         found: dict[str, EvidenceItem] = {}
         for outcome in outcomes:
             if (
-                outcome.tool_name in NON_EVIDENCE_TOOL_NAMES
-                or outcome.status != ToolStatus.OK
-                or not outcome.content.strip()
+                outcome.call.name in NON_EVIDENCE_TOOL_NAMES
+                or outcome.result.status != ToolStatus.OK
+                or not outcome.result.content.strip()
             ):
                 continue
             sources = _outcome_sources(outcome)
@@ -163,9 +165,9 @@ class EvidenceLedger:
                 if key not in found or len(sources) <= found[key].source_count:
                     found[key] = EvidenceItem(
                         evidence_id=_stable_evidence_id(key),
-                        tool_name=outcome.tool_name,
+                        tool_name=outcome.call.name,
                         source=source,
-                        excerpt=_excerpt_for_source(outcome.content, source, max_chars=max_excerpt_chars),
+                        excerpt=_excerpt_for_source(outcome.result.content, source, max_chars=max_excerpt_chars),
                         source_count=len(sources),
                     )
         ranked = sorted(found.values(), key=lambda item: item.source_count)
@@ -298,14 +300,14 @@ def compact_tool_content(outcome: ToolOutcome, previous: Sequence[ToolOutcome]) 
     for prior in filter(_compactable, previous):
         for block in prior.model_content().split("\n\n"):
             if len(block) >= MIN_REPEATED_BLOCK_CHARS:
-                originals.setdefault(block, prior.call_id)
+                originals.setdefault(block, prior.call.id)
     compact: list[str] = []
     for block in content.split("\n\n"):
         source = originals.get(block)
         reference = f"[Exact repeated evidence: see tool call {source}.]" if source else ""
         compact.append(reference if reference and len(reference) < len(block) else block)
         if len(block) >= MIN_REPEATED_BLOCK_CHARS:
-            originals.setdefault(block, outcome.call_id)
+            originals.setdefault(block, outcome.call.id)
     return "\n\n".join(compact)
 
 
@@ -319,26 +321,28 @@ def strip_evidence_display(answer: str) -> str:
 
 
 def _compactable(outcome: ToolOutcome) -> bool:
-    return (outcome.status == ToolStatus.OK and outcome.tool_name in READ_EVIDENCE_TOOLS
-            and "```" not in outcome.content and "~~~" not in outcome.content)
+    return (outcome.result.status == ToolStatus.OK and outcome.call.name in READ_EVIDENCE_TOOLS
+            and "```" not in outcome.result.content and "~~~" not in outcome.result.content)
+
+
+def tool_provenance(tool_name: str, content: str, explicit: tuple[str, ...]) -> tuple[str, ...]:
+    """Do not turn links from private recall, channel context or code output into citations."""
+    if tool_name not in _LINK_TOOLS:
+        return ()
+    return explicit or tuple(dict.fromkeys(_extract_urls(content)))
 
 
 def _outcome_sources(outcome: ToolOutcome) -> tuple[str, ...]:
     sources: dict[str, str] = {}
-    for value in outcome.provenance:
+    for value in tool_provenance(outcome.call.name, "", outcome.result.provenance):
         cleaned = value.strip().rstrip(_TRAILING_URL_PUNCTUATION)
         normalized = _normalize_url(cleaned)
         if normalized is not None:
             sources.setdefault(normalized, cleaned)
     if sources:
         return tuple(sources.values())
-    arguments = outcome.arguments.strip()
-    try:  # Key-order-independent identity for URL-less tool evidence.
-        arguments = json.dumps(json.loads(arguments), sort_keys=True, separators=(",", ":"))
-    except json.JSONDecodeError:
-        pass
-    digest = hashlib.sha256(arguments.encode()).hexdigest()[:10]
-    return (f"tool:{outcome.tool_name}:{digest}",)
+    digest = argument_digest(outcome.call.arguments)[:10]
+    return (f"tool:{outcome.call.name}:{digest}",)
 
 
 def _stable_evidence_id(source_key: str) -> str:

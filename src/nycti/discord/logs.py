@@ -1,6 +1,7 @@
 """Declarative usage/timing/tool report over the accounting tables, shared by /logs and the daily summary."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
@@ -9,7 +10,7 @@ from typing import Any
 from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nycti.discord.common import require_guild_manager
+from nycti.discord.common import require_guild
 from nycti.timing import ADDITIVE_TIMING_PARTS
 
 import discord
@@ -36,7 +37,6 @@ FEATURE_LABELS = {
 }
 _TOOL_ALIASES = {  # report label -> current and legacy tool names
     "yt_transcript": ("yt_transcript", "youtube_transcript"),
-    "browser_extract": ("browser_extract", "browser_extract_content"),
     "url_extract": ("url_extract", "extract_url_content"),
     "channel_ctx": ("channel_ctx", "get_channel_context"),
     "send_msg": ("send_msg", "send_channel_message"),
@@ -94,6 +94,9 @@ class UsageLogsSnapshot:
     debug_timing_rows: list[DebugTimingRow]
 
 
+_Section = tuple[str | None, tuple[str, ...], list[tuple[object, ...]]]
+
+
 async def build_usage_logs_snapshot(session: AsyncSession, *, since: datetime, guild_id: int | None) -> UsageLogsSnapshot:
     from nycti.db.models import MessageDebugEvent as Debug, ToolCallEvent as Tool, UsageEvent as Usage
 
@@ -129,10 +132,13 @@ async def build_usage_logs_snapshot(session: AsyncSession, *, since: datetime, g
         order=func.avg(Debug.latency_ms), limit=MAX_DEBUG_TIMING_ROWS,
     )
     return UsageLogsSnapshot(
-        totals[0], *(int(value) for value in totals[1:7]),
+        usage_event_count=int(totals[0]), prompt_tokens=int(totals[1]), completion_tokens=int(totals[2]),
+        total_tokens=int(totals[3]), context_prompt_tokens=int(totals[4]),
+        context_completion_tokens=int(totals[5]), context_total_tokens=int(totals[6]),
         model_rows=usage_rows["model"], category_rows=usage_rows["feature"],
-        tool_rows=[ToolRow(str(name), *(int(value or 0) for value in counts), round(float(avg or 0.0)))
-                   for name, *counts, avg in tool_rows],
+        tool_rows=[ToolRow(str(name), int(calls or 0), int(ok or 0), int(error or 0), int(empty or 0),
+                           round(float(avg or 0.0)))
+                   for name, calls, ok, error, empty, avg in tool_rows],
         debug_timing_rows=[DebugTimingRow(str(part), int(count or 0), round(float(avg or 0.0)), int(peak or 0))
                            for part, count, avg, peak in timing_rows],
     )
@@ -143,18 +149,14 @@ def format_usage_logs_report(snapshot: UsageLogsSnapshot, *, window_label: str, 
     context_share = round(s.context_total_tokens / s.total_tokens * 100.0, 1) if s.total_tokens > 0 else 0.0
     timing = {row.part: row for row in s.debug_timing_rows}
     total_avg = timing["timing_total_ms"].avg_latency_ms if "timing_total_ms" in timing else 0
-    usage_headers = ("ev", "p", "c", "t")
-    sections: list[tuple[str | None, tuple[str, ...], list[tuple[object, ...]]]] = [
+    sections: list[_Section] = [
         ("timing_ms (avg phases add to total)", ("phase", "avg", "share", "n"), [
             (TIMING_LABELS.get(row.part, row.part.removesuffix("_ms")), row.avg_latency_ms,
              f"{row.avg_latency_ms / total_avg * 100:.1f}%" if total_avg > 0 else "0%", row.event_count)
             for row in (timing[part] for part in ADDITIVE_TIMING_PARTS if part in timing)
         ]),
-        *((None, (name, *usage_headers), [
-            (label(row.label), row.event_count, _num(row.prompt_tokens), _num(row.completion_tokens), _num(row.total_tokens))
-            for row in rows
-        ]) for name, rows, label in (("model", s.model_rows, _compact_model_name),
-                                      ("feature", s.category_rows, lambda feature: FEATURE_LABELS.get(feature, feature)))),
+        _usage_section("model", s.model_rows, _compact_model_name),
+        _usage_section("feature", s.category_rows, lambda feature: FEATURE_LABELS.get(feature, feature)),
         (None, ("tool", "calls", "ok", "err", "empty", "avg_ms"), [
             (TOOL_LABELS.get(row.tool_name, row.tool_name), row.event_count, row.ok_count, row.error_count,
              row.empty_count, row.avg_latency_ms) for row in s.tool_rows
@@ -177,6 +179,14 @@ def format_usage_logs_report(snapshot: UsageLogsSnapshot, *, window_label: str, 
         lines.extend(" | ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip() for row in cells)
     rendered = "\n".join(lines + ["```"]).strip()
     return rendered if len(rendered) <= LOG_REPORT_LIMIT else rendered[: LOG_REPORT_LIMIT - 8].rstrip() + "\n...\n```"
+
+
+def _usage_section(name: str, rows: list[UsageRow], label: Callable[[str], str]) -> _Section:
+    cells: list[tuple[object, ...]] = [
+        (label(row.label), row.event_count, _num(row.prompt_tokens), _num(row.completion_tokens), _num(row.total_tokens))
+        for row in rows
+    ]
+    return (None, (name, "ev", "p", "c", "t"), cells)
 
 
 async def usage_logs_report(
@@ -224,10 +234,11 @@ def register_logs_command(bot: Any, *, guild: Any = None) -> None:
         period: str = "day",
         hours: app_commands.Range[int, 1, 720] | None = None,
     ) -> None:
-        if not await require_guild_manager(interaction, "view logs"):
+        guild = await require_guild(interaction, manage="view logs")
+        if guild is None:
             return
         now = datetime.now(timezone.utc)
         since, window_label = _resolve_window(period=period, hours=hours, now=now)
-        report = await usage_logs_report(bot.database, since=since, guild_id=interaction.guild.id,
+        report = await usage_logs_report(bot.database, since=since, guild_id=guild.id,
                                          window_label=window_label, now=now)
         await interaction.response.send_message(report, ephemeral=True)

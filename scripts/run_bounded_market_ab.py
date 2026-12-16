@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import replace
 import fcntl
-import importlib.util
+from functools import partial
+import math
 import json
 import os
 from pathlib import Path
@@ -14,15 +14,18 @@ import shutil
 import sys
 import time
 
+from nycti.llm.transport import OpenAISDKTransport
+
 CASES = (
     "fixture-market-overnight-session", "fixture-market-explicit-close",
     "fixture-active-watchlist", "fixture-overnight-watchlist",
 )
-# Standard short-context rates, fetched 2026-09-22. Input includes the cache-write
-# premium, with no cache discount. Unknown/failed requests retain their full reserve.
-INPUT_USD_PER_M = 2.5
-OUTPUT_USD_PER_M = 12.0
-PRICING_SOURCE = "https://developers.openai.com/api/docs/pricing"
+
+
+def positive_rate(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise BudgetStop("An explicit positive approved budget and price bounds are required")
+    return float(value)
 
 
 class BudgetStop(BaseException):
@@ -55,18 +58,19 @@ class SpendLedger:
         if any(tool.get("type") != "function" for tool in request.get("tools", [])):
             raise BudgetStop("Provider-hosted tools are not budgeted")
         output_cap = request.get("max_output_tokens", request.get("max_completion_tokens", request.get("max_tokens")))
-        if not isinstance(output_cap, int) or not 0 < output_cap <= 8192:
+        if type(output_cap) is not int or not 0 < output_cap <= 8192:
             raise BudgetStop("Missing or excessive output cap")
         # UTF-8 bytes upper-bound ordinary text tokens; add generous protocol/schema
         # framing headroom. Reject large requests before long-context prices apply.
         input_bound = len(raw.encode("utf-8")) + 16384
         if input_bound > 100_000:
             raise BudgetStop("Request exceeds conservative short-context bound")
-        reserve = (input_bound * INPUT_USD_PER_M + output_cap * OUTPUT_USD_PER_M) / 1_000_000
-
         def mutate(data):
+            input_rate = positive_rate(data.get("input_usd_per_million_upper"))
+            output_rate = positive_rate(data.get("output_usd_per_million"))
+            reserve = (input_bound * input_rate + output_cap * output_rate) / 1_000_000
             charged = sum(row["charged_usd"] for row in data["requests"])
-            if charged + reserve > data["limit_usd"]:
+            if not math.isfinite(charged) or charged < 0 or charged + reserve > positive_rate(data.get("limit_usd")):
                 raise BudgetStop("Insufficient budget for the next request's worst case")
             index = len(data["requests"])
             data["requests"].append({
@@ -85,86 +89,73 @@ class SpendLedger:
             usage = getattr(response, "usage", None)
             inp = getattr(usage, "input_tokens", getattr(usage, "prompt_tokens", None))
             out = getattr(usage, "output_tokens", getattr(usage, "completion_tokens", None))
-            if isinstance(inp, int) and isinstance(out, int) and inp >= 0 and out >= 0:
+            if not error and type(inp) is int and type(out) is int and inp >= 0 and out >= 0:
                 if inp > row["input_token_bound"] or out > row["output_cap"]:
                     raise BudgetStop("Usage exceeded its preflight bound; stop and audit")
+                input_rate = positive_rate(data["input_usd_per_million_upper"])
+                output_rate = positive_rate(data["output_usd_per_million"])
                 row.update(input_tokens=inp, output_tokens=out,
-                           charged_usd=(inp * INPUT_USD_PER_M + out * OUTPUT_USD_PER_M) / 1_000_000)
+                           charged_usd=(inp * input_rate + out * output_rate) / 1_000_000)
 
         self.update(mutate)
 
 
-def install_budget_transport(ledger: SpendLedger) -> None:
-    from nycti.llm.transport import OpenAISDKTransport
+class BudgetTransport(OpenAISDKTransport):
+    """One ledger reservation per SDK call, without enabling SDK-internal retries."""
 
-    original = OpenAISDKTransport._run
+    def __init__(self, ledger: SpendLedger):
+        super().__init__()
+        self.ledger = ledger
 
-    # Patch the public transport methods, leaving each arm's own timeout behavior intact.
-    for name in ("create_response", "create_chat_completion"):
-        method = getattr(OpenAISDKTransport, name)
-
-        def guarded_method(method):
-            async def guarded(self, *, client, request, timeout_seconds, max_retries):
-                index = ledger.reserve(request)
-                started = time.perf_counter()
-                response = None
-                error = ""
-                try:
-                    response = await method(self, client=client, request=request,
-                                            timeout_seconds=timeout_seconds, max_retries=0)
-                    return response
-                except BaseException as exc:
-                    error = type(exc).__name__
-                    raise
-                finally:
-                    ledger.finish(index, response, error, round((time.perf_counter() - started) * 1000))
-            return guarded
-
-        setattr(OpenAISDKTransport, name, guarded_method(method))
-    assert OpenAISDKTransport._run is original
+    async def create(self, *, client, request, responses, timeout_seconds, max_retries):
+        index = self.ledger.reserve(request)
+        started = time.perf_counter()
+        response = None
+        error = ""
+        try:
+            response = await super().create(
+                client=client, request=request, responses=responses, timeout_seconds=timeout_seconds, max_retries=0,
+            )
+            return response
+        except BaseException as exc:
+            error = type(exc).__name__
+            raise
+        finally:
+            self.ledger.finish(index, response, error, round((time.perf_counter() - started) * 1000))
 
 
-async def run_child(args) -> None:
+async def run_child(args: argparse.Namespace) -> None:
     from dotenv import dotenv_values
+    from nycti.chat.run_state import EvidenceMode
     from nycti.config import Settings
-    from nycti.live_benchmarks import load_live_benchmark_manifest
+    from nycti.runtime import isolated_agent
+    from nycti_benchmarks.artifacts import write_reports
+    from nycti_benchmarks.baseline import write_live_benchmark_baseline
+    from nycti_benchmarks.discord_context import execute_benchmark_case
+    from nycti_benchmarks.suite import load_live_benchmark_manifest, run_live_benchmark_suite
 
-    env = dict(dotenv_values(args.env_file))
-    env.update(DATABASE_URL="sqlite+aiosqlite:///:memory:", SQLITE_BACKUP_ENABLED="false")
-    settings = Settings.from_env(env)
-    if (settings.openai_base_url or "https://api.openai.com/v1").rstrip("/") != "https://api.openai.com/v1":
+    # Both arms receive the same model and no production tools, fallback, or database settings.
+    env = dotenv_values(args.env_file)
+    api_key = (env.get("OPENAI_API_KEY") or "").strip()
+    if not api_key:
+        raise BudgetStop("The supplied env file must contain an OpenAI key")
+    if (env.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/") != "https://api.openai.com/v1":
         raise BudgetStop("Unexpected primary provider")
-    settings = replace(settings, openai_chat_model="gpt-5.6-terra", openai_reasoning_effort="high",
-                       openai_service_tier="default", openai_fallback_api_key=None,
-                       openai_fallback_base_url=None, openai_fallback_chat_model=None,
-                       openai_chat_model_fallbacks=(), openai_quick_model=None, openai_deep_model=None,
-                       openai_embedding_model=None, openai_vision_model=None)
-    spec = importlib.util.spec_from_file_location("benchmark_runner", args.runner)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.load_live_benchmark_manifest = lambda: load_live_benchmark_manifest(args.manifest)
-    module._load_settings_with_database = lambda url: replace(settings, database_url=url)
-    install_budget_transport(SpendLedger(args.ledger, args.child))
-    if args.normal_chat:
-        from nycti.chat.orchestrator import ChatOrchestrator
-        from nycti.chat.run_state import EvidenceMode
-
-        original_run = ChatOrchestrator.run_chat_with_tools
-
-        async def normal_chat(self, **kwargs):
-            kwargs["evidence_mode"] = EvidenceMode.INTERNAL
-            return await original_run(self, **kwargs)
-
-        ChatOrchestrator.run_chat_with_tools = normal_chat
-    child_args = argparse.Namespace(
-        case_ids=args.case_ids or list(CASES), mode="fixtures", repeats=1, model=None,
-        reasoning_effort=None, service_tier=None,
-        results=args.output / f"{args.child}-results.md",
-        traces=args.output / f"{args.child}-traces.md",
-        write_baseline=args.output / f"{args.child}-baseline.json", compare_baseline=None,
-        latency_tolerance_percent=15.0,
+    settings = Settings(
+        discord_token="benchmark-only", database_url="sqlite+aiosqlite:///:memory:", openai_api_key=api_key,
+        openai_chat_model="gpt-5.6-terra", openai_reasoning_effort="high", openai_service_tier="default",
     )
-    await module._run(child_args)
+    manifest = load_live_benchmark_manifest(args.manifest)
+    evidence = EvidenceMode.INTERNAL if args.normal_chat else EvidenceMode.CITED
+    transport = BudgetTransport(SpendLedger(args.ledger, args.child))
+    async with isolated_agent(settings=settings, transport=transport) as agent:
+        result = await run_live_benchmark_suite(
+            execute_case=partial(execute_benchmark_case, agent, manifest, evidence_mode=evidence),
+            manifest=manifest, mode="fixtures", case_id=args.case_ids or CASES,
+        )
+    write_reports(result, results=args.output / f"{args.child}-results.md",
+                  traces=args.output / f"{args.child}-traces.md")
+    write_live_benchmark_baseline(args.output / f"{args.child}-baseline.json", result)
 
 
 def main() -> None:
@@ -177,27 +168,42 @@ def main() -> None:
     parser.add_argument("--case-id", action="append", dest="case_ids")
     parser.add_argument("--normal-chat", action="store_true", help="Use production's internal evidence mode in both arms.")
     parser.add_argument("--child")
-    parser.add_argument("--runner", type=Path)
+    parser.add_argument("--budget-usd", type=float, help="Approved maximum across all pairs")
+    parser.add_argument("--input-rate", type=float, help="Verified USD per million input tokens, including cache writes")
+    parser.add_argument("--output-rate", type=float, help="Verified USD per million output tokens")
     parser.add_argument("--manifest", type=Path)
     args = parser.parse_args()
-    args.ledger = args.ledger or args.output / "spend.json"
+    for key in ("baseline", "candidate", "env_file", "output"):
+        setattr(args, key, getattr(args, key).resolve())
+    args.ledger = (args.ledger or args.output / "spend.json").resolve()
     if args.child:
+        import nycti
+        import nycti_benchmarks
+        arm = args.child.rsplit("-", 1)[-1]
+        if arm not in {"baseline", "candidate"} or args.manifest is None:
+            parser.error("Invalid comparison arm or manifest")
+        root = getattr(args, arm) / "src"
+        if any(not pkg.__file__ or Path(pkg.__file__).resolve().parent != root / pkg.__name__
+               for pkg in (nycti, nycti_benchmarks)):
+            parser.error("Comparison loaded a package from the wrong source directory")
         asyncio.run(run_child(args))
         return
+    try:
+        limits = dict(limit_usd=positive_rate(args.budget_usd),
+                      input_usd_per_million_upper=positive_rate(args.input_rate),
+                      output_usd_per_million=positive_rate(args.output_rate))
+    except BudgetStop as error:
+        parser.error(str(error))
     args.output.mkdir(parents=True, exist_ok=True)
     ledger_path = args.ledger
     if ledger_path.exists():
         data = json.loads(ledger_path.read_text())
-        if data.get("limit_usd") != 2.0:
-            raise SystemExit("Unexpected existing budget limit")
+        if any(data.get(key) != value for key, value in limits.items()):
+            raise SystemExit("Existing budget or price bounds differ; refusing to reset the ledger")
     else:
-        ledger_path.write_text(json.dumps({
-        "limit_usd": 2.0, "authorization": "User approved up to $2 for this comparison",
-        "pricing_source": PRICING_SOURCE, "pricing_checked_utc": "2026-09-22",
-        "input_usd_per_million_upper": INPUT_USD_PER_M, "output_usd_per_million": OUTPUT_USD_PER_M,
-        "cache_discount": "ignored", "retries": 0, "fallback": "disabled in both arms",
-        "requests": [],
-        }, indent=2))
+        with ledger_path.open("x") as stream:
+            json.dump({**limits, "cache_discount": "ignored", "retries": 0, "fallback": "disabled",
+                       "requests": []}, stream, indent=2)
     manifest_snapshot = args.output / "manifest.json"
     if manifest_snapshot.exists():
         raise SystemExit("Refusing to overwrite an existing experiment")
@@ -216,7 +222,7 @@ def main() -> None:
                 sys.executable, str(Path(__file__).resolve()),
                 "--baseline", str(args.baseline), "--candidate", str(args.candidate),
                 "--env-file", str(args.env_file), "--output", str(args.output),
-                "--child", label, "--runner", str(args.candidate / "scripts/run_live_benchmarks.py"),
+                "--child", label,
                 "--manifest", str(manifest_snapshot), "--ledger", str(ledger_path),
             ]
             for case_id in args.case_ids or ():

@@ -9,7 +9,10 @@ from typing import Any
 
 from nycti.background_worker import BoundedBackgroundWorker
 from nycti.discord.emoji_pool import DAY, maintain_emoji_pool, popularity
-from nycti.emoji_catalog import EMOJI_TOKEN, MAX_OBSERVED, ObservedEmoji, parse_emoji
+from nycti.emoji_catalog import (
+    MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, is_public_channel, parse_emoji, trim_oldest,
+    use_count,
+)
 from nycti.emoji_meaning import assess_emoji, safe_meaning, safe_usage_text
 
 LOGGER = logging.getLogger(__name__)
@@ -18,6 +21,14 @@ ASSESSMENTS_PER_DAY = 4
 
 def emoji_use_key(kind: str, message_id: int, user_id: int) -> str:
     return hashlib.sha256(f"{kind}:{message_id}:{user_id if kind == 'reaction' else ''}".encode()).hexdigest()[:24]
+
+
+def redact_members(text: str, people: list[Any]) -> str:
+    for person in people:
+        for name in (getattr(person, "display_name", ""), getattr(person, "name", "")):
+            if name:
+                text = text.replace(name, "[member]")
+    return text
 
 
 @dataclass(frozen=True)
@@ -67,11 +78,9 @@ class EmojiLearner:
                 or not self.bot.settings.openai_vision_model):
             return False
         # Learned hints are guild-wide: don't learn them from private channel conversations.
-        if (not message.channel.permissions_for(message.guild.default_role).view_channel
-                or (callable(getattr(message.channel, "is_private", None)) and message.channel.is_private())):
+        if not is_public_channel(message.channel, message.guild.default_role):
             return False
-        emojis = tuple({item.id: item for match in EMOJI_TOKEN.finditer(message.content)
-                        if (item := parse_emoji(match[0])) is not None}.values())[:4]
+        emojis = distinct_emojis(message.content, 4)
         if not emojis:
             return False
         previous = []
@@ -81,16 +90,8 @@ class EmojiLearner:
                 previous.append(item)
                 if len(previous) == 2:
                     break
-        texts = []
-        for item in [*reversed(previous), message]:
-            text = item.content
-            for member in [item.author, *item.mentions]:
-                for name in (getattr(member, "display_name", ""), getattr(member, "name", "")):
-                    if name:
-                        text = text.replace(name, "[member]")
-            cleaned = safe_usage_text(text)
-            if cleaned:
-                texts.append(cleaned)
+        texts = [cleaned for item in [*reversed(previous), message]
+                 if (cleaned := safe_usage_text(redact_members(item.content, [item.author, *item.mentions])))]
         job = EmojiUse(message.guild.id, message.id, message.author.id, emojis, " / ".join(texts)[-480:],
                        message.created_at.timestamp())
         return self.jobs.submit(job)
@@ -109,8 +110,7 @@ class EmojiLearner:
         if guild is None:
             return False
         channel = guild.get_channel_or_thread(payload.channel_id)
-        if (channel is None or not channel.permissions_for(guild.default_role).view_channel
-                or (callable(getattr(channel, "is_private", None)) and channel.is_private())):
+        if channel is None or not is_public_channel(channel, guild.default_role):
             return False
         member = payload.member or guild.get_member(payload.user_id) or await guild.fetch_member(payload.user_id)
         if member.bot:
@@ -123,11 +123,7 @@ class EmojiLearner:
         message = next((item for item in reversed(bot.cached_messages) if item.id == payload.message_id), None)
         context = ""
         if message is not None and not message.author.bot:
-            context = safe_usage_text(message.content)
-            for person in [message.author, *message.mentions]:
-                for name in (getattr(person, "name", ""), getattr(person, "display_name", "")):
-                    if name:
-                        context = context.replace(name, "[member]")
+            context = redact_members(safe_usage_text(message.content), [message.author, *message.mentions])
         await bot.emoji_catalog.observe(guild.id, emoji.token)
         return self.jobs.submit(EmojiUse(guild.id, payload.message_id, payload.user_id, (emoji,), context,
                                         time.time(), kind="reaction"))
@@ -167,22 +163,19 @@ class EmojiLearner:
                     "score": popularity(old, job.timestamp) + 1, "last_used": job.timestamp,
                     "messages": old.get("messages", 0) + int(job.kind == "message"),
                     "reactions": old.get("reactions", 0) + int(job.kind == "reaction"),
-                    "uses": old.get("uses", old.get("messages", 0)) + 1,
+                    "uses": use_count(old) + 1,
                     "recent_uses": [*recent, use_key][-64:],
                     "last_message": max(old.get("last_message", 0), job.message_id) if job.kind == "message" else old.get("last_message", 0),
                     "assessed_at": old.get("assessed_at", 0), "assessed_messages": old.get("assessed_messages", 0),
                     "safety_attempt_at": old.get("safety_attempt_at", 0),
                 }
-                while len(usage) > MAX_OBSERVED:
-                    removable = set(usage) - set(learning.get("managed", {}))
-                    oldest = min(removable, key=lambda key: usage[key]["last_used"])
-                    del usage[oldest]
+                trim_oldest(usage, "last_used", keep=learning.get("managed", {}))
                 return True
             changed = await catalog.update_learning(job.guild_id, record)
             if not changed:
                 continue
             state = await catalog.learning_state(job.guild_id)
-            flags = state.get("flags", {}).get(source, {})
+            flags = emoji_flags(state, source)
             if flags.get("blocked"):
                 continue
             try:
@@ -198,7 +191,7 @@ class EmojiLearner:
 
             def store(learning: dict) -> None:
                 # An admin edit made while the model was running always wins.
-                latest_flags = learning.get("flags", {}).get(source, {})
+                latest_flags = emoji_flags(learning, source)
                 meanings = learning.setdefault("meanings", {})
                 if (latest_flags.get("blocked") or latest_flags.get("meaning_disabled")
                         or meanings.get(source, {}).get("manual")):
@@ -207,9 +200,7 @@ class EmojiLearner:
                     meanings.pop(source, None)
                 else:
                     meanings[source] = {**result, "updated_at": time.time(), "qualified": True}
-                while len(meanings) > MAX_OBSERVED:
-                    oldest = min(meanings, key=lambda key: meanings[key].get("updated_at", 0))
-                    del meanings[oldest]
+                trim_oldest(meanings, "updated_at")
             await catalog.update_learning(job.guild_id, store)
 
     async def try_import(self, guild: Any, emoji: ObservedEmoji, source_id: int, state: dict) -> None:
@@ -217,7 +208,7 @@ class EmojiLearner:
         source = str(source_id)
         usage = state.get("usage", {}).get(source, {})
         local_ids = {item.id for item in guild.emojis}
-        if (self.bot.settings.emoji_auto_import_limit == 0 or usage.get("uses", usage.get("messages", 0)) < 2
+        if (self.bot.settings.emoji_auto_import_limit == 0 or use_count(usage) < 2
                 or source in state.get("managed", {}) or catalog.imported_id(guild.id, source_id) in local_ids
                 or source_id in local_ids or any(item.name.casefold() == emoji.name.casefold() for item in guild.emojis)):
             return
@@ -232,15 +223,13 @@ class EmojiLearner:
             def store(learning: dict) -> None:
                 safety_checks = learning.setdefault("image_safety", {})
                 safety_checks[source] = {"approved": approved, "checked_at": now}
-                while len(safety_checks) > MAX_OBSERVED:
-                    del safety_checks[min(safety_checks, key=lambda key: safety_checks[key]["checked_at"])]
+                trim_oldest(safety_checks, "checked_at")
             await catalog.update_learning(guild.id, store)
             LOGGER.info("Emoji image safety guild=%s source=%s approved=%s uses=%s.",
-                        guild.id, source, approved, usage.get("uses", usage.get("messages", 0)))
+                        guild.id, source, approved, use_count(usage))
             if not approved:
                 return
-        original = catalog._states[guild.id]["observed"].get(source)
-        candidate = ObservedEmoji(**original) if original else emoji
+        candidate = catalog.observed_emoji(guild.id, source_id) or emoji
         await maintain_emoji_pool(self.bot, guild, candidate, now=time.time())
 
     async def reserve_assessment(self, guild_id: int, source: str, now: float, *, manual: bool = False,
@@ -253,7 +242,7 @@ class EmojiLearner:
             usage = learning.setdefault("usage", {}).get(source, {})
             if daily.get("assessments", 0) >= ASSESSMENTS_PER_DAY:
                 return False
-            uses = usage.get("uses", usage.get("messages", 0))
+            uses = use_count(usage)
             if safety_only and now - usage.get("safety_attempt_at", 0) < DAY:
                 return False
             if not manual and not safety_only and (now - usage.get("assessed_at", 0) < 7 * DAY

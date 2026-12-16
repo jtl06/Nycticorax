@@ -3,26 +3,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TypedDict, Unpack
+from typing import Unpack
 
 from nycti.llm.provider_policy import RELEASABLE_ERROR_KINDS, ProviderErrorKind, classify_provider_error
 from nycti.llm.token_quota import DailyTokenQuota, TokenQuotaRoute
-from nycti.llm.types import LLMChatTurn
+from nycti.llm.types import LLMChatTurn, TurnOptions
 
 LOGGER = logging.getLogger(__name__)
 
-
-class TurnOptions(TypedDict):
-    model: str
-    feature: str
-    messages: list[dict[str, object]]
-    max_tokens: int
-    temperature: float
-    tools: list[dict[str, object]] | None
-    use_native_tools: bool
-    reasoning_effort_override: str | None
-    request_timeout_seconds: float | None
-    request_max_retries: int | None
 
 
 async def complete_chat_turn_with_quota(

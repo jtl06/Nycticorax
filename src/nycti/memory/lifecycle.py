@@ -5,9 +5,10 @@ from datetime import datetime, timezone
 from enum import StrEnum
 import math
 import re
-from typing import Any, Iterable, TypeVar
+from typing import Any, Iterable, TypeGuard, TypeVar
 
-from nycti.memory.filtering import tokenize
+from nycti.timezones import as_utc
+from nycti.memory.filtering import contains_sensitive_pattern, tokenize
 
 _E = TypeVar("_E", bound=StrEnum)
 
@@ -34,42 +35,21 @@ class MemoryOperation(StrEnum):
 
 
 ACTIVE_MEMORY_STATUS = MemoryStatus.ACTIVE.value
+# Closed rows that were once true and may be recalled as history; ``expired`` rows never are.
+HISTORY_STATUSES = tuple(
+    status.value for status in (MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED, MemoryStatus.CONSOLIDATED)
+)
+PINNED_TAGS = frozenset({"explicit", "corrected", "pinned"})
 MAX_RELATED_ENTITIES = 6
 MAX_ENTITY_CHARS = 64
 MAX_PREDICATE_CHARS = 64
 _KEY_PART_RE = re.compile(r"[^a-z0-9]+")
 _DEEP_MEMORY_TERMS = frozenset(
-    {
-        "memory",
-        "memories",
-        "remember",
-        "remembered",
-        "history",
-        "before",
-        "previously",
-        "relationship",
-        "relationships",
-        "list",
-        "watchlist",
-    }
+    "memory memories remember remembered history before previously relationship relationships "
+    "list watchlist lore traditions jokes".split()
 )
-_PERSONAL_MEMORY_TERMS = frozenset(
-    {
-        "i",
-        "im",
-        "me",
-        "my",
-        "mine",
-        "we",
-        "our",
-        "again",
-        "prefer",
-        "favorite",
-        "project",
-        "plan",
-        "goal",
-    }
-)
+_PERSONAL_MEMORY_TERMS = frozenset("i im me my mine we our again prefer favorite project plan goal".split())
+_HISTORY_TERMS = frozenset("before previously history used former".split())
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +66,8 @@ def build_memory_retrieval_plan(
     """Choose a small context budget from the request, never above configuration."""
 
     bounded_maximum = max(1, maximum)
-    tokens = set(tokenize(prompt))
+    # Relevance tokenization removes pronouns, which matter for the recall budget.
+    tokens = set(re.findall(r"[a-z]+", prompt.casefold()))
     if tokens.intersection(_DEEP_MEMORY_TERMS):
         limit = bounded_maximum
     elif tokens.intersection(_PERSONAL_MEMORY_TERMS):
@@ -95,7 +76,7 @@ def build_memory_retrieval_plan(
         limit = min(bounded_maximum, 2)
     return MemoryRetrievalPlan(
         limit=limit,
-        include_history=bool(tokens.intersection({"before", "previously", "history", "used", "former"})),
+        include_history=bool(tokens & _HISTORY_TERMS),
     )
 
 
@@ -164,7 +145,9 @@ def normalize_related_entities(values: object) -> tuple[str, ...]:
         return ()
     normalized: list[str] = []
     for value in values:
-        cleaned = " ".join(str(value).strip().split())
+        if not isinstance(value, str) or contains_sensitive_pattern(value.replace("_", " ")):
+            continue
+        cleaned = " ".join(value.split())
         if not cleaned:
             continue
         entity = _normalize_key_part(cleaned)[:MAX_ENTITY_CHARS]
@@ -200,7 +183,7 @@ def effective_memory_confidence(
     confirmed_at = (
         getattr(memory, "last_confirmed_at", None)
         or getattr(memory, "valid_from", None)
-        or getattr(memory, "created_at", current)
+        or getattr(memory, "created_at", None) or current
     )
     age_days = max((current - as_utc(confirmed_at)).total_seconds() / 86_400, 0.0)
     kind = memory_kind_value(memory)
@@ -212,9 +195,7 @@ def effective_memory_confidence(
     elif kind in {MemoryKind.SUMMARY.value, MemoryKind.LORE.value}:
         effective_half_life = max(effective_half_life, 540)
     category = str(getattr(memory, "category", "") or "").casefold()
-    if category in {"plan", "routine"} and not memory_tag_set(memory).intersection(
-        {"explicit", "corrected", "pinned"}
-    ):
+    if category in {"plan", "routine"} and not memory_tag_set(memory) & PINNED_TAGS:
         effective_half_life = min(effective_half_life, 120)
     decay = math.pow(0.5, age_days / effective_half_life)
     reinforcement_count = max(int(getattr(memory, "reinforcement_count", 1) or 1), 1)
@@ -222,22 +203,51 @@ def effective_memory_confidence(
     return min(confidence * decay + reinforcement_bonus, 1.0)
 
 
-def memory_is_active(memory: object, *, now: datetime | None = None) -> bool:
+def memory_is_recallable(
+    memory: object, *, now: datetime | None = None, include_history: bool = False,
+) -> bool:
+    """History can include closed facts, but never before their start or past their TTL."""
     current = as_utc(now or datetime.now(timezone.utc))
-    if str(getattr(memory, "status", ACTIVE_MEMORY_STATUS) or ACTIVE_MEMORY_STATUS) != ACTIVE_MEMORY_STATUS:
-        return False
     valid_from = getattr(memory, "valid_from", None)
+    expires_at = getattr(memory, "expires_at", None)
     if valid_from is not None and as_utc(valid_from) > current:
         return False
-    return not memory_window_closed(memory, current)
+    if expires_at is not None and as_utc(expires_at) <= current:
+        return False
+    status = getattr(memory, "status", ACTIVE_MEMORY_STATUS)
+    if status != ACTIVE_MEMORY_STATUS:
+        return include_history and status in HISTORY_STATUSES
+    valid_until = getattr(memory, "valid_until", None)
+    return valid_until is None or as_utc(valid_until) > current
 
 
-def memory_window_closed(memory: object, now: datetime) -> bool:
-    """Whether ``valid_until`` or ``expires_at`` has passed."""
-    return any(
-        (value := getattr(memory, field_name, None)) is not None and as_utc(value) <= now
-        for field_name in ("valid_until", "expires_at")
+def valid_source_ids(ids: object) -> TypeGuard[list[int] | tuple[int, ...]]:
+    return (
+        isinstance(ids, (list, tuple)) and 2 <= len(ids) <= 12
+        and all(type(i) is int and i > 0 for i in ids) and len(set(ids)) == len(ids)
     )
+
+
+def valid_summary_ids(memories: Iterable[object], now: datetime) -> set[int]:
+    """A derived summary is usable only while all of its private sources are still valid."""
+    sources: set[tuple[int, int]] = set()
+    summaries = []
+    for memory in memories:
+        kind = memory_kind_value(memory)
+        if kind not in (MemoryKind.FACT, MemoryKind.EPISODE, MemoryKind.SUMMARY):
+            continue
+        owner, row_id = getattr(memory, "user_id", None), getattr(memory, "id", None)
+        if (owner is None or row_id is None or getattr(memory, "visibility", None) != "private"
+                or not memory_is_recallable(memory, now=now)):
+            continue
+        if kind == MemoryKind.SUMMARY:
+            summaries.append((owner, row_id, getattr(memory, "source_memory_ids", None)))
+        else:
+            sources.add((owner, row_id))
+    return {
+        row_id for owner, row_id, ids in summaries
+        if valid_source_ids(ids) and all((owner, i) in sources for i in ids)
+    }
 
 
 def memory_entity_overlap(query: str, entities: Iterable[str]) -> float:
@@ -252,10 +262,3 @@ def memory_entity_overlap(query: str, entities: Iterable[str]) -> float:
 
 def _normalize_key_part(value: str) -> str:
     return _KEY_PART_RE.sub("_", value.strip().lower()).strip("_")
-
-
-def as_utc(value: datetime) -> datetime:
-    """Normalize timestamps loaded by SQLite, which discards timezone metadata."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)

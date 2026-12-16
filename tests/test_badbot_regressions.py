@@ -1,30 +1,36 @@
 from dataclasses import replace
 import unittest
 
-from nycti.live_benchmark_discord import build_live_benchmark_message_context
-from nycti.live_benchmarks import (
-    LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkExecution,
-    _case_with_scenario_history, evaluate_live_benchmark, load_live_benchmark_manifest,
+from nycti_benchmarks.discord_context import build_live_benchmark_message_context
+from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkExecution
+from nycti_benchmarks.suite import (
+    _case_with_scenario_history,
+    evaluate_live_benchmark,
+    load_live_benchmark_manifest,
     run_live_benchmark_suite,
 )
 
 
 class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_market_report_fixture_receipt_reaches_next_turn(self):
-        from nycti.live_benchmark_market import execute_market_report
-        from nycti.market_receipts import RECEIPT_KEY, RECEIPTS_KEY, merge_report_receipt
-        result = await execute_market_report(
-            '{"symbols":["NVDA","AMD","MU"],"session":"latest","finish":true}',
-            user_id=1, symbols=("GOOG", "MSFT"),
+        from nycti.chat.run_state import RequestScope
+        from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
+        from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts
+        executor = LiveBenchmarkFixtureExecutor(market_watchlist_symbols=("GOOG", "MSFT"))
+        result = await executor.execute(
+            tool_name="market_report", scope=RequestScope(user_id=1),
+            arguments='{"symbols":["NVDA","AMD","MU"],"session":"latest","finish":true}',
         )
         self.assertTrue(result.terminal)
         self.assertIn("NVDA: $210.25", result.direct_reply)
-        metrics = {}
-        merge_report_receipt(metrics, str(result.metrics[RECEIPT_KEY]))
-        from nycti.live_benchmark_diagnostics import grounding_passed
+        metrics = {RECEIPTS_KEY: serialize_receipts((result.report,))}
+        from nycti_benchmarks.diagnostics import grounding_passed
         proof = {**metrics, "server_rendered_reply_count": 1, "market_report_success_count": 3}
         self.assertTrue(grounding_passed(proof))
-        self.assertFalse(grounding_passed({**proof, RECEIPTS_KEY: "[]"}))
+        for invalid in ("[]", "not JSON", '[{"rows":[{"price":true}]}]', '[{"rows":[{"price":Infinity}]}]'):
+            with self.subTest(receipts=invalid):
+                self.assertFalse(grounding_passed({**proof, RECEIPTS_KEY: invalid, "routing_grounding_quality_score": 100}))
+        self.assertFalse(grounding_passed({**proof, "market_report_success_count": 0}))
         case = _case_with_scenario_history(
             load_live_benchmark_manifest().get_case("fixture-badbot-basket-3"),
             [("Nycti", result.direct_reply, metrics[RECEIPTS_KEY])],

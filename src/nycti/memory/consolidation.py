@@ -9,13 +9,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nycti.timezones import as_utc
 from nycti.config import Settings
 from nycti.db.models import AppState, Memory, UserSettings
-from nycti.formatting import parse_json_object_payload
-from nycti.llm.client import LLMResult, OpenAIClient
-from nycti.memory.extractor import coerce_json_bool
+from nycti.llm.payloads import coerce_json_bool, parse_json_object_payload
+from nycti.llm.types import LLMResult, TextModel
 from nycti.memory.filtering import contains_sensitive_pattern, contains_transient_memory_pattern
-from nycti.memory.lifecycle import MemoryKind, MemoryStatus, as_utc, close_memory, normalize_related_entities
+from nycti.memory.lifecycle import MemoryKind, MemoryStatus, close_memory, normalize_related_entities, valid_source_ids
 from nycti.memory.queries import active_rows, insert_memory, newest, owner_scope, window_open
 from nycti.memory.visibility import MemoryVisibility
 
@@ -81,7 +81,7 @@ async def _enabled(session: AsyncSession, user_id: int) -> bool:
 @dataclass(slots=True, repr=False)
 class MemoryConsolidator:
     settings: Settings | None
-    llm_client: OpenAIClient
+    llm_client: TextModel
 
     async def prepare(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
@@ -139,29 +139,24 @@ class MemoryConsolidator:
             )
         except Exception as exc:
             LOGGER.warning(
-                "Memory consolidation deferred after provider failure: %s", " ".join(str(exc).split())[:240],
+                "Memory consolidation deferred after provider failure: %s", type(exc).__name__,
             )
             return None, None
         payload = parse_json_object_payload(result.text)
         if not payload or not coerce_json_bool(payload.get("should_consolidate")):
             return None, result
-        summary = " ".join(str(payload.get("summary", "")).split())[:MAX_CONSOLIDATED_SUMMARY_CHARS]
+        raw = payload.get("summary")
+        if not isinstance(raw, str):
+            return None, result
+        summary = " ".join(raw.split())[:MAX_CONSOLIDATED_SUMMARY_CHARS]
         if not summary or contains_sensitive_pattern(summary) or contains_transient_memory_pattern(summary):
             return None, result
         ids = payload.get("source_ids")
-        if not isinstance(ids, list):
-            return None, result
-        allowed_ids = {source.id for source in plan.sources}
-        source_ids = list(dict.fromkeys(
-            int(value)
-            for value in ids
-            if isinstance(value, int) and not isinstance(value, bool) and int(value) in allowed_ids
-        ))[:12]
-        if len(source_ids) < 2:
+        if not valid_source_ids(ids) or not set(ids) <= {source.id for source in plan.sources}:
             return None, result
         decision = MemoryConsolidationDecision(
             summary=summary,
-            source_ids=tuple(source_ids),
+            source_ids=tuple(ids),
             related_entities=normalize_related_entities(payload.get("related_entities")),
         )
         return decision, result

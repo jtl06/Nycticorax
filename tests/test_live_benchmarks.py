@@ -7,24 +7,28 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
-from nycti.chat.run_state import AgentPermissions, ToolStatus
-from nycti.live_benchmarks import (
+from nycti.chat.run_state import RequestScope, ToolStatus
+from nycti_benchmarks.diagnostics import extract_called_tools
+from nycti_benchmarks.suite import (
     DEFAULT_LIVE_BENCHMARK_MANIFEST_PATH,
+    evaluate_live_benchmark,
+    load_live_benchmark_image_data_uri,
+    load_live_benchmark_manifest,
+    run_live_benchmark_suite,
+)
+from nycti_benchmarks.fixtures import (
     LIVE_BENCHMARK_FIXTURE_TOOL_NAMES,
+    LiveBenchmarkFixtureExecutor,
+    build_live_benchmark_fixture_tool_runner,
+)
+from nycti_benchmarks.contracts import (
     MAX_LIVE_BENCHMARK_PROMPT_CHARS,
     LiveBenchmarkExecution,
-    LiveBenchmarkFixtureExecutor,
     LiveBenchmarkToolFixture,
     LiveBenchmarkMode,
     LiveBenchmarkStatus,
-    build_live_benchmark_fixture_tool_runner,
-    evaluate_live_benchmark,
-    extract_called_tools,
-    load_live_benchmark_image_data_uri,
-    load_live_benchmark_manifest,
-    parse_live_benchmark_manifest,
-    run_live_benchmark_suite,
 )
+from nycti_benchmarks.manifest import parse_live_benchmark_manifest
 
 PASS = LiveBenchmarkStatus.PASS
 FAIL = LiveBenchmarkStatus.FAIL
@@ -38,7 +42,7 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
 
         manifest = load_live_benchmark_manifest()
 
-        self.assertEqual(33, manifest.version)
+        self.assertEqual(35, manifest.version)
         self.assertTrue(
             {
                 "fixture-earnings-comparison",
@@ -93,19 +97,7 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
         self.assertTrue(image_data_uri.startswith("data:image/jpeg;base64,"))
 
     def test_parser_rejects_invalid_manifests(self) -> None:
-        scenario_gap = {
-            "version": 1,
-            "cases": [
-                {
-                    "id": "scenario-two",
-                    "mode": "fixtures",
-                    "scenario_id": "callback",
-                    "scenario_turn": 2,
-                    "prompt": "What did you say?",
-                    "checks": {},
-                }
-            ],
-        }
+        scenario_gap = {"version": 1, "cases": [_scenario_case("scenario-two", 2, "What did you say?")]}
         rows = (
             ("image_fixture_path_traversal", _patch_case(image_fixture="../private.png"), "must be a relative"),
             (
@@ -523,7 +515,7 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
 
         for tool, arguments in (("quote", '{"symbols":["ACME"]}'), ("web", '{"query":"ACME"}')):
             with self.subTest(tool=tool):
-                missing = await _execute(executor, tool, arguments, step_index=2)
+                missing = await _execute(executor, tool, arguments)
                 self.assertEqual(ToolStatus.ERROR, missing.status)
                 self.assertIn("did not match", missing.content)
 
@@ -532,7 +524,7 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
             LiveBenchmarkFixtureExecutor(),
             "quote",
             '{"symbols":["^GSPC","^IXIC","^DJI","^RUT","^VIX","TLT","GC=F","CL=F","BTC-USD","USD/JPY"]}',
-            run_id="market-benchmark-run",
+
         )
 
         self.assertEqual(ToolStatus.OK, result.status)
@@ -549,25 +541,20 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
                 _call("quote-1", "quote", '{"symbols":["ACME"]}'),
                 _call("deep-1", "deep_research", '{"question":"AtlasDB vs NovaDB","focus":null}'),
             ],
-            run_id="benchmark-run",
+
         )
 
-        self.assertEqual([ToolStatus.OK] * 5, [outcome.status for outcome in outcomes])
+        self.assertEqual([ToolStatus.OK] * 5, [outcome.result.status for outcome in outcomes])
         for outcome, expected in zip(outcomes, ("7.4", "37", "568826903", "137.25", "AtlasDB"), strict=True):
-            self.assertIn(expected, outcome.content)
-        self.assertEqual(2, outcomes[4].metrics["deep_research_source_count"])
-        self.assertTrue(all(outcome.metrics["live_benchmark_fixture_tool_count"] == 1 for outcome in outcomes))
-        self.assertTrue(outcomes[0].provenance)
-        self.assertTrue(outcomes[4].provenance)
+            self.assertIn(expected, outcome.result.content)
+        self.assertEqual(2, outcomes[4].result.metrics["deep_research_source_count"])
+        self.assertTrue(all(outcome.result.metrics["live_benchmark_fixture_tool_count"] == 1 for outcome in outcomes))
+        self.assertTrue(outcomes[0].result.provenance)
+        self.assertTrue(outcomes[4].result.provenance)
 
     async def test_extended_fixture_tools_return_bounded_stable_evidence(self) -> None:
         outcomes = await _run_calls(
             [
-                _call(
-                    "browser-1",
-                    "browser_extract",
-                    '{"url":"https://bench.nycti.invalid/dashboard","query":null,"headed":false}',
-                ),
                 _call(
                     "history-1",
                     "price_hist",
@@ -583,14 +570,13 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 _call("context-1", "channel_ctx", '{"mode":"raw","multiplier":1,"expand":false}'),
             ],
-            run_id="extended-benchmark-run",
+
         )
 
-        self.assertEqual([ToolStatus.OK] * 7, [outcome.status for outcome in outcomes])
+        self.assertEqual([ToolStatus.OK] * 6, [outcome.result.status for outcome in outcomes])
         expected = (
-            ("12 services operational",),
             ("132.10",),
-            ("12.5%",),
+            ("12.50%",),
             ("shadow traffic",),
             ("snowy-owl.jpg",),
             ("Helix",),
@@ -598,8 +584,8 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
         )
         for outcome, fragments in zip(outcomes, expected, strict=True):
             for fragment in fragments:
-                self.assertIn(fragment, outcome.content)
-        self.assertTrue(all(outcome.provenance for outcome in outcomes[:5]))
+                self.assertIn(fragment, outcome.result.content)
+        self.assertTrue(all(outcome.result.provenance for outcome in outcomes[:4]))
 
     async def test_deep_research_rejects_removed_or_wrong_composite_inputs(self) -> None:
         rows = (
@@ -662,11 +648,7 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, unknown.metrics["live_benchmark_unexpected_tool_count"])
 
     def test_fixture_advertises_only_tools_it_can_serve(self) -> None:
-        names = LiveBenchmarkFixtureExecutor().available_tool_names(
-            guild_id=None,
-            channel_id=None,
-            source_message_id=None,
-        )
+        names = LiveBenchmarkFixtureExecutor().available_tool_names(RequestScope(user_id=1))
 
         self.assertEqual(LIVE_BENCHMARK_FIXTURE_TOOL_NAMES, names)
 
@@ -677,22 +659,8 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
             {
                 "version": 1,
                 "cases": [
-                    {
-                        "id": "scenario-one",
-                        "mode": "fixtures",
-                        "scenario_id": "callback",
-                        "scenario_turn": 1,
-                        "prompt": "Seed this fact.",
-                        "checks": {},
-                    },
-                    {
-                        "id": "scenario-two",
-                        "mode": "fixtures",
-                        "scenario_id": "callback",
-                        "scenario_turn": 2,
-                        "prompt": "What did you say?",
-                        "checks": {},
-                    },
+                    _scenario_case("scenario-one", 1, "Seed this fact."),
+                    _scenario_case("scenario-two", 2, "What did you say?"),
                 ],
             }
         )
@@ -720,24 +688,13 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
         observed = []
 
         async def execute(_case):  # type: ignore[no-untyped-def]
-            return LiveBenchmarkExecution(
-                answer="568826903",
-                metrics={
-                    **_fixture_slo_metrics(),
-                    "routing_called_tools": "calc",
-                    "routing_successful_tools": "calc",
-                    "agent_tool_call_count": 1,
-                },
-            )
+            return _passing_calculation()
 
         async def observe(attempt):  # type: ignore[no-untyped-def]
             observed.append(attempt.attempt_id)
 
-        result = await run_live_benchmark_suite(
-            execute_case=execute,
-            manifest=load_live_benchmark_manifest(),
-            mode="fixtures",
-            case_id="fixture-calculation",
+        result = await _run_fixtures(
+            execute,
             repeats=2,
             on_attempt=observe,
             available_tools=LIVE_BENCHMARK_FIXTURE_TOOL_NAMES,
@@ -758,13 +715,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
             called = True
             raise AssertionError("must not run")
 
-        result = await run_live_benchmark_suite(
-            execute_case=execute,
-            manifest=load_live_benchmark_manifest(),
-            mode="fixtures",
-            case_id="fixture-calculation",
-            available_tools=frozenset({"web"}),
-        )
+        result = await _run_fixtures(execute, available_tools=frozenset({"web"}))
 
         self.assertFalse(called)
         self.assertEqual(LiveBenchmarkStatus.SKIP, result.attempts[0].status)
@@ -778,15 +729,9 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
             calls += 1
             if calls == 1:
                 raise RuntimeError("provider offline")
-            return _calc_success({**_fixture_slo_metrics(), "agent_tool_call_count": 1})
+            return _passing_calculation()
 
-        result = await run_live_benchmark_suite(
-            execute_case=execute,
-            manifest=load_live_benchmark_manifest(),
-            mode="fixtures",
-            case_id="fixture-calculation",
-            repeats=2,
-        )
+        result = await _run_fixtures(execute, repeats=2)
 
         self.assertEqual(
             [LiveBenchmarkStatus.ERROR, LiveBenchmarkStatus.PASS],
@@ -796,18 +741,12 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_observer_error_is_reported_without_changing_quality_result(self) -> None:
         async def execute(_case):  # type: ignore[no-untyped-def]
-            return _calc_success({**_fixture_slo_metrics(), "agent_tool_call_count": 1})
+            return _passing_calculation()
 
         async def broken_observer(_attempt):  # type: ignore[no-untyped-def]
             raise OSError("database offline")
 
-        result = await run_live_benchmark_suite(
-            execute_case=execute,
-            manifest=load_live_benchmark_manifest(),
-            mode="fixtures",
-            case_id="fixture-calculation",
-            on_attempt=broken_observer,
-        )
+        result = await _run_fixtures(execute, on_attempt=broken_observer)
 
         self.assertEqual(LiveBenchmarkStatus.PASS, result.attempts[0].status)
         self.assertEqual(1, len(result.observer_errors))
@@ -825,15 +764,7 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.02)
             persisted.append(attempt.attempt_id)
 
-        task = asyncio.create_task(
-            run_live_benchmark_suite(
-                execute_case=execute,
-                manifest=load_live_benchmark_manifest(),
-                mode="fixtures",
-                case_id="fixture-calculation",
-                on_attempt=persist,
-            )
-        )
+        task = asyncio.create_task(_run_fixtures(execute, on_attempt=persist))
         await persistence_started.wait()
         task.cancel()
         await asyncio.sleep(0)
@@ -849,15 +780,11 @@ class LiveBenchmarkRunnerTests(unittest.IsolatedAsyncioTestCase):
 
         for name, kwargs, error in (
             ("repeats", {"repeats": 4}, "repeats"),
-            ("case_id", {"case_id": "missing"}, "No fixtures"),
+            ("case_id", {"case_id": "missing"}, "Unknown fixtures benchmark case.*missing"),
         ):
             with self.subTest(name):
                 with self.assertRaisesRegex(ValueError, error):
-                    await run_live_benchmark_suite(
-                        execute_case=execute,
-                        manifest=load_live_benchmark_manifest(),
-                        **kwargs,
-                    )
+                    await _run_fixtures(execute, **kwargs)
 
 
 def _manifest_raw() -> dict[str, object]:
@@ -882,32 +809,18 @@ async def _execute(  # type: ignore[no-untyped-def]
     arguments: str,
     *,
     user_id: int = 1,
-    run_id: str = "run",
-    step_index: int = 1,
 ):
     return await executor.execute(
         tool_name=tool_name,
         arguments=arguments,
-        guild_id=None,
-        channel_id=None,
-        user_id=user_id,
-        source_message_id=None,
-        permissions=AgentPermissions(),
-        run_id=run_id,
-        step_index=step_index,
+        scope=RequestScope(user_id=user_id),
     )
 
 
-async def _run_calls(calls: list[object], *, run_id: str):  # type: ignore[no-untyped-def]
+async def _run_calls(calls: list[object]):  # type: ignore[no-untyped-def]
     return await build_live_benchmark_fixture_tool_runner().run(
         calls,
-        guild_id=None,
-        channel_id=None,
-        user_id=1,
-        source_message_id=None,
-        permissions=AgentPermissions(),
-        run_id=run_id,
-        step_index=1,
+        scope=RequestScope(user_id=1),
     )
 
 
@@ -918,6 +831,31 @@ def _calc_success(metrics: dict[str, int | str]) -> LiveBenchmarkExecution:
         successful_tools=("calc",),
         metrics=metrics,
     )
+
+
+def _passing_calculation() -> LiveBenchmarkExecution:
+    return _calc_success({**_fixture_slo_metrics(), "agent_tool_call_count": 1})
+
+
+async def _run_fixtures(execute, case_id: str = "fixture-calculation", **kwargs):  # type: ignore[no-untyped-def]
+    return await run_live_benchmark_suite(
+        execute_case=execute,
+        manifest=load_live_benchmark_manifest(),
+        mode="fixtures",
+        case_id=case_id,
+        **kwargs,
+    )
+
+
+def _scenario_case(case_id: str, turn: int, prompt: str) -> dict[str, object]:
+    return {
+        "id": case_id,
+        "mode": "fixtures",
+        "scenario_id": "callback",
+        "scenario_turn": turn,
+        "prompt": prompt,
+        "checks": {},
+    }
 
 
 def _call(call_id: str, name: str, arguments: str) -> object:

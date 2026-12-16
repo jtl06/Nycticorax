@@ -36,7 +36,7 @@ class DiscordProgressRenderingTests(unittest.TestCase):
             ("collapsed names and slow cancel hint", ("web", "web", "quote"), dict(elapsed_seconds=17),
              ("Searching the web x2, Checking prices", "17s", "/cancel")),
             ("long list falls back to count",
-             ("browser_extract", "channel_ctx", "deep_research", "memory_search"), {}, ("4 tool calls",)),
+             ("url_extract", "channel_ctx", "deep_research", "memory_search"), {}, ("4 tool calls",)),
         )
         for name, tool_names, kwargs, expected in cases:
             with self.subTest(name):
@@ -69,11 +69,7 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delayed_message_uses_latest_phase_and_can_return_to_model(self) -> None:
         source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            debounce_seconds=0,
-        ).start()
+        progress = DiscordResponseProgress(source, delay_seconds=0, debounce_seconds=0).start()
         await progress.advance(ResponseProgressPhase.TOOLS)
         await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
 
@@ -93,13 +89,7 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(progress.is_running)
 
     async def test_rapid_updates_are_debounced_into_latest_phase(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            debounce_seconds=0.03,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+        source, progress = await _posted(debounce_seconds=0.03)
 
         await progress.advance(ResponseProgressPhase.MODEL)
         await progress.advance(ResponseProgressPhase.TOOLS)
@@ -112,18 +102,9 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Writing reply", source.progress_message.edits[0])
 
     async def test_tool_activity_lists_calls_and_followup_model_reviews_results(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            debounce_seconds=0,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+        source, progress = await _posted()
 
-        await progress.advance(
-            ResponseProgressPhase.TOOLS,
-            tool_names=("web", "web", "quote"),
-        )
+        await progress.advance(ResponseProgressPhase.TOOLS, tool_names=("web", "web", "quote"))
         await asyncio.wait_for(source.progress_message.edit_attempted.wait(), timeout=1)
         self.assertIn("Searching the web x2, Checking prices", source.progress_message.edits[-1])
         source.progress_message.edit_attempted.clear()
@@ -135,13 +116,7 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Reviewing results", source.progress_message.edits[-1])
 
     async def test_edit_failure_is_fail_open(self) -> None:
-        source = _FakeSourceMessage(fail_edit=True)
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            debounce_seconds=0,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+        source, progress = await _posted(_FakeSourceMessage(fail_edit=True))
 
         await progress.advance(ResponseProgressPhase.MODEL)
         await asyncio.wait_for(source.progress_message.edit_attempted.wait(), timeout=1)
@@ -152,19 +127,10 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(progress.is_running)
 
     async def test_idle_progress_message_has_no_timer_driven_edits(self) -> None:
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            debounce_seconds=0,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+        source, progress = await _posted()
 
         with self.assertRaises(TimeoutError):
-            await asyncio.wait_for(
-                source.progress_message.edit_attempted.wait(),
-                timeout=0.03,
-            )
+            await asyncio.wait_for(source.progress_message.edit_attempted.wait(), timeout=0.03)
         await progress.claim()
 
         self.assertEqual([], source.progress_message.edits)
@@ -183,18 +149,8 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
             await release_sleep.wait()
             now += seconds
 
-        breaker = DiscordRateLimitCircuitBreaker(
-            default_cooldown_seconds=60,
-            clock=clock,
-        )
-        source = _FakeSourceMessage()
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            circuit_breaker=breaker,
-            sleep=advance_clock,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+        breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60, clock=clock)
+        source, progress = await _posted(circuit_breaker=breaker, sleep=advance_clock)
         await progress.claim()
         breaker.record_exception(_FakeDiscordRateLimit())
 
@@ -214,9 +170,7 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         )
         for name, claim, resolved, deleted in cases:
             with self.subTest(name):
-                source = _FakeSourceMessage()
-                progress = DiscordResponseProgress(source, delay_seconds=0).start()
-                await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+                source, progress = await _posted()
                 if claim:
                     self.assertIs(source.progress_message, await progress.claim())
                 if resolved:
@@ -229,13 +183,7 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_claim_does_not_leave_worker_running(self) -> None:
         edit_release = asyncio.Event()
-        source = _FakeSourceMessage(edit_release=edit_release)
-        progress = DiscordResponseProgress(
-            source,
-            delay_seconds=0,
-            debounce_seconds=0,
-        ).start()
-        await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+        source, progress = await _posted(_FakeSourceMessage(edit_release=edit_release))
         await progress.advance(ResponseProgressPhase.MODEL)
         await asyncio.wait_for(source.progress_message.edit_attempted.wait(), timeout=1)
 
@@ -251,13 +199,19 @@ class DiscordResponseProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(source.progress_message.deleted)
 
 
+async def _posted(
+    source: _FakeSourceMessage | None = None, **kwargs: object,
+) -> tuple[_FakeSourceMessage, DiscordResponseProgress]:
+    """Start an immediate progress reporter and wait for its placeholder reply attempt."""
+    source = source or _FakeSourceMessage()
+    kwargs.setdefault("debounce_seconds", 0)
+    progress = DiscordResponseProgress(source, delay_seconds=0, **kwargs).start()
+    await asyncio.wait_for(source.reply_attempted.wait(), timeout=1)
+    return source, progress
+
+
 class _FakeProgressMessage:
-    def __init__(
-        self,
-        *,
-        fail_edit: bool = False,
-        edit_release: asyncio.Event | None = None,
-    ) -> None:
+    def __init__(self, *, fail_edit: bool = False, edit_release: asyncio.Event | None = None) -> None:
         self.fail_edit = fail_edit
         self.edit_release = edit_release
         self.edits: list[str] = []
@@ -279,28 +233,16 @@ class _FakeProgressMessage:
 
 class _FakeSourceMessage:
     def __init__(
-        self,
-        *,
-        fail_reply: bool = False,
-        fail_edit: bool = False,
-        edit_release: asyncio.Event | None = None,
-        reply_error: Exception | None = None,
+        self, *, fail_reply: bool = False, fail_edit: bool = False,
+        edit_release: asyncio.Event | None = None, reply_error: Exception | None = None,
     ) -> None:
         self.fail_reply = fail_reply
         self.reply_error = reply_error
         self.replies: list[str] = []
         self.reply_attempted = asyncio.Event()
-        self.progress_message = _FakeProgressMessage(
-            fail_edit=fail_edit,
-            edit_release=edit_release,
-        )
+        self.progress_message = _FakeProgressMessage(fail_edit=fail_edit, edit_release=edit_release)
 
-    async def reply(
-        self,
-        content: str,
-        *,
-        mention_author: bool,
-    ) -> _FakeProgressMessage:
+    async def reply(self, content: str, *, mention_author: bool) -> _FakeProgressMessage:
         self.reply_attempted.set()
         if self.reply_error is not None:
             raise self.reply_error

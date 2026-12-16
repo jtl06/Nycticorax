@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import html
 import json
+import math
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -340,7 +341,10 @@ def _parse_xml_transcript(raw_transcript: str) -> list[YouTubeTranscriptSegment]
 
 
 def _float_value(value: object) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         return 0.0
+    try:
+        parsed = float(value)
+    except (ValueError, OverflowError):
+        return 0.0
+    return parsed if math.isfinite(parsed) else 0.0

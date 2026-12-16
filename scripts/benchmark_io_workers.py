@@ -29,10 +29,12 @@ async def sample(workers: int, tasks: int) -> dict[str, object]:
     idle_before = rss_kib()
     lock = threading.Lock()
     active = peak = 0
+    workers_used: set[int] = set()
 
     def fake_io() -> int:
         nonlocal active, peak
         with lock:
+            workers_used.add(threading.get_ident())
             active += 1
             peak = max(peak, active)
         try:
@@ -47,11 +49,10 @@ async def sample(workers: int, tasks: int) -> dict[str, object]:
     results = await asyncio.gather(*(asyncio.to_thread(fake_io) for _ in range(tasks)))
     wall_ms = round((time.perf_counter() - started) * 1000, 2)
     await asyncio.sleep(0.1)
-    executor = asyncio.get_running_loop()._default_executor
     return {
         "workers": workers, "tasks": tasks, "wall_ms": wall_ms,
         "idle_before_kib": idle_before, "idle_after_kib": rss_kib(),
-        "threads": len(executor._threads), "peak_active": peak,
+        "threads": len(workers_used), "peak_active": peak,
         "results_ok": results == [50_000] * tasks,
     }
 

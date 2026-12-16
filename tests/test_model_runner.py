@@ -3,23 +3,47 @@ from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 
+from llm_fakes import chat_completion, make_client, respond, with_fallback
 from nycti.chat.model_runner import call_agent_model
-from nycti.chat.run_state import AgentRun
-from nycti.llm.client import OpenAIClient
+from nycti.chat.execution_plan import agent_output_budget
+from nycti.chat.run_state import AgentRun, AnswerProfile
+from nycti.chat.tool_eligibility import select_answer_plan
+from nycti.chat.tool_budget import select_tool_calls_for_run
+from nycti.llm.tool_calls import LLMToolCall
+from tool_fakes import ScriptedModel, chat_turn, reply_to
 
 
-class ModelRunnerDeadlineTests(unittest.IsolatedAsyncioTestCase):
-    async def test_slow_primary_leaves_time_for_fallback(self):
-        settings = SimpleNamespace(
-            openai_api_key="unused", openai_base_url=None,
-            openai_chat_model="gpt-5.6-primary", openai_chat_model_fallbacks=(),
-            openai_memory_model="gpt-5.6-primary",
-            openai_embedding_api_key=None, openai_embedding_base_url=None,
-            openai_fallback_api_key="unused", openai_fallback_base_url="https://fallback.invalid/v1",
-            openai_fallback_chat_model="fallback-model",
+class ModelRunnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_effort_remains_stable_after_tool_calls(self):
+        for profile, expected in ((AnswerProfile.GROUNDED, None), (AnswerProfile.DEEP, "high"), (AnswerProfile.QUICK, "low")):
+            with self.subTest(profile=profile):
+                plan = select_answer_plan(request_text="compare", guild_id=1, depth_override=profile)
+                run = AgentRun(messages=[], answer_plan=plan)
+                client = ScriptedModel(chat_turn("a"), chat_turn("b"), chat_turn("c"))
+                tool = LLMToolCall("1", "deep_research" if profile == AnswerProfile.DEEP else "web", "{}")
+                for step in ("initial", "attempted", "complete"):
+                    if step == "attempted":
+                        select_tool_calls_for_run([tool], run).reserve(run)
+                    elif step == "complete":
+                        run.record_outcome(reply_to(tool, "evidence"))
+                    await call_agent_model(
+                        llm_client=client, run=run, chat_model="test", feature="chat_reply", max_tokens=100,
+                        temperature=0.4, tools=None, timeout_seconds=1, messages=run.messages,
+                    )
+                self.assertEqual([expected] * 3, [call["reasoning_effort_override"] for call in client.calls])
+
+    def test_grounded_post_tool_budget_keeps_high_reasoning_reserve(self):
+        budget = agent_output_budget(
+            SimpleNamespace(max_completion_tokens=700), answer_profile=AnswerProfile.GROUNDED,
+            hidden_reasoning_effort="high",
         )
-        client = OpenAIClient(settings)
-        client.provider_capabilities = replace(client.provider_capabilities, request_timeout_seconds=0.02)
+        self.assertEqual((4096, 6144, 6144), (budget.reply_tokens, budget.tool_followup_tokens, budget.final_tokens))
+
+    async def test_slow_primary_leaves_time_for_fallback(self):
+        # The production SDK transport enforces the per-attempt deadline over offline SDK pools.
+        client = make_client(openai_chat_model="gpt-5.6-primary", openai_memory_model="gpt-5.6-primary",
+                             **with_fallback())
+        client.primary.provider_capabilities = replace(client.provider_capabilities, request_timeout_seconds=0.02)
         cancelled = asyncio.Event()
 
         async def slow_primary(**kwargs):
@@ -28,17 +52,10 @@ class ModelRunnerDeadlineTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 cancelled.set()
 
-        async def fallback(**kwargs):
-            return SimpleNamespace(
-                choices=[SimpleNamespace(
-                    message=SimpleNamespace(content="A grounded answer.", tool_calls=[], reasoning_content=""),
-                    finish_reason="stop",
-                )],
-                usage=SimpleNamespace(prompt_tokens=5, completion_tokens=5, total_tokens=10),
-            )
-
-        client.client = SimpleNamespace(responses=SimpleNamespace(create=slow_primary))
-        client.fallback_client.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fallback)))
+        client.primary.client.responses.create = slow_primary
+        client.fallback_client.client.chat.completions.create = respond(
+            chat_completion("A grounded answer.", usage=(5, 5, 10)),
+        )
         run = AgentRun(messages=[{"role": "user", "content": "market report"}])
         metrics = {}
         run.metrics = metrics

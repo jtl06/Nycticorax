@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from nycti.tavily.models import TavilyExtractResponse, TavilySearchResponse
 
 
@@ -19,6 +21,22 @@ def format_tavily_search_message(response: TavilySearchResponse, *, max_items: i
             line += f"\n{snippet}"
         lines.append(line)
     return "\n\n".join(lines)
+
+
+def format_search_fallback(response: TavilySearchResponse) -> str:
+    """Brief display text only. The evidence ledger handles links in cited mode."""
+    def excerpt(value: str, cap: int) -> str:
+        text = re.sub(r"\[([^\]\n]+)\]\(https?://[^\s)]+\)", r"\1", value, flags=re.I)
+        text = re.sub(r"https?://\S+", "", text, flags=re.I)
+        clean = " ".join(text.split())
+        return clean if len(clean) <= cap else clean[:cap - 3].rstrip() + "..."
+
+    items = [": ".join(filter(None, (excerpt(r.title, 90), excerpt(r.content, 150))))
+             for r in response.results[:3]]
+    lines = [f"- {item}" for item in items if item]
+    if not lines:
+        return ""
+    return "I couldn't finish the normal synthesis, but the search results point to:\n" + "\n".join(lines)
 
 
 def format_tavily_image_search_message(response: TavilySearchResponse, *, max_items: int = 3) -> str:

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import math
+from math import hypot, isfinite
+from operator import mul
 
 
-def cosine_similarity(left: list[float] | None, right: list[float] | None) -> float:
+def cosine_similarity(
+    left: list[float] | None, right: list[float] | None, *, left_norm: float | None = None,
+) -> float:
     if not left or not right or len(left) != len(right):
         return 0.0
-    numerator = sum(a * b for a, b in zip(left, right))
-    left_norm = math.sqrt(sum(a * a for a in left))
-    right_norm = math.sqrt(sum(b * b for b in right))
-    if left_norm == 0.0 or right_norm == 0.0:
+    magnitude = (hypot(*left) if left_norm is None else left_norm) * hypot(*right)
+    if not magnitude or not isfinite(magnitude):
         return 0.0
-    return numerator / (left_norm * right_norm)
+    return sum(map(mul, left, right)) / magnitude

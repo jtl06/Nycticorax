@@ -1,15 +1,20 @@
 import asyncio
+from time import perf_counter
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from nycti.agent import AgentRequest, ReplayContext
-from nycti.bot_support import build_isolated_benchmark_context
+from tool_fakes import tool_outcome
+from nycti.chat.run_state import RequestScope
+from nycti.agent import AgentRequest
+from nycti.replay import ReplayRequest
+from nycti_benchmarks.discord_context import build_isolated_benchmark_context
 from nycti.chat.tools.market import MarketResult
-from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolOutcome, ToolStatus
+from nycti.chat.run_state import AgentRun, AgentStep, StopReason, ToolStatus
 from nycti.config import Settings
 from nycti.db.session import Database
+from nycti.llm.responses_adapter import build_responses_request
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage
 from nycti.bot import NyctiBot
@@ -35,6 +40,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             prompt="That was wrong", user_id=1, user_name="Tester", user_global_name="Tester",
             guild_id=2, channel_id=3, source_message_id=4,
         )
+
+    async def test_procedure_learning_requires_explicit_opt_in(self):
+        for enabled in (False, True):
+            settings = replace(self.settings, procedural_memory_enabled=enabled)
+            bot = NyctiBot(replace(self.runtime, settings=settings))
+            self.addAsyncCleanup(bot.close)
+            self.assertEqual(enabled, bot.services.procedures is not None)
+            self.assertEqual(enabled, bot._background_procedure_learner is not None)
+            self.assertIsNotNone(bot.services.memory)
 
     async def test_discord_feedback_receipt_belongs_to_one_run(self):
         bot = NyctiBot(self.runtime)
@@ -72,11 +86,87 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         context = build_isolated_benchmark_context()
         with patch("nycti.agent.prepare_chat_context", return_value=context):
             reply = await agent.respond(self.request)
-        replay = await agent.respond(replace(self.request, replay=ReplayContext(prepared=context)))
+        replay = await agent.respond(ReplayRequest(prompt=self.request.prompt, prepared=context))
         self.assertEqual((reply.text, replay.text), ("Live.", "Replay."))
         factory.assert_called_once_with()
         live.complete_chat_turn.assert_awaited_once()
         self.llm.complete_chat_turn.assert_awaited_once()
+        schemas = self.llm.complete_chat_turn.await_args.kwargs["tools"]
+        self.assertNotIn("memory_search", {item["function"]["name"] for item in schemas})
+
+    async def test_dynamic_hints_do_not_change_provider_prefix_or_leak_into_replays(self):
+        await self.database.init_models()
+        agent, _ = build_application(self.runtime)
+        self.addAsyncCleanup(agent.close)
+        context = build_isolated_benchmark_context()
+        agent.emoji_prompt = Mock(side_effect=["first-guild-hint", "second-guild-hint"])
+        self.llm.complete_chat_turn.return_value = _turn("Done.")
+        with patch("nycti.agent.prepare_chat_context", return_value=context):
+            for prompt in ("hello", "read https://example.org/news"):
+                await agent.respond(replace(self.request, prompt=prompt))
+        await agent.respond(ReplayRequest(prompt=self.request.prompt, prepared=context))
+        self.assertEqual(agent.emoji_prompt.call_count, 2)
+        payloads = [
+            build_responses_request(
+                model="fixture", messages=call.kwargs["messages"], tools=call.kwargs["tools"],
+                temperature=0, max_tokens=700, reasoning_effort="high",
+            )
+            for call in self.llm.complete_chat_turn.await_args_list
+        ]
+        first, second, replay = payloads
+        self.assertEqual(first["prompt_cache_key"], second["prompt_cache_key"])
+        self.assertNotIn("guild-hint", str(first["input"][0]))
+        self.assertIn("first-guild-hint", str(first["input"][1]))
+        self.assertIn("second-guild-hint", str(second["input"][1]))
+        self.assertIn("Likely relevant (nonbinding hint): url_extract", str(second["input"]))
+        self.assertNotIn("guild-hint", str(replay["input"]))
+
+    async def test_cancel_after_watchlist_commit_keeps_receipt_in_discord(self):
+        from nycti.db.models import UserSettings
+        from nycti.discord.message_pipeline import DiscordTurn
+        from nycti.request_control import ActiveRequestRegistry
+
+        await self.database.init_models()
+        async with self.database.session() as session:
+            session.add(UserSettings(user_id=1, memory_enabled=True))
+            await session.commit()
+        agent, _ = build_application(self.runtime)
+        self.addAsyncCleanup(agent.close)
+        started = asyncio.Event()
+
+        async def complete(**kwargs):
+            if not any(item["role"] == "tool" for item in kwargs["messages"]):
+                return _turn("", LLMToolCall("edit", "watchlist", '{"action":"replace","symbols":["AMD"],"finish":false}'))
+            started.set()
+            await asyncio.Future()
+
+        self.llm.complete_chat_turn.side_effect = complete
+        registry = ActiveRequestRegistry()
+        bot = SimpleNamespace(
+            agent=agent, user=SimpleNamespace(id=8), _active_requests=registry,
+            _message_context_collector=SimpleNamespace(build_message_context_with_members=AsyncMock(return_value=([], [], [], []))),
+            _remember_member_objects=AsyncMock(), _depth_preferences={}, _memory_debug_enabled_users=set(),
+            _thinking_enabled_users=set(),
+        )
+        message = SimpleNamespace(
+            id=4, author=SimpleNamespace(id=1, display_name="Tester", global_name="Tester"),
+            guild=SimpleNamespace(id=2), channel=SimpleNamespace(id=3), mentions=[], reply=AsyncMock(),
+        )
+        with (patch("nycti.agent.prepare_chat_context", return_value=build_isolated_benchmark_context()),
+              patch("nycti.discord.message_pipeline._try_send_typing_once", new=AsyncMock()),
+              patch("nycti.discord.message_pipeline._send_typing_while_pending", new=AsyncMock())):
+            task = asyncio.create_task(DiscordTurn(bot, message, "save AMD and check news", perf_counter()).run())
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertTrue(registry.cancel((3, 1)))
+                await asyncio.wait_for(task, 1)
+            finally:
+                await registry.close()
+        self.assertIn("Saved your watchlist: AMD.", message.reply.await_args.args[0])
+        # A single in-memory SQLite connection cannot run the writer and this check concurrently.
+        await agent.close()
+        async with self.database.session() as session:
+            self.assertEqual((await session.get(UserSettings, 1)).market_watchlist, ["AMD"])
 
     async def test_context_failure_drains_parallel_vision(self):
         agent, _ = build_application(self.runtime)
@@ -118,8 +208,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         for call_id, symbols in (("a", '["AAA","BBB","CCC"]'), ("b", '["DDD","EEE"]')):
             call = LLMToolCall(call_id, "quote", '{"symbols":' + symbols + '}')
             outcome, = await runner.run(
-                [call], user_id=1, guild_id=None, channel_id=None, source_message_id=None,
-                run_id=run.run_id, step_index=1, permissions=run.permissions,
+                [call], scope=RequestScope(user_id=1),
             )
             run.record_outcome(outcome)
         quotes = run.evidence.quotes
@@ -128,14 +217,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     def test_source_projection_is_bounded_and_updates_after_each_batch(self):
         run = AgentRun(messages=[])
-        run.record_outcome(ToolOutcome(
+        run.record_outcome(tool_outcome(
             "1", "memory_search", "{}", ToolStatus.OK, "private", provenance=("https://private.invalid/",),
         ))
         first = run.evidence
         self.assertIs(first, run.evidence)
         self.assertFalse(first.public_sources)
         urls = tuple(f"https://example.org/{i}" for i in range(7))
-        run.record_outcome(ToolOutcome("2", "web", "{}", ToolStatus.OK, "results", provenance=urls))
+        run.record_outcome(tool_outcome("2", "web", "{}", ToolStatus.OK, "results", provenance=urls))
         self.assertIsNot(first, run.evidence)
         self.assertEqual(len(run.evidence.public_sources), 5)
         self.assertTrue(set(run.evidence.public_sources).issubset(urls))

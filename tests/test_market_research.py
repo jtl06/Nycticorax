@@ -220,6 +220,15 @@ class SingleQuoteLookupTests(unittest.IsolatedAsyncioTestCase):
         runtime.market_data_client.search_symbols.assert_awaited_once_with("aaa")
         runtime.yahoo_finance_client.get_extended_hours_quote.assert_not_awaited()
 
+    async def test_wrong_primary_or_failed_symbol_search_still_uses_matching_snapshot(self):
+        mismatch = self._runtime(primary=_primary(symbol="BBB"), snapshot=_snapshot())
+        no_search = self._runtime(primary_error=TwelveDataHTTPError("Symbol not found."), snapshot=_snapshot())
+        no_search.market_data_client.search_symbols.side_effect = TimeoutError()
+        for runtime in (mismatch, no_search):
+            result = await single_quote(runtime, symbol="AAA")
+            self.assertEqual(("yahoo",), result.providers)
+            self.assertNotIn("BBB", result.content)
+
     async def test_unexpected_provider_errors_are_not_swallowed(self) -> None:
         with self.assertRaises(RuntimeError):
             await single_quote(self._runtime(primary_error=RuntimeError("bug")), symbol="AAA")

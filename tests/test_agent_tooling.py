@@ -1,21 +1,19 @@
 import unittest
 
 from nycti.agent_trace import render_trace
+from nycti.prompts import format_available_tool_guidance
 from nycti.chat.run_state import AgentRun, AgentStep
 from nycti.chat.orchestrator_support import (
     extract_ticker_candidates,
-    format_available_tool_guidance,
     quote_verification_prompt_for_price_answer,
 )
 from nycti.chat.run_state import AnswerProfile
 from nycti.chat.tool_eligibility import (
     READ_ONLY_TOOL_NAMES,
     select_answer_plan,
-    select_eligible_tools,
 )
 from inspect import iscoroutinefunction, signature
-from nycti.chat.tools.registry import TOOL_SPECS
-from nycti.chat.tools.schemas import build_chat_tools
+from nycti.chat.tools.registry import TOOL_SPECS, build_chat_tools
 
 GUILD_TOOL_NAMES = {"reminder", "report_issue", "send_msg", "watchlist"}
 
@@ -82,11 +80,11 @@ class ToolRegistryTests(unittest.TestCase):
 
         for prompt, expected in prompts.items():
             with self.subTest(prompt=prompt):
-                eligible, _ = select_eligible_tools(
+                eligible = select_answer_plan(
                     request_text=prompt,
                     guild_id=1,
-                )
-                plan, _ = select_answer_plan(request_text=prompt, guild_id=1)
+                ).eligible_tool_names
+                plan = select_answer_plan(request_text=prompt, guild_id=1)
                 self.assertEqual(
                     set(READ_ONLY_TOOL_NAMES) | GUILD_TOOL_NAMES,
                     eligible,
@@ -94,14 +92,14 @@ class ToolRegistryTests(unittest.TestCase):
                 self.assertEqual(expected, set(plan.promoted_tool_names))
 
     def test_action_proposal_tools_are_language_agnostic_and_guild_gated(self) -> None:
-        ordinary, _ = select_eligible_tools(
+        ordinary = select_answer_plan(
             request_text="How was your day?",
             guild_id=1,
-        )
-        direct_message, _ = select_eligible_tools(
+        ).eligible_tool_names
+        direct_message = select_answer_plan(
             request_text="Remind me tomorrow",
             guild_id=None,
-        )
+        ).eligible_tool_names
 
         self.assertTrue(GUILD_TOOL_NAMES.issubset(ordinary))
         self.assertTrue(GUILD_TOOL_NAMES.isdisjoint(direct_message))
@@ -121,120 +119,49 @@ class ToolRegistryTests(unittest.TestCase):
         for name, request_text, context_text in cases:
             with self.subTest(case=name):
                 options = {} if context_text is None else {"context_text": context_text}
-                plan, _ = select_answer_plan(request_text=request_text, guild_id=1, **options)
+                plan = select_answer_plan(request_text=request_text, guild_id=1, **options)
 
                 self.assertEqual((), plan.promoted_tool_names)
 
-    def test_tool_guidance_allows_natural_response_feedback(self) -> None:
-        guidance = format_available_tool_guidance(available_tool_names={"report_issue"})
+    def test_fixed_instructions_travel_with_the_tool_not_every_user_message(self):
+        rules = {
+            "report_issue": ("immediately previous", "Only the current request", "bad bot", "generic continuations"),
+            "channel_ctx": ("at most once", "human messages", "not independent verification", "clarification"),
+            "memory_search": ("supplied context", "public facts"),
+            "web": ("official", "topic=finance", "same-session", "local-language", "missing or conflicting"),
+            "quote": ("USD/JPY", "BASE/QUOTE", "never invent a symbol", "disjoint parallel calls",
+                      "failed symbols once", "market cap and shares outstanding", "people, not tickers"),
+            "market_report": ("strict sessions", "unavailable rows", "not globally", "render automatically"),
+            "watchlist": ("Only a successful receipt", "exact list", "finish=false"),
+        }
+        for name, phrases in rules.items():
+            with self.subTest(name):
+                schemas = build_chat_tools({name})
+                self.assertEqual([name], [s["function"]["name"] for s in schemas])
+                guidance = format_available_tool_guidance(available_tool_names={name})
+                for phrase in phrases:
+                    self.assertIn(phrase, schemas[0]["function"]["description"])
+                    self.assertNotIn(phrase, guidance)
 
-        self.assertIn("call report_issue once", guidance)
-        self.assertIn("Do not wait for the exact phrase 'bad bot'", guidance)
-        self.assertIn("Only the current request can trigger response feedback", guidance)
-        self.assertIn("generic continuation such as 'finish'", guidance)
+    def test_only_request_specific_scope_and_promotions_change_guidance(self):
+        symbols = ("NVDA", "AMD", "MU", "SNDK")
+        def render(names, **options):
+            return format_available_tool_guidance(available_tool_names=set(names), **options)
 
-    def test_tool_guidance_covers_volatile_company_status(self) -> None:
-        guidance = format_available_tool_guidance(
-            available_tool_names={"web", "quote"},
-            promoted_tool_names=("web", "quote"),
-        )
-
-        self.assertIn("For live/current asks", guidance)
-        self.assertIn("how did X do today", guidance)
-        self.assertIn("explicit ticker even without '$'", guidance)
-        self.assertIn("volatile company-status facts", guidance)
-        self.assertIn("IPO/public status", guidance)
-        self.assertIn("current evidence", guidance)
-        self.assertIn("model memory", guidance)
-        self.assertIn("For current price asks with a ticker-form symbol", guidance)
-        self.assertIn("what's USD/JPY?", guidance)
-        self.assertIn("Pass FX pairs as BASE/QUOTE", guidance)
-        self.assertIn("Batch all known requested symbols", guidance)
-        self.assertIn("retry only the failed symbols once", guidance)
-        self.assertIn("market-cap comparisons", guidance)
-        self.assertIn("shares-outstanding fields", guidance)
-        self.assertIn("establish breadth and cause", guidance)
-        self.assertIn("Request both in the same turn when possible", guidance)
-        self.assertIn("multiple disjoint quote calls in that same turn", guidance)
-        self.assertIn("never invent a symbol by uppercasing the company name", guidance)
-        self.assertIn("topic=finance", guidance)
-        self.assertIn("Do not generalize one company", guidance)
-        self.assertIn("one batched web request in the same turn", guidance)
-        self.assertIn("one same-session market or sector query", guidance)
-        self.assertIn("do not search again merely to force a cause", guidance)
-        self.assertIn("combined public/private valuations", guidance)
-        self.assertIn("ignore token pages", guidance)
-        self.assertIn("Discord member and speaker names are people", guidance)
-        self.assertIn("do not infer what transferred", guidance)
-        self.assertIn("requested local or non-English research", guidance)
-        self.assertIn("set country to the English country name", guidance)
-        self.assertLess(len(guidance), 3300)
-
-    def test_tool_guidance_treats_active_watchlists_as_complete_market_state(self) -> None:
-        guidance = format_available_tool_guidance(
-            available_tool_names={"quote", "web"},
-            market_watchlist_symbols=("NVDA", "AMD", "MU", "SNDK"),
-            required_quote_symbols=("NVDA", "AMD", "MU", "SNDK"),
-        )
-
-        self.assertIn("active market watchlist is: NVDA, AMD, MU, SNDK", guidance)
-        self.assertIn("obvious spelling variant", guidance)
-        self.assertIn("complete active watchlist", guidance)
-        self.assertIn("Do not silently drop one", guidance)
-
-    def test_tool_guidance_fetches_missing_social_context(self) -> None:
-        guidance = format_available_tool_guidance(
-            available_tool_names={"channel_ctx", "web"},
-            promoted_tool_names=("channel_ctx",),
-        )
-
-        self.assertIn("specific missing conversation", guidance)
-        self.assertIn("Ask one narrow clarification", guidance)
-        self.assertIn("treat human messages as the source", guidance)
-        self.assertIn("prior Nycti paraphrase is not proof", guidance)
-        self.assertIn("at most once", guidance)
-
-    def test_tool_guidance_only_includes_relevant_sections(self) -> None:
-        guidance = format_available_tool_guidance(available_tool_names={"calc"})
-
-        self.assertNotIn("current price", guidance)
-        self.assertNotIn("investor-relations", guidance)
-        self.assertLess(len(guidance), 500)
-
-    def test_all_safe_tools_without_promotions_keep_guidance_compact(self) -> None:
-        guidance = format_available_tool_guidance(
-            available_tool_names=set(READ_ONLY_TOOL_NAMES),
-        )
-
-        self.assertIn("Available tools this turn", guidance)
-        self.assertNotIn("For current price asks", guidance)
-        self.assertNotIn("use channel_ctx before inferring", guidance)
-        self.assertIn("Use memory_search only for missing", guidance)
-        self.assertIn("Supplied human messages support an attributed conversational answer", guidance)
-        self.assertIn("not independent public verification", guidance)
-        self.assertIn("excerpts omit a needed fact", guidance)
-        self.assertIn("Answer when the supplied information covers the request", guidance)
-        self.assertIn("speaker names are people, not tickers", guidance)
-        self.assertLess(len(guidance), 1300)
-
-    def test_promotion_guidance_prefers_smallest_sufficient_tool_set(self) -> None:
-        guidance = format_available_tool_guidance(
-            available_tool_names={"deep_research", "web"},
-            promoted_tool_names=("web",),
-        )
-
-        self.assertIn("Other available tools remain callable", guidance)
-        self.assertIn("smallest promoted tool or combination", guidance)
-
-    def test_deep_guidance_does_not_force_a_tool_sequence(self) -> None:
-        guidance = format_available_tool_guidance(
-            available_tool_names={"deep_research", "web"},
-            answer_profile=AnswerProfile.DEEP,
-            promoted_tool_names=("deep_research",),
-        )
-
-        self.assertIn("not a required tool sequence", guidance)
-        self.assertIn("Use direct tools in parallel", guidance)
+        base = render(READ_ONLY_TOOL_NAMES)
+        self.assertLess(len(base), 300)
+        self.assertEqual(base, render({"calc"}, market_watchlist_symbols=symbols, promoted_tool_names=("web",)))
+        self.assertEqual(base, render(TOOL_SPECS))
+        hints = render({"web"}, promoted_tool_names=("quote", "web"), answer_profile=AnswerProfile.DEEP)
+        self.assertIn("nonbinding hint): web", hints)
+        self.assertNotIn("quote", hints)
+        self.assertIn("not a required tool sequence", hints)
+        for tool in ("market_report", "quote"):
+            scoped = render({tool}, market_watchlist_symbols=symbols, required_quote_symbols=symbols)
+            self.assertIn("complete active watchlist: NVDA, AMD, MU, SNDK", scoped)
+            self.assertEqual(1, scoped.count("SNDK"))
+            self.assertIn("unavailable", scoped)
+            self.assertLess(len(scoped), 400)
 
     def test_quote_recovery_covers_terse_stock_now_without_affecting_earnings(self) -> None:
         prompt = quote_verification_prompt_for_price_answer(

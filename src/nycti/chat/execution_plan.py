@@ -5,26 +5,55 @@ from dataclasses import dataclass, replace
 import json
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import AgentBudget, AgentOutputBudget, AgentPermissions, AnswerPlan, AnswerProfile
+from nycti.chat.run_state import AgentBudget, AgentOutputBudget, AnswerPlan, AnswerProfile, EvidenceMode, RequestScope
 from nycti.chat.tool_eligibility import select_answer_plan
 from nycti.llm.responses_adapter import should_use_responses_api
+from nycti.prompts import format_available_tool_guidance
 
 if TYPE_CHECKING:
     from nycti.config import Settings
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class Conversation:
+    """Fully prepared input. No provider, Discord client or database handle crosses this boundary."""
+
+    scope: RequestScope
+    chat_model: str
+    messages: list[dict[str, object]]
+    request_text: str
+    request_context_text: str = ""
+    market_watchlist_symbols: tuple[str, ...] = ()
+    required_quote_symbols: tuple[str, ...] = ()
+    depth_override: AnswerProfile | str | None = None
+    request_started_at: float | None = None
+    evidence_mode: EvidenceMode = EvidenceMode.INTERNAL
+    tool_allowlist: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ExecutionPlan:
     model: str
     answer: AnswerPlan
-    permissions: AgentPermissions
     output: AgentOutputBudget
+
+    def initial_messages(self, request: Conversation) -> list[dict[str, object]]:
+        messages = list(request.messages)
+        if self.answer.eligible_tool_names:
+            guidance = format_available_tool_guidance(
+                available_tool_names=set(self.answer.eligible_tool_names), answer_profile=self.answer.profile,
+                promoted_tool_names=self.answer.promoted_tool_names,
+                market_watchlist_symbols=request.market_watchlist_symbols,
+                required_quote_symbols=request.required_quote_symbols,
+            )
+            messages.append({"role": "user", "content": guidance})
+        return messages
 
     def record(self, metrics: dict[str, int | str], schemas: list[dict[str, object]]) -> None:
         """Record the initial exposure, before a tool session can spend its budget."""
         plan, budget = self.answer, self.output
         metrics.update(
-            _diagnostic_tool_schemas_json=json.dumps(schemas, ensure_ascii=True, indent=2, sort_keys=True),
+            _diagnostic_tool_schemas_json=json.dumps(schemas, sort_keys=True),
             chat_model=self.model,
             answer_profile=str(plan.profile),
             answer_profile_reason=plan.selection_reason,
@@ -42,20 +71,15 @@ class ExecutionPlan:
 
 
 def resolve_execution_plan(
-    settings: Settings, *, request_text: str, context_text: str, guild_id: int | None,
-    channel_id: int | None, source_message_id: int | None, default_budget: AgentBudget,
-    depth_override: AnswerProfile | str | None, default_model: str, provider_name: str,
-    tool_runner: object, tool_allowlist: frozenset[str] | None,
+    settings: Settings, request: Conversation, *, default_budget: AgentBudget, provider_name: str,
+    available: frozenset[str],
 ) -> ExecutionPlan:
-    answer, permissions = select_answer_plan(
-        request_text=request_text, context_text=context_text, guild_id=guild_id,
-        default_budget=default_budget, depth_override=depth_override,
+    answer = select_answer_plan(
+        request_text=request.request_text, guild_id=request.scope.guild_id,
+        default_budget=default_budget, depth_override=request.depth_override,
     )
-    answer = constrain_answer_plan_to_runtime(
-        answer, tool_runner, guild_id=guild_id, channel_id=channel_id,
-        source_message_id=source_message_id, tool_allowlist=tool_allowlist,
-    )
-    model = default_model
+    answer = constrain_answer_plan_to_runtime(answer, available, tool_allowlist=request.tool_allowlist)
+    model = request.chat_model
     if answer.profile == AnswerProfile.QUICK:
         model = getattr(settings, "openai_quick_model", None) or model
     elif answer.profile == AnswerProfile.DEEP:
@@ -64,20 +88,14 @@ def resolve_execution_plan(
     if should_use_responses_api(provider_name=provider_name, model=model):
         effort = answer.reasoning_effort_override or getattr(settings, "openai_reasoning_effort", None)
     output = agent_output_budget(settings, answer.profile, hidden_reasoning_effort=effort)
-    return ExecutionPlan(model, answer, permissions, output)
+    return ExecutionPlan(model, answer, output)
 
 
 def constrain_answer_plan_to_runtime(
-    answer_plan: AnswerPlan, tool_runner: object, *, guild_id: int | None, channel_id: int | None,
-    source_message_id: int | None, tool_allowlist: frozenset[str] | None = None,
+    answer_plan: AnswerPlan, available: frozenset[str], *, tool_allowlist: frozenset[str] | None = None,
 ) -> AnswerPlan:
-    availability = getattr(getattr(tool_runner, "executor", None), "available_tool_names", None)
-    eligible = answer_plan.eligible_tool_names
-    unavailable: tuple[str, ...] = ()
-    if callable(availability):
-        available = availability(guild_id=guild_id, channel_id=channel_id, source_message_id=source_message_id)
-        eligible = eligible.intersection(available)
-        unavailable = tuple(name for name in answer_plan.promoted_tool_names if name not in available)
+    eligible = answer_plan.eligible_tool_names.intersection(available)
+    unavailable = tuple(name for name in answer_plan.promoted_tool_names if name not in available)
     # A deliberate follow-up restriction is not a missing provider capability.
     if tool_allowlist is not None:
         eligible = eligible.intersection(tool_allowlist)

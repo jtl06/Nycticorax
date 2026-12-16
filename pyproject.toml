@@ -5,15 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nycti"
 version = "0.1.0"
-description = "Nycti: a low-cost Discord AI bot MVP with selective long-term memory."
+description = "Nycti: a Discord assistant with bounded tool use and selective memory."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "discord.py>=2.4.0,<3.0.0",
   "openai>=1.109.1,<2.0.0",
   "httpx>=0.27,<1",
-  "SQLAlchemy>=2.0.36,<3.0.0",
-  "psycopg[binary]>=3.2.3,<4.0.0",
+  "SQLAlchemy>=2.0.38,<3.0.0",
   "aiosqlite>=0.20.0,<1.0.0",
   "certifi>=2024.8.30,<2028.0.0",
   "python-dotenv>=1.0.1,<2.0.0",
@@ -23,13 +22,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-backup = ["boto3>=1.35,<2"]
-browser = [
-  "playwright>=1.52.0,<2.0.0",
-]
 dev = [
   "mypy>=1.11.0,<2.0.0",
-  "playwright>=1.52.0,<2.0.0",
   "pytest>=9.0.0,<10.0.0",
   "ruff>=0.9.0,<1.0.0",
 ]
@@ -44,7 +38,7 @@ where = ["src"]
 nycti = ["prompt.md", "changelog.md", "assets/*.png", "assets/*.md"]
 
 [tool.setuptools.data-files]
-"share/nycti/benchmarks" = ["benchmarks/live_cases.json"]
+"share/nycti/benchmarks" = ["benchmarks/live_cases.json", "benchmarks/routing_cases.json"]
 "share/nycti/benchmarks/assets" = ["benchmarks/assets/powerball-ocr.jpg"]
 
 [tool.pytest.ini_options]

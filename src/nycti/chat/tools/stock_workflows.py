@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from nycti.chat.run_state import ToolExecutionResult, ToolStatus
+from nycti.chat.run_state import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS, WatchlistError, apply_watchlist_action
 from nycti.market_data import build_market_report
 from nycti.market_reports import render_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
-from nycti.market_receipts import RECEIPT_KEY, report_receipt
+from nycti.market_models import MarketAnalysis, MarketReceipt, MarketReport
 
 WATCHLIST_ACTIONS = ("get", "add", "remove", "replace", "reset")
 MARKET_SESSIONS = ("latest", "regular", "pre", "post", "overnight")
@@ -103,7 +103,7 @@ parse_market_report = MarketReportArguments.parse
 parse_watchlist = WatchlistArguments.parse
 
 
-async def watchlist(runtime, payload: WatchlistArguments, context) -> ToolExecutionResult:
+async def watchlist(runtime, payload: WatchlistArguments, context: RequestScope) -> ToolExecutionResult:
     # Owner identity comes only from the authenticated request, never tool arguments.
     async with runtime.database.session() as session:
         try:
@@ -113,22 +113,27 @@ async def watchlist(runtime, payload: WatchlistArguments, context) -> ToolExecut
             )
         except WatchlistError as exc:
             return ToolExecutionResult(str(exc), ToolStatus.ERROR)
+        symbols = watchlist.symbols
+        verb = "Your watchlist" if payload.action == "get" else "Saved your watchlist"
+        reply = f"{verb}: {', '.join(symbols) if symbols else '(empty)'}."
+        result = ToolExecutionResult(
+            reply, ToolStatus.OK,
+            metrics={"watchlist_symbol_count": len(symbols), "watchlist_action": payload.action},
+            direct_reply=reply, terminal=payload.finish,
+        )
         if payload.action != "get":
-            await session.commit()
-    symbols = watchlist.symbols
-    verb = "Your watchlist" if payload.action == "get" else "Saved your watchlist"
-    reply = f"{verb}: {', '.join(symbols) if symbols else '(empty)'}."
-    return ToolExecutionResult(
-        reply, ToolStatus.OK,
-        metrics={"watchlist_symbol_count": len(symbols), "watchlist_action": payload.action},
-        direct_reply=reply,
-        terminal=payload.finish,
-    )
+            await context.writes.commit(
+                session.commit(), result,
+                unverified="I couldn't verify the last watchlist change. Check your watchlist before retrying.",
+            )
+        return result
 
 
-async def market_report(runtime, payload: MarketReportArguments, context) -> ToolExecutionResult:
+async def market_report(runtime, payload: MarketReportArguments, context: RequestScope) -> ToolExecutionResult:
     symbols = payload.symbols
-    if not symbols:
+    if not symbols and context.isolated is not None:
+        symbols = context.isolated.watchlist
+    elif not symbols:
         async with runtime.database.session() as session:
             watchlist = await runtime.memory_service.get_active_market_watchlist(
                 session, user_id=context.user_id, guild_id=context.guild_id,
@@ -139,13 +144,17 @@ async def market_report(runtime, payload: MarketReportArguments, context) -> Too
         return ToolExecutionResult(reply, ToolStatus.EMPTY, direct_reply=reply, terminal=payload.finish)
     if payload.view != "quotes" and len(symbols) > ANALYSIS_MAX_SYMBOLS:
         return ToolExecutionResult("Analysis supports at most 20 symbols. Select a smaller basket.", ToolStatus.ERROR)
+    report: MarketReport | MarketAnalysis
     if payload.view == "quotes":
         report = await build_market_report(
             symbols, requested_session=payload.session,
-            primary=runtime.market_data_client, yahoo=runtime.yahoo_finance_client,
+            primary=runtime.market_data_client, yahoo=runtime.yahoo_finance_client, now=context.as_of,
         )
     else:
-        report = await build_market_analysis(symbols, view=payload.view, period=payload.period, executor=runtime)
+        report = await build_market_analysis(
+            symbols, view=payload.view, period=payload.period,
+            primary=runtime.market_data_client, yahoo=runtime.yahoo_finance_client, now=context.as_of,
+        )
     reply = render_market_report(report)
     evidence = render_market_report(report, include_timestamps=True)
     if not report.success_count and payload.view == "quotes":
@@ -165,9 +174,9 @@ async def market_report(runtime, payload: MarketReportArguments, context) -> Too
             "market_report_unavailable_count": len(symbols) - report.success_count,
             **({"stock_quote_symbols": ", ".join(symbols),
                 "stock_quote_success_symbol_count": report.success_count} if payload.view == "quotes" else {}),
-            **({RECEIPT_KEY: report_receipt(report, display=payload.display if payload.view == "quotes" else "text")}
-               if report.success_count else {}),
         },
+        report=MarketReceipt(report, payload.display if payload.view == "quotes" else "text")
+        if report.success_count else None,
         direct_reply=reply if report.success_count else "",
         terminal=payload.finish and bool(report.success_count),
     )

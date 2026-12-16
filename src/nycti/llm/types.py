@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Protocol, TypedDict, Unpack
 
 from nycti.llm.tool_calls import LLMToolCall
 
@@ -26,10 +27,50 @@ class LLMResult:
     usage: LLMUsage
 
 
+class TurnOptions(TypedDict):
+    model: str
+    feature: str
+    messages: list[dict[str, object]]
+    max_tokens: int
+    temperature: float
+    tools: list[dict[str, object]] | None
+    use_native_tools: bool
+    reasoning_effort_override: str | None
+    request_timeout_seconds: float | None
+    request_max_retries: int | None
+
+class ChatModel(Protocol):
+    """One conversation's model, independent of transport and provider selection."""
+
+    async def complete_chat_turn(self, **options: Unpack[TurnOptions]) -> LLMChatTurn: ...
+
+
+class TextModel(Protocol):
+    """Background features request a text completion, not a specific provider or SDK."""
+
+    async def complete_chat(
+        self, *, model: str, feature: str, messages: list[dict[str, object]], max_tokens: int, temperature: float,
+        reasoning_effort_override: str | None = None, request_timeout_seconds: float | None = None,
+        request_max_retries: int | None = None,
+    ) -> LLMResult: ...
+
+
 @dataclass(slots=True)
 class EmbeddingResult:
-    embedding: list[float]
+    embeddings: list[list[float]]
     usage: LLMUsage
+
+    @property
+    def embedding(self) -> list[float]:
+        """A retrieval query must produce exactly one vector."""
+        vector, = self.embeddings
+        return vector
+
+
+class MemoryModel(TextModel, Protocol):
+    """Memory uses text extraction and, when enabled, a separate embedding request."""
+
+    async def create_embedding(self, *, model: str, feature: str, text: str | list[str]) -> EmbeddingResult: ...
 
 
 @dataclass(frozen=True, slots=True)

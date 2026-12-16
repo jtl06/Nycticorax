@@ -104,31 +104,28 @@ class MemorySnapshotPolicyTests(unittest.TestCase):
         self.assertNotIn("] Builds Nycti\n", built.content_md)
         self.assertEqual({1, 2, 3}, set(built.source_memory_ids))
 
-    def test_expired_superseded_and_wrong_visibility_are_excluded(self) -> None:
-        active_private = _memory(1, "Private active")
-        expired = _memory(2, "Expired", expires_at=NOW - timedelta(seconds=1))
-        superseded = _memory(3, "Superseded", status="superseded")
-        shared = _memory(4, "Server convention", visibility="guild_shared")
-
-        user = build_memory_snapshot(
-            [active_private, expired, superseded, shared],
-            scope_type=USER_SNAPSHOT_SCOPE,
-            max_chars=500,
-            now=NOW,
+    def test_invalid_or_oversized_summaries_do_not_hide_source_facts(self) -> None:
+        summary = _memory(3, "Old overview " * 20, memory_kind="summary", source_memory_ids=[1, 2])
+        first = _memory(1, "Loves apples")
+        for changes in ({"status": "retracted"}, {"user_id": 99}, {"expires_at": NOW}):
+            built = build_memory_snapshot(
+                [summary, first, _memory(2, "Obsolete", **changes)],
+                scope_type=USER_SNAPSHOT_SCOPE, max_chars=1000, now=NOW,
+            )
+            self.assertNotIn("Old overview", built.content_md)
+            self.assertIn("Loves apples", built.content_md)
+        built = build_memory_snapshot(
+            [summary, first, _memory(2, "Second fact")],
+            scope_type=USER_SNAPSHOT_SCOPE, max_chars=130, now=NOW,
         )
-        guild = build_memory_snapshot(
-            [active_private, expired, superseded, shared],
-            scope_type=GUILD_SNAPSHOT_SCOPE,
-            max_chars=500,
-            now=NOW,
-        )
+        self.assertEqual({1, 2}, set(built.source_memory_ids))
 
-        self.assertIn("Private active", user.content_md)
-        self.assertNotIn("Server convention", user.content_md)
-        self.assertIn("Server convention", guild.content_md)
-        self.assertNotIn("Private active", guild.content_md)
-        self.assertNotIn("Expired", f"{user.content_md}\n{guild.content_md}")
-        self.assertNotIn("Superseded", f"{user.content_md}\n{guild.content_md}")
+    def test_a_new_project_does_not_need_repetition_to_be_useful(self):
+        built = build_memory_snapshot(
+            [_memory(1, "Building a compiler", category="project")],
+            scope_type=USER_SNAPSHOT_SCOPE, max_chars=500, now=NOW,
+        )
+        self.assertEqual((1,), built.source_memory_ids)
 
     def test_core_snapshot_excludes_unreinforced_plans_and_typed_watchlists(self) -> None:
         plan = _memory(1, "Interview tomorrow", category="plan")

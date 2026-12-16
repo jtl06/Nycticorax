@@ -12,13 +12,13 @@ from nycti.chat.orchestrator_support import increment_metric
 from nycti.chat.run_state import AgentRun, AnswerProfile, CorrectionKind, EvidenceMode
 
 if TYPE_CHECKING:
-    from nycti.llm.client import LLMChatTurn
+    from nycti.llm.types import LLMChatTurn
 
 Metrics = dict[str, int | str] | None
 _BROAD_QUOTE_COVERAGE_MIN = 8
 
 
-def append_evidence_guidance(run: AgentRun, *, metrics: Metrics, request_text: str = "") -> None:
+def append_evidence_guidance(run: AgentRun, *, metrics: Metrics) -> None:
     """Replace the single refreshable guidance message with the current bounded ledger view."""
     ledger = run.evidence
     _record_ledger_metrics(ledger, metrics)
@@ -40,67 +40,35 @@ def append_evidence_guidance(run: AgentRun, *, metrics: Metrics, request_text: s
 
 def _decision_lines(run: AgentRun, ledger: EvidenceLedger, tool_names: set[str]) -> list[str]:
     lines = [
-        "Tool-result decision: if the successful results cover the request, answer now. Call another tool only "
-        "for a concrete unanswered requirement; do not broadly re-verify a successful specialized result."
+        "Tool-result decision: if the successful results cover the request, answer now. "
+        "Call another tool only for a concrete gap, failure or conflict."
     ]
     if "deep_research" in tool_names:
-        lines.append(
-            "When deep_research supplies the requested facts or comparison for every named subject, answer "
-            "immediately from that result. Do not call web or url_extract merely to recheck, broaden, identify, "
-            "or independently confirm the same facts; deep_research already performed search, extraction, and "
-            "reduction. Call another tool only when a specific user-requested fact is absent or the result "
-            "explicitly reports a failure or conflict."
-        )
+        lines.append("Use deep_research directly; do not repeat web or url_extract just to recheck it.")
     if "annual_perf" in tool_names:
-        lines.append(
-            "annual_perf is sufficient for requested calendar-year returns and distributions unless a field is missing."
-        )
+        lines.append("annual_perf is sufficient for calendar-year returns and distributions.")
     plan = run.answer_plan
-    if (
-        "web" in tool_names and "quote" not in run.successful_tools
-        and plan is not None and "quote" in plan.eligible_tool_names
-    ):
-        lines.append(
-            "For a remaining price or valuation requirement with a plausible ticker, call quote next. "
-            "A search-result URL is not a user-supplied page request. Do not call url_extract merely "
-            "to reconfirm a listing before trying the quote tool."
-        )
-    if "quote" in tool_names:
-        quotes = ledger.quotes
-        if quotes.valuations >= 2:
-            lines.append(
-                "For a requested valuation comparison, use the returned market caps/share counts with their stated "
-                "timestamps and price basis, not intraday ranking headlines. Availability does not imply identical "
-                "timestamps or an extended-hours valuation."
-            )
-        if quotes.largest_batch >= _BROAD_QUOTE_COVERAGE_MIN:
-            lines.append(
-                f"A quote batch returned data for {quotes.largest_batch} instruments. If those instruments cover the "
-                "requested sector or universe, synthesize the snapshot now. Do not call calc merely to rank, compare, "
-                "or format the returned moves, and request more quotes only for a concrete missing instrument "
-                "required by the user."
-            )
-        lines.append(
-            "Use each quote's timestamp and market-state/session fields to distinguish regular, premarket, "
-            "after-hours, and unavailable data. Do not describe an instrument as live when its result lacks "
-            "current-session evidence. For a current report, lead with the latest supported session, not an earlier "
-            "close copied from chat. Preserve an explicit historical/closing request. Separate extended-hours "
-            "change vs regular close from regular-session change vs previous close; neither is a rolling 24h return. "
-            "If newer-session data is missing, say so instead of claiming the close is current."
-        )
-        if quotes.largest_batch and quotes.timestamped < quotes.largest_batch:
-            lines.append(
-                f"Only {quotes.timestamped} of {quotes.largest_batch} successful quote results include an explicit "
-                "timestamp; label the remaining coverage as unavailable or unverified rather than current."
-            )
-        if "web" in tool_names:
-            lines.append(
-                "For a current single-company move, a successful company-news search that surfaces no specific "
-                "event is itself useful evidence when paired with the quote and same-session market context. State "
-                "that no company-specific catalyst surfaced and give the supported broader context; do not call web "
-                "again just to manufacture a more specific cause. Search again only if the first result failed, used "
-                "the wrong company/date, or conflicts with another result."
-            )
+    if "quote" not in tool_names:
+        if ("web" in tool_names and plan and "quote" in plan.eligible_tool_names
+                and "quote" not in run.successful_tools):
+            lines.append("For a missing price or valuation with a plausible ticker, call quote next. "
+                         "A search-result URL alone is not a reason to call url_extract.")
+        return lines
+
+    quotes = ledger.quotes
+    lines.append(
+        "Respect historical requests; otherwise use the latest supported session, never a stale close as live. "
+        "Distinguish extended vs close from regular vs previous close; neither is a rolling 24h return."
+    )
+    if quotes.valuations >= 2:
+        lines.append("Compare market caps/share counts on their stated price basis and timestamps, not ranking headlines.")
+    if quotes.largest_batch >= _BROAD_QUOTE_COVERAGE_MIN:
+        lines.append(f"Batch: data for {quotes.largest_batch} instruments. Summarize if sufficient; no calc just to rank.")
+    if quotes.timestamped < quotes.largest_batch:
+        lines.append(f"Only {quotes.timestamped} of {quotes.largest_batch} are timestamped; label the rest unverified.")
+    if "web" in tool_names:
+        lines.append("If a relevant news search found no specific catalyst, say so and explain supported market "
+                     "context. Do not repeat the search unless failed, conflicting or wrong company/date.")
     return lines
 
 
@@ -112,18 +80,19 @@ def request_answer_repair(
     request_text: str = "",
     required_quote_symbols: tuple[str, ...] = (),
     available_tool_names: set[str] | None = None,
-    quote_verification_prompt: str = "",
+    quote_verification_prompt: str | None = None,
 ) -> bool:
     """Collect all draft defects before spending the single answer-repair turn."""
     defects: list[tuple[str, str]] = []  # (requirement, metric counter)
     if quote_verification_prompt:
         defects.append((quote_verification_prompt, "quote_verification_correction_count"))
 
-    rendered_report = any(outcome.tool_name == "market_report" and outcome.direct_reply for outcome in run.outcomes)
+    rendered_report = any(outcome.call.name == "market_report" and outcome.result.direct_reply for outcome in run.outcomes)
     required = () if rendered_report else tuple(dict.fromkeys(symbol.upper() for symbol in required_quote_symbols))
     ledger = run.evidence
     missing_quotes = tuple(symbol for symbol in required if symbol not in ledger.quotes.attempted)
-    if missing_quotes and "quote" in (available_tool_names or set()):
+    fetch_quotes = bool(missing_quotes and available_tool_names and "quote" in available_tool_names)
+    if fetch_quotes:
         defects.append((
             "Quote only the missing required symbols: " + ", ".join(missing_quotes)
             + ". Use disjoint parallel calls if needed, then cover the whole requested set.",
@@ -149,8 +118,8 @@ def request_answer_repair(
             defects.append((
                 "Revise the answer once to satisfy the evidence contract (" + audit.repair_problems()
                 + "). Cite supporting IDs exactly as `[E-…]`, use no URL outside the ledger, "
-                "and state uncertainty where the evidence is insufficient. Do not call more tools.\n\n"
-                + ledger.render_model_guidance(),
+                "and state uncertainty where the evidence is insufficient."
+                + ("" if run.evidence_guidance_message else "\n\n" + ledger.render_model_guidance()),
                 "evidence_repair_count",
             ))
 
@@ -161,8 +130,9 @@ def request_answer_repair(
         "role": "user",
         "content": (
             "Revise this draft once to address the following requirements together. "
-            "Use existing results; call tools only for missing evidence.\n"
-            + "\n".join(f"- {requirement}" for requirement, _ in defects)
+            + ("Call tools only for missing evidence." if fetch_quotes or quote_verification_prompt
+               else "Use existing results. Do not call more tools.")
+            + "\n" + "\n".join(f"- {requirement}" for requirement, _ in defects)
         ),
     })
     increment_metric(metrics, "answer_repair_count")
@@ -186,9 +156,11 @@ def prepare_answer_for_delivery(run: AgentRun, answer: str, *, metrics: Metrics)
             increment_metric(metrics, "evidence_sanitized_answer_count")
         if cited and (sources := ledger.delivery_source_list(audit, safe)):
             safe = f"{safe.rstrip()}\n\n{sources}"
-    safe = append_authoritative_action_cards(safe, run.outcomes)
+    safe = append_authoritative_action_cards(
+        safe, (o.result.proposal for o in run.outcomes if o.result.proposal is not None),
+    )
     # Mixed research/report turns still deliver the exact server-rendered rows.
-    blocks = [outcome.direct_reply for outcome in run.outcomes if outcome.direct_reply]
+    blocks = [outcome.result.direct_reply for outcome in run.outcomes if outcome.result.direct_reply]
     return "\n\n".join([*dict.fromkeys(blocks), safe]).strip() if blocks else safe
 
 

@@ -8,6 +8,7 @@ import logging
 from typing import Any, NotRequired, TypedDict, Unpack
 
 from nycti.background_worker import BoundedBackgroundWorker
+from nycti.llm.provider_policy import is_transient_provider_error
 from nycti.memory.filtering import should_skip_memory_extraction
 
 LOGGER = logging.getLogger(__name__)
@@ -104,8 +105,6 @@ class BackgroundMemoryWriter:
             async with entry.lock:
                 await self._write(job)
         except Exception as exc:  # pragma: no cover - defensive background path
-            from nycti.llm.client import is_transient_provider_error
-
             if is_transient_provider_error(exc):
                 detail = " ".join(str(exc).split())[:240]
                 LOGGER.warning("Memory extraction skipped after transient provider failure: %s", detail)
@@ -133,9 +132,11 @@ class BackgroundMemoryWriter:
             await session.commit()
             return result
 
-    async def _store_all(self, session: Any, job: MemoryWriteJob, candidates: list[Any]) -> list[tuple[int | None, Any]]:
-        """Store each candidate; returns (id-needing-embedding or None, candidate) per stored row."""
-        stored: list[tuple[int | None, Any]] = []
+    async def _store_all(
+        self, session: Any, job: MemoryWriteJob, candidates: list[Any],
+    ) -> tuple[int, dict[int, str]]:
+        stored = 0
+        pending: dict[int, str] = {}
         for candidate in candidates:
             memory = await self.memory_service.store_memory_candidate(
                 session,
@@ -146,35 +147,35 @@ class BackgroundMemoryWriter:
                 candidate=candidate,
             )
             if memory is not None:
-                needs_embedding = candidate.summary.strip() and memory.embedding is None
-                stored.append((int(memory.id) if needs_embedding else None, candidate))
-        return stored
+                stored += 1
+                if candidate.summary.strip() and memory.embedding is None:
+                    pending[int(memory.id)] = candidate.summary
+        return stored, pending
 
     async def _write(self, job: MemoryWriteJob) -> None:
         service, user_id, guild_id = self.memory_service, job["user_id"], job["guild_id"]
         correction = job.get("correction_context", False)
-        if not await self._tx(job, service.is_enabled, user_id):
+        keys = await self._tx(
+            job, service.extraction_keys, user_id=user_id, guild_id=guild_id, message=job["current_message"],
+        )
+        if keys is None:
             return
         candidates, extraction = await service.generate_memory_candidates(
             current_message=job["current_message"],
             recent_context=job["recent_context"],
-            correction_context=correction,
+            correction_context=correction, known_keys=keys,
         )
-        stored = await self._tx(job, self._store_all, job, candidates, usage=extraction)
-
+        stored, pending = await self._tx(job, self._store_all, job, candidates, usage=extraction)
         embedded = 0
-        for memory_id, candidate in stored:
-            if memory_id is None:
-                continue
-            target = dict(memory_id=memory_id, user_id=user_id, expected_summary=candidate.summary)
-            if not await self._tx(job, service.memory_embedding_target_is_current, **target):
-                continue
-            embedding = await service.generate_memory_storage_embedding(candidate.summary)
-            if embedding is not None:
-                attached = await self._tx(
-                    job, service.attach_memory_embedding, embedding=embedding.embedding, usage=embedding, **target
-                )
-                embedded += int(bool(attached))
+        if pending and service.embedding_model:
+            targets = await self._tx(job, service.embedding_targets, user_id=user_id, expected=pending)
+            if targets:
+                batch = await service.generate_memory_storage_embeddings(list(targets.values()))
+                if batch is not None:
+                    embedded = await self._tx(
+                        job, service.attach_memory_embeddings, user_id=user_id, targets=targets,
+                        embeddings=batch.embeddings, usage=batch,
+                    )
 
         consolidated = False
         if stored:
@@ -189,19 +190,14 @@ class BackgroundMemoryWriter:
                         job, service.consolidation.apply, plan=plan, decision=decision, usage=result,
                     )
                     consolidated = summary is not None
-            await self._tx(
-                job, service.rebuild_memory_snapshots,
-                user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
-            )
 
         LOGGER.info(
             "Memory outcome message=%s correction=%s candidates=%s stored=%s embedded=%s "
-            "consolidation_applied=%s snapshots_refreshed=%s.",
+            "consolidation_applied=%s.",
             job["source_message_id"],
             correction,
             len(candidates),
-            len(stored),
+            stored,
             embedded,
             consolidated,
-            bool(stored),
         )

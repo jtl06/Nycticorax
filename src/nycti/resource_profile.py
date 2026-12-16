@@ -99,7 +99,7 @@ def collect_resource_profile(bot: Any) -> dict[str, object]:
         "uptime_seconds": round((now - bot.started_at_utc).total_seconds()),
         "process": process, "container": container,
         "runtime": runtime_counters(), "native_allocator": allocator_counters(),
-        "loaded_modules": {name: name in sys.modules for name in ("numpy", "networkx", "playwright.async_api")},
+        "loaded_modules": {name: name in sys.modules for name in ("numpy", "networkx")},
         "gc_counts": gc.get_count(),
         "active_requests": len(bot._active_requests),
         "discord_cache": {
@@ -131,13 +131,14 @@ class ResourceProfiler:
         self.last_sampled = now
         started = time.perf_counter()
         profile = collect_resource_profile(self.bot)
-        profile["allocation_tracing"] = self.allocations.status()
+        tracing = self.allocations.status()
+        profile["allocation_tracing"] = tracing
         queues = profile.get("queues", {})
         sample = {
             "monotonic_seconds": now, "timestamp_utc": profile.get("timestamp_utc"),
-            "tracing": profile["allocation_tracing"]["active"],
-            "tracing_seen": profile["allocation_tracing"].get("has_traced", profile["allocation_tracing"]["active"]),
-            "idle": profile.get("active_requests") == 0 and bool(queues) and all(
+            "tracing": tracing["active"],
+            "tracing_seen": tracing.get("has_traced", tracing["active"]),
+            "idle": profile.get("active_requests") == 0 and isinstance(queues, dict) and bool(queues) and all(
                 not item.get("active", True) and item.get("pending") == 0 for item in queues.values()
             ),
         }
@@ -153,7 +154,10 @@ class ResourceProfiler:
             ("runtime", "file_descriptors", "file_descriptors"),
             ("native_allocator", "free_bytes", "allocator_free_bytes"),
         ):
-            value = profile.get(source, {}).get(key)
+            counters = profile.get(source)
+            if not isinstance(counters, dict):
+                continue
+            value = counters.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 sample[output] = value
         sample["capture_ms"] = round((time.perf_counter() - started) * 1000, 3)

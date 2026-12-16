@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from nycti.formatting import parse_json_object_payload
 from nycti.chat.tools.market_pages import market_page_url
 from nycti.chat.tools.schemas import ToolInput, argument
 
@@ -19,22 +18,8 @@ MAX_ANNUAL_SYMBOLS = 5
 CONTEXT_MODES = ("raw", "summary")
 
 
-def parse_tool_query_list_arguments(
-    arguments: str,
-    *,
-    field: str = "query",
-    alternate_field: str = "queries",
-    max_items: int = MAX_WEB_QUERIES,
-) -> list[str] | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    return _query_list(payload, field=field, alternate_field=alternate_field, max_items=max_items)
-
-
-def _query_list(payload: dict[str, object], *, field: str = "query",
-                alternate_field: str = "queries", max_items: int = MAX_WEB_QUERIES) -> list[str] | None:
-    queries = _argument_values(payload, field, alternate_field)
+def _query_list(payload: dict[str, object]) -> list[str] | None:
+    queries = _argument_values(payload, "query", "queries")
     normalized: list[str] = []
     seen: set[str] = set()
     for query in queries:
@@ -44,28 +29,14 @@ def _query_list(payload: dict[str, object], *, field: str = "query",
             continue
         seen.add(key)
         normalized.append(cleaned)
-        if len(normalized) >= max_items:
+        if len(normalized) >= MAX_WEB_QUERIES:
             break
     return normalized or None
 
 
-def parse_tool_symbol_list_arguments(
-    arguments: str,
-    *,
-    field: str = "symbol",
-    alternate_field: str = "symbols",
-    max_items: int = MAX_QUOTE_SYMBOLS,
-) -> list[str] | None:
-    payload = parse_json_object_payload(arguments)
-    if payload is None:
-        return None
-    return _symbol_list(payload, field=field, alternate_field=alternate_field, max_items=max_items)
-
-
-def _symbol_list(payload: dict[str, object], *, field: str = "symbol",
-                 alternate_field: str = "symbols", max_items: int = MAX_QUOTE_SYMBOLS) -> list[str] | None:
+def _symbol_list(payload: dict[str, object], *, max_items: int = MAX_QUOTE_SYMBOLS) -> list[str] | None:
     symbols: dict[str, None] = {}
-    for value in _argument_values(payload, field, alternate_field):
+    for value in _argument_values(payload, "symbol", "symbols"):
         for token in _split_symbol_tokens(value):
             symbols[token.upper()] = None
             if len(symbols) >= max_items:
@@ -281,17 +252,6 @@ class UrlExtractToolArguments(ToolInput):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class BrowserExtractToolArguments(ToolInput):
-    url: str = argument("The exact public URL.")
-    query: str | None = argument("Optional extraction focus.", default=None)
-    headed: bool = argument("Use a headed browser only when explicitly needed and allowed.", default=False)
-
-    @classmethod
-    def normalize(cls, data):
-        data["headed"] = _boolean(data.get("headed"))
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class YouTubeTranscriptToolArguments(ToolInput):
     url: str = argument("The exact YouTube video URL.")
     query: str | None = argument("Optional transcript focus.", default=None)
@@ -309,40 +269,22 @@ class PythonArguments(ToolInput):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IssueArguments(ToolInput):
+    strict_json = True
+
     reason: str = argument("A concise description of what was wrong with the previous response.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReminderToolArguments(ToolInput):
+    strict_json = True
+
     message: str = argument("The short reminder text.")
     remind_at: str = argument("ISO 8601 local date or date-time.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ChannelMessageToolArguments(ToolInput):
+    strict_json = True
+
     channel: str = argument("Known channel alias or numeric channel ID.")
     message: str = argument("The message to send.")
-
-
-# Existing replay and analysis callers use the same decoders as the runtime.
-parse_web_search_arguments = WebSearchToolArguments.parse
-parse_deep_research_arguments = DeepResearchToolArguments.parse
-parse_memory_search_arguments = MemorySearchToolArguments.parse
-parse_price_history_arguments = PriceHistoryToolArguments.parse
-parse_annual_performance_arguments = AnnualPerformanceToolArguments.parse
-parse_channel_context_arguments = ChannelContextToolArguments.parse
-parse_create_reminder_arguments = ReminderToolArguments.parse
-parse_send_channel_message_arguments = ChannelMessageToolArguments.parse
-parse_extract_url_arguments = UrlExtractToolArguments.parse
-parse_browser_extract_arguments = BrowserExtractToolArguments.parse
-parse_youtube_transcript_arguments = YouTubeTranscriptToolArguments.parse
-
-
-def parse_python_exec_arguments(arguments: str) -> str | None:
-    payload = PythonArguments.parse(arguments)
-    return payload.code if payload else None
-
-
-def parse_tool_query_argument(arguments: str) -> str | None:
-    payload = ImageSearchArguments.parse(arguments)
-    return payload.query if payload else None

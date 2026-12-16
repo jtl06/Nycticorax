@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 import re
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
+from db_fakes import DatabaseCase
 
 from nycti.config import Settings
-from nycti.db.models import Base, MemberIdentity, Memory, MemorySnapshot, UserSettings
+from nycti.db.models import MemberIdentity, Memory, UserSettings
 from nycti.llm.types import LLMResult, LLMUsage
+from nycti.memory.consolidation import MemoryConsolidationDecision
 from nycti.memory.extractor import MemoryCandidate
 from nycti.memory.lifecycle import (
     MemoryKind,
@@ -20,13 +24,18 @@ from nycti.memory.lifecycle import (
     MemoryStatus,
     build_memory_retrieval_plan,
     effective_memory_confidence,
-    memory_is_active,
+    memory_is_recallable,
 )
 from nycti.memory.maintenance import repair_memory_store
 from nycti.memory.retriever import MemoryRetriever
-from nycti.memory.consolidation import MemoryConsolidationDecision
 from nycti.memory.service import MemoryService
 from nycti.memory.visibility import MemoryVisibility
+from nycti.memory.writes import (
+    WriteAction,
+    admit_memory_candidate,
+    decide_memory_write,
+    is_sensitive_candidate,
+)
 
 
 def _settings(**overrides: object) -> object:
@@ -66,30 +75,55 @@ def _candidate(
     )
 
 
-class _QueuedExtractor:
-    def __init__(self, candidates: list[MemoryCandidate], settings: object | None = None) -> None:
-        self.candidates = candidates
-        self.settings = settings or _settings()
+def _ticker(symbol: str, *, shared: bool = False) -> MemoryCandidate:
+    """A typed ticker preference shaped like the extractor's expansion."""
+    prefix = "shared_market_report_ticker" if shared else "stock_ticker_interest"
+    return MemoryCandidate(
+        summary=f"Include {symbol} in shared market reports" if shared else f"Follows {symbol} as a stock ticker of interest",
+        category="preference",
+        confidence=0.95,
+        tags=["stock", "ticker", "shared_watchlist" if shared else "watchlist", symbol.casefold()],
+        source_excerpt=f"Track {symbol}.",
+        suggested_visibility=MemoryVisibility.GUILD_SHARED if shared else MemoryVisibility.PRIVATE,
+        predicate=f"{prefix}_{symbol.casefold()}",
+        object_text=symbol,
+        related_entities=(symbol.casefold(),),
+    )
 
-    async def extract_many(self, **_kwargs):  # type: ignore[no-untyped-def]
-        return [self.candidates.pop(0)], None
+
+def _row(summary: str, **fields: Any) -> Memory:
+    """An active private preference fact owned by user 1 in guild 10 unless overridden."""
+    values: dict[str, Any] = {
+        "guild_id": 10, "user_id": 1, "visibility": "private", "category": "preference",
+        "memory_kind": "fact", "status": "active", "tags": [], "confidence": 0.9,
+    }
+    values.update(fields)
+    return Memory(summary=summary, **values)
 
 
-class _UnusedLLMClient:
-    def is_model_available(self, _model: str) -> bool:
-        return True
+def _lore(summary: str, **fields: Any) -> Memory:
+    return _row(summary, visibility="lore", category="lore", memory_kind="lore", tags=["pinned"], **fields)
 
 
-class _ConsolidationLLMClient(_UnusedLLMClient):
+def _service(llm_client: object | None = None, *, embedding_model: str | None = None) -> MemoryService:
+    return MemoryService(
+        cast(Any, SimpleNamespace(settings=_settings())),
+        MemoryRetriever(cast(Settings, _settings(memory_retrieval_limit=8))),
+        llm_client=cast(Any, llm_client or SimpleNamespace(is_model_available=lambda _model: True)),
+        embedding_model=embedding_model,
+    )
+
+
+class _ConsolidationLLMClient:
     def __init__(self) -> None:
         self.calls = 0
 
+    def is_model_available(self, _model: str) -> bool:
+        return True
+
     async def complete_chat(self, **kwargs):  # type: ignore[no-untyped-def]
         self.calls += 1
-        source_ids = [
-            int(value)
-            for value in re.findall(r"id=(\d+)", kwargs["messages"][1]["content"])
-        ][:3]
+        source_ids = [int(value) for value in re.findall(r"- id=(\d+)", kwargs["messages"][1]["content"])][:3]
         return LLMResult(
             text=(
                 '{"should_consolidate":true,'
@@ -98,421 +132,209 @@ class _ConsolidationLLMClient(_UnusedLLMClient):
                 '"related_entities":["Nycti","Python"]}'
             ),
             usage=LLMUsage(
-                feature="memory_consolidate",
-                model="memory-model",
-                prompt_tokens=10,
-                completion_tokens=5,
-                total_tokens=15,
-                estimated_cost_usd=0,
+                feature="memory_consolidate", model="memory-model", prompt_tokens=10,
+                completion_tokens=5, total_tokens=15, estimated_cost_usd=0,
             ),
         )
-
-
-class _FailingEnrichmentLLMClient(_UnusedLLMClient):
-    async def complete_chat(self, **_kwargs):  # type: ignore[no-untyped-def]
-        raise RuntimeError("provider unavailable")
 
 
 class MemoryLifecyclePolicyTests(unittest.TestCase):
     def test_dynamic_budget_expands_only_for_memory_heavy_requests(self) -> None:
         self.assertEqual(2, build_memory_retrieval_plan("Explain a deploy", maximum=8).limit)
         self.assertEqual(4, build_memory_retrieval_plan("What is my current project?", maximum=8).limit)
+        self.assertEqual(4, build_memory_retrieval_plan("What's my editor?", maximum=8).limit)
+        self.assertEqual(8, build_memory_retrieval_plan("What's our server lore?", maximum=8).limit)
         self.assertEqual(8, build_memory_retrieval_plan("What do you remember about me?", maximum=8).limit)
-        self.assertTrue(
-            build_memory_retrieval_plan("What editor did I use before?", maximum=8).include_history
-        )
+        self.assertTrue(build_memory_retrieval_plan("What editor did I use before?", maximum=8).include_history)
 
     def test_confidence_decays_and_reinforcement_offsets_decay(self) -> None:
         now = datetime.now(timezone.utc)
-        recent = SimpleNamespace(
-            confidence=0.9,
-            memory_kind="fact",
-            last_confirmed_at=now,
-            reinforcement_count=1,
-        )
-        stale = SimpleNamespace(
-            confidence=0.9,
-            memory_kind="fact",
-            last_confirmed_at=now - timedelta(days=365),
-            reinforcement_count=1,
-        )
-        reinforced = SimpleNamespace(
-            confidence=0.9,
-            memory_kind="fact",
-            last_confirmed_at=now - timedelta(days=365),
-            reinforcement_count=8,
-        )
 
-        self.assertGreater(
-            effective_memory_confidence(recent, now=now),
-            effective_memory_confidence(stale, now=now),
-        )
-        self.assertGreater(
-            effective_memory_confidence(reinforced, now=now),
-            effective_memory_confidence(stale, now=now),
-        )
-        stale_plan = SimpleNamespace(
-            confidence=0.9,
-            memory_kind="fact",
-            category="plan",
-            tags=[],
-            last_confirmed_at=now - timedelta(days=180),
-            reinforcement_count=1,
-        )
-        self.assertLess(
-            effective_memory_confidence(stale_plan, now=now),
-            effective_memory_confidence(
-                SimpleNamespace(
-                    confidence=0.9,
-                    memory_kind="fact",
-                    category="preference",
-                    tags=[],
-                    last_confirmed_at=now - timedelta(days=180),
-                    reinforcement_count=1,
-                ),
-                now=now,
-            ),
-        )
+        def confidence(days: int, *, reinforcement_count: int = 1, category: str = "preference") -> float:
+            return effective_memory_confidence(SimpleNamespace(
+                confidence=0.9, memory_kind="fact", category=category, tags=[],
+                last_confirmed_at=now - timedelta(days=days), reinforcement_count=reinforcement_count,
+            ), now=now)
+
+        self.assertGreater(confidence(0), confidence(365))
+        self.assertGreater(confidence(365, reinforcement_count=8), confidence(365))
+        self.assertLess(confidence(180, category="plan"), confidence(180))
 
     def test_validity_windows_fail_closed(self) -> None:
         now = datetime.now(timezone.utc)
-        self.assertFalse(
-            memory_is_active(
-                SimpleNamespace(status="active", expires_at=now - timedelta(seconds=1)),
-                now=now,
-            )
-        )
-        self.assertFalse(
-            memory_is_active(SimpleNamespace(status="superseded"), now=now)
-        )
+        self.assertFalse(memory_is_recallable(SimpleNamespace(status="active", expires_at=now - timedelta(seconds=1)), now=now))
+        self.assertFalse(memory_is_recallable(SimpleNamespace(status="superseded"), now=now))
 
 
-class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.factory = async_sessionmaker(
-            self.engine,
-            class_=AsyncSession,
-            expire_on_commit=False,
+class MemoryWritePolicyTests(unittest.TestCase):
+    @staticmethod
+    def _write(value: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        return admit_memory_candidate(
+            _candidate(value, **kwargs),  # type: ignore[arg-type]
+            user_id=1, guild_id=10, channel_id=20, source_message_id=30,
         )
 
-    async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+    @staticmethod
+    def _row(value: str) -> Memory:
+        return cast(Memory, SimpleNamespace(object_text=value, summary=f"Prefers {value}"))
 
-    def _service(self) -> MemoryService:
-        return MemoryService(
-            cast(object, _QueuedExtractor([])),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings(memory_retrieval_limit=8))),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
+    def test_decision_covers_every_write_outcome(self) -> None:
+        current, twin = self._row("Helix"), self._row("Vim")
+        retract = self._write("", operation=MemoryOperation.RETRACT)
+        self.assertIs(WriteAction.IGNORE, decide_memory_write(retract, current=None, twin=None).action)
+        retracted = decide_memory_write(retract, current=current, twin=None)
+        self.assertEqual((WriteAction.RETRACT, current, None), (retracted.action, retracted.target, retracted.superseded))
+
+        same = decide_memory_write(self._write("  helix "), current=current, twin=twin)
+        self.assertEqual((WriteAction.REINFORCE, current, None), (same.action, same.target, same.superseded))
+        rekey = decide_memory_write(self._write("Zed"), current=current, twin=twin)
+        self.assertEqual((WriteAction.REKEY, twin, current), (rekey.action, rekey.target, rekey.superseded))
+        changed = decide_memory_write(self._write("Zed"), current=current, twin=None)
+        self.assertEqual((WriteAction.INSERT, None, current), (changed.action, changed.target, changed.superseded))
+        fresh = decide_memory_write(self._write("Zed"), current=None, twin=None)
+        self.assertEqual((WriteAction.INSERT, None), (fresh.action, fresh.superseded))
+        # The current row is history to supersede, never a twin to revive.
+        self_twin = decide_memory_write(self._write("Zed"), current=current, twin=current)
+        self.assertEqual((WriteAction.INSERT, current), (self_twin.action, self_twin.superseded))
+
+    def test_admission_normalizes_scope_and_key_without_a_session(self) -> None:
+        lore = replace(_candidate("moon launches", predicate="x" * 80), suggested_visibility=MemoryVisibility.LORE)
+        lore.memory_kind = MemoryKind.LORE
+        admitted = admit_memory_candidate(lore, user_id=1, guild_id=10, channel_id=20, source_message_id=30)
+        self.assertEqual((MemoryVisibility.LORE, "guild:10", 64), (admitted.visibility, admitted.subject_key, len(admitted.predicate)))
+        dm = admit_memory_candidate(lore, user_id=1, guild_id=None, channel_id=None, source_message_id=None)
+        self.assertEqual((MemoryVisibility.PRIVATE, "user:1"), (dm.visibility, dm.subject_key))
+        with self.assertRaises(ValueError):
+            admit_memory_candidate(lore, user_id=1, guild_id=None, channel_id=None, source_message_id=None, visibility="lore")
+        self.assertTrue(is_sensitive_candidate(_candidate("password hunter2")))
+        self.assertFalse(is_sensitive_candidate(_candidate("Helix")))
+        self.assertTrue(is_sensitive_candidate(_candidate("Helix", entities=("account_balance",))))
+        self.assertTrue(is_sensitive_candidate(replace(_candidate("Helix"), tags=["password"])))
+
+
+async def _snapshot(service, session, **kwargs):
+    snapshot, _ = await service.recall_for_prompt(session, query="", **kwargs)
+    return snapshot
+
+
+class MemoryLifecycleDatabaseTests(DatabaseCase):
+    @staticmethod
+    async def _enable(session: AsyncSession, *user_ids: int, enabled: bool = True) -> None:
+        session.add_all([UserSettings(user_id=user_id, memory_enabled=enabled) for user_id in user_ids])
+        await session.flush()
+
+    @staticmethod
+    async def _put(
+        service: MemoryService, session: AsyncSession, candidate: MemoryCandidate, *,
+        user_id: int = 1, guild_id: int | None = 10, **kwargs: object,
+    ) -> Memory | None:
+        return await service.store_memory_candidate(
+            session, user_id=user_id, guild_id=guild_id, channel_id=20, source_message_id=30,
+            candidate=candidate, **kwargs,  # type: ignore[arg-type]
         )
+
+    @staticmethod
+    async def _active(session: AsyncSession) -> list[Memory]:
+        stmt = select(Memory).where(Memory.status == MemoryStatus.ACTIVE.value).order_by(Memory.id)
+        return list((await session.scalars(stmt)).all())
 
     async def test_prompt_settings_loads_timezone_memory_and_profile_together(self) -> None:
-        service = self._service()
-        async with self.factory() as session:
-            session.add(
-                UserSettings(
-                    user_id=1,
-                    memory_enabled=True,
-                    timezone_name="America/Chicago",
-                    personal_profile_md="- Likes concise replies",
-                )
-            )
+        async with self.sessions() as session:
+            session.add(UserSettings(
+                user_id=1, memory_enabled=True, timezone_name="America/Chicago",
+                personal_profile_md="- Likes concise replies",
+            ))
             await session.flush()
+            settings = await _service().get_prompt_settings(session, 1)
+        self.assertEqual(
+            ("America/Chicago", True, "- Likes concise replies"),
+            (settings.timezone_name, settings.memory_enabled, settings.personal_profile_md),
+        )
 
-            settings = await service.get_prompt_settings(session, 1)
-
-        self.assertEqual("America/Chicago", settings.timezone_name)
-        self.assertTrue(settings.memory_enabled)
-        self.assertEqual("- Likes concise replies", settings.personal_profile_md)
-
-    async def test_materialized_snapshots_keep_private_and_guild_scopes_separate(self) -> None:
-        service = self._service()
+    async def test_snapshot_view_is_scoped_current_and_opted_in(self) -> None:
+        service = _service()
         now = datetime.now(timezone.utc)
-        async with self.factory() as session:
-            session.add_all(
-                [
-                    UserSettings(user_id=1, memory_enabled=True),
-                    UserSettings(user_id=2, memory_enabled=True),
-                    Memory(
-                        guild_id=10,
-                        user_id=1,
-                        visibility="private",
-                        category="preference",
-                        memory_kind="fact",
-                        status="active",
-                        summary="User one prefers concise answers",
-                        tags=[],
-                        confidence=0.9,
-                        updated_at=now,
-                    ),
-                    Memory(
-                        guild_id=10,
-                        user_id=2,
-                        visibility="private",
-                        category="preference",
-                        memory_kind="fact",
-                        status="active",
-                        summary="User two private fact",
-                        tags=[],
-                        confidence=0.9,
-                        updated_at=now,
-                    ),
-                    Memory(
-                        guild_id=10,
-                        user_id=2,
-                        visibility="lore",
-                        category="lore",
-                        memory_kind="lore",
-                        status="active",
-                        summary="Failed deploys are moon launches",
-                        tags=["pinned"],
-                        confidence=0.9,
-                        updated_at=now,
-                    ),
-                ]
-            )
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
+            await self._enable(session, 3, enabled=False)
+            session.add_all([
+                _row("User one prefers concise answers"),
+                _row("Uses metric units everywhere", guild_id=None),
+                _row("Expired working note", memory_kind="working", expires_at=now - timedelta(seconds=1)),
+                _row("Superseded editor choice", status="superseded"),
+                _row("Other guild private note", guild_id=20),
+                _row("User two private fact", user_id=2),
+                _lore("User one named the server cat Biscuit"),
+                _lore("Failed deploys are moon launches", user_id=2),
+                _lore("Other guild lore", user_id=2, guild_id=20),
+                _lore("Opted-out owner lore", user_id=3),
+            ])
             await session.flush()
 
-            blocks = await service.rebuild_memory_snapshots(
-                session,
-                user_id=1,
-                guild_id=10,
-                now=now,
-            )
+            blocks = await _snapshot(service, session, user_id=1, guild_id=10, now=now)
+            for text in ("concise answers", "metric units"):
+                self.assertIn(text, blocks.user)
+            for text in ("Biscuit", "moon launches"):
+                self.assertIn(text, blocks.guild)
+            for hidden in ("Expired", "Superseded", "Other guild", "User two", "Opted-out"):
+                self.assertNotIn(hidden, blocks.rendered)
+            self.assertEqual(4, blocks.source_count)
+            self.assertFalse(session.dirty or session.new or session.deleted)
 
-            self.assertIn("User one prefers concise answers", blocks.user)
-            self.assertNotIn("User two private fact", blocks.rendered)
-            self.assertIn("Failed deploys are moon launches", blocks.guild)
-            self.assertEqual(
-                2,
-                len(list((await session.scalars(select(MemorySnapshot))).all())),
-            )
-            self.assertEqual(
-                3,
-                len(list((await session.scalars(select(Memory))).all())),
-            )
-
-    async def test_guild_context_falls_back_to_global_user_snapshot(self) -> None:
-        service = self._service()
-        now = datetime.now(timezone.utc)
-        async with self.factory() as session:
-            session.add_all(
-                [
-                    UserSettings(user_id=1, memory_enabled=True),
-                    Memory(
-                        guild_id=None,
-                        user_id=1,
-                        visibility="private",
-                        category="preference",
-                        memory_kind="fact",
-                        status="active",
-                        summary="Uses metric units everywhere",
-                        tags=[],
-                        confidence=0.9,
-                        updated_at=now,
-                    ),
-                ]
-            )
-            await session.flush()
-            await service.rebuild_memory_snapshots(
-                session,
-                user_id=1,
-                guild_id=None,
-                now=now,
-            )
-
-            blocks = await service.get_memory_snapshot_blocks(
-                session,
-                user_id=1,
-                guild_id=10,
-            )
-
-            self.assertIn("Uses metric units everywhere", blocks.user)
-
-    async def test_opt_out_clears_cached_snapshots_and_full_refresh_does_not_restore_them(
-        self,
-    ) -> None:
-        service = self._service()
-        now = datetime.now(timezone.utc)
-
-        def memory(user_id: int, visibility: str, summary: str) -> Memory:
-            lore = visibility == "lore"
-            return Memory(
-                guild_id=10,
-                user_id=user_id,
-                visibility=visibility,
-                category="lore" if lore else "preference",
-                memory_kind="lore" if lore else "fact",
-                status="active",
-                summary=summary,
-                tags=["pinned"] if lore else [],
-                confidence=0.9,
-                updated_at=now,
-            )
-
-        async def snapshot_rows(session: AsyncSession) -> dict[str, MemorySnapshot]:
-            rows = (await session.scalars(select(MemorySnapshot))).all()
-            return {row.scope_key: row for row in rows}
-
-        async with self.factory() as session:
-            session.add_all(
-                [
-                    UserSettings(user_id=1, memory_enabled=True),
-                    UserSettings(user_id=2, memory_enabled=True),
-                    memory(1, "private", "User one prefers dark mode"),
-                    memory(1, "lore", "User one named the server cat Biscuit"),
-                    memory(2, "lore", "Failed deploys are moon launches"),
-                ]
-            )
-            await session.flush()
-
-            self.assertEqual(2, await service.refresh_all_memory_snapshots(session, now=now))
-            before = await snapshot_rows(session)
-            self.assertIn("dark mode", before["user:1:guild:10"].content_md)
-            self.assertIn("Biscuit", before["guild:10"].content_md)
-            self.assertIn("moon launches", before["guild:10"].content_md)
+            dm = await _snapshot(service, session, user_id=1, guild_id=None, now=now)
+            self.assertIn("metric units", dm.user)
+            self.assertNotIn("concise answers", dm.user)
+            self.assertEqual("", dm.guild)
 
             self.assertFalse(await service.set_enabled(session, 1, False))
-            after_opt_out = await snapshot_rows(session)
-            self.assertFalse(any(row.user_id == 1 for row in after_opt_out.values()))
-            self.assertNotIn("Biscuit", after_opt_out["guild:10"].content_md)
-            self.assertIn("moon launches", after_opt_out["guild:10"].content_md)
-            self.assertEqual(
-                "",
-                (await service.get_memory_snapshot_blocks(session, user_id=1, guild_id=10)).rendered,
-            )
+            self.assertEqual("", (await _snapshot(service, session, user_id=1, guild_id=10)).rendered)
+            other = await _snapshot(service, session, user_id=2, guild_id=10)
+            self.assertNotIn("Biscuit", other.guild)
+            self.assertIn("moon launches", other.guild)
+            self.assertEqual(10, len((await session.scalars(select(Memory))).all()))
 
-            await service.refresh_all_memory_snapshots(session, now=now)
-            after_refresh = await snapshot_rows(session)
-            rendered = "\n".join(row.content_md for row in after_refresh.values())
-            self.assertEqual({"guild:10"}, set(after_refresh))
-            self.assertNotIn("dark mode", rendered)
-            self.assertNotIn("Biscuit", rendered)
-            self.assertEqual(3, len((await session.scalars(select(Memory))).all()))
-
-    async def test_shared_watchlist_is_visible_cross_user_without_private_leak(self) -> None:
-        service = self._service()
-        async with self.factory() as session:
-            session.add_all(
-                [
-                    UserSettings(user_id=1, memory_enabled=True),
-                    UserSettings(user_id=2, memory_enabled=True),
-                ]
-            )
+    async def test_recent_history_cannot_displace_active_identity_or_preferences(self):
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            session.add(_row("Goes by Rowan", category="identity", updated_at=now - timedelta(days=100)))
+            session.add(_row("Prefers diagrams", updated_at=now - timedelta(days=1)))
+            session.add_all(_row(f"Old setting {i}", status="superseded", updated_at=now) for i in range(310))
             await session.flush()
-            for symbol in ("NVDA", "MU"):
-                await service.store_memory_candidate(
-                    session,
-                    user_id=1,
-                    guild_id=10,
-                    channel_id=20,
-                    source_message_id=30,
-                    candidate=MemoryCandidate(
-                        summary=f"Include {symbol} in shared market reports",
-                        category="preference",
-                        confidence=0.95,
-                        tags=["stock", "ticker", "shared_watchlist", symbol.casefold()],
-                        source_excerpt="Use this shared market watchlist going forward.",
-                        suggested_visibility=MemoryVisibility.GUILD_SHARED,
-                        predicate=f"shared_market_report_ticker_{symbol.casefold()}",
-                        object_text=symbol,
-                        related_entities=(symbol.casefold(),),
-                    ),
-                )
-            await service.store_memory_candidate(
-                session,
-                user_id=1,
-                guild_id=10,
-                channel_id=20,
-                source_message_id=31,
-                candidate=_candidate("private-value"),
-            )
+            service = _service()
+            options = dict(user_id=1, guild_id=10, now=now)
+            current = await _snapshot(service, session, **options)
+            with_history = await _snapshot(service, session, include_history=True, **options)
+            self.assertEqual(current, with_history)
+            self.assertEqual(2, current.source_count)
+            session.add_all(_row(f"Recent event {i}", memory_kind="episode", updated_at=now) for i in range(310))
+            await session.flush()
+            self.assertIn("Goes by Rowan", (await _snapshot(service, session, **options)).user)
+
+    async def test_typed_market_preferences_share_only_guild_rows(self) -> None:
+        service = _service()
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
+            for symbol in ("NVDA", "AMD"):
+                await self._put(service, session, _ticker(symbol))
+            await self._put(service, session, _candidate("private-value"))
+            for symbol, shared in (("MU", True), ("SNDK", True), ("INTC", False)):
+                await self._put(service, session, _ticker(symbol, shared=shared), user_id=2)
 
             matches = await service.search_memories(
-                session,
-                requester_user_id=2,
-                guild_id=10,
-                query="What is user 1's shared market watchlist?",
-                owner_user_ids=(1,),
-                visibility_scopes=("private", "guild_shared"),
-                limit=8,
+                session, requester_user_id=1, guild_id=10, query="What is user 2's shared market watchlist?",
+                owner_user_ids=(2,), visibility_scopes=("private", "guild_shared"), limit=8,
             )
+            watchlist = await service.get_active_market_watchlist(session, user_id=1, guild_id=10)
 
-        self.assertEqual({"NVDA", "MU"}, {memory.object_text for memory in matches})
+        self.assertEqual({"MU", "SNDK"}, {memory.object_text for memory in matches})
         self.assertTrue(all(memory.visibility == "guild_shared" for memory in matches))
-
-    async def test_active_market_watchlist_bypasses_snapshot_ranking_without_leaking_private_rows(
-        self,
-    ) -> None:
-        service = self._service()
-        async with self.factory() as session:
-            session.add_all(
-                [
-                    UserSettings(user_id=1, memory_enabled=True),
-                    UserSettings(user_id=2, memory_enabled=True),
-                ]
-            )
-            await session.flush()
-            for symbol in ("NVDA", "AMD"):
-                await service.store_memory_candidate(
-                    session,
-                    user_id=1,
-                    guild_id=10,
-                    channel_id=20,
-                    source_message_id=30,
-                    candidate=MemoryCandidate(
-                        summary=f"Follows {symbol} as a stock ticker of interest",
-                        category="preference",
-                        confidence=0.95,
-                        tags=["stock", "ticker", "watchlist", symbol.casefold()],
-                        source_excerpt=f"I follow {symbol}.",
-                        predicate=f"stock_ticker_interest_{symbol.casefold()}",
-                        object_text=symbol,
-                    ),
-                )
-            for symbol, visibility in (
-                ("MU", MemoryVisibility.GUILD_SHARED),
-                ("SNDK", MemoryVisibility.GUILD_SHARED),
-                ("INTC", MemoryVisibility.PRIVATE),
-            ):
-                await service.store_memory_candidate(
-                    session,
-                    user_id=2,
-                    guild_id=10,
-                    channel_id=20,
-                    source_message_id=31,
-                    candidate=MemoryCandidate(
-                        summary=f"Track {symbol}",
-                        category="preference",
-                        confidence=0.95,
-                        tags=["stock", "ticker", symbol.casefold()],
-                        source_excerpt=f"Track {symbol}.",
-                        suggested_visibility=visibility,
-                        predicate=(
-                            f"shared_market_report_ticker_{symbol.casefold()}"
-                            if visibility is MemoryVisibility.GUILD_SHARED
-                            else f"stock_ticker_interest_{symbol.casefold()}"
-                        ),
-                        object_text=symbol,
-                    ),
-                )
-
-            watchlist = await service.get_active_market_watchlist(
-                session,
-                user_id=1,
-                guild_id=10,
-            )
-
         self.assertEqual({"NVDA", "AMD"}, set(watchlist.personal))
         self.assertEqual({"MU", "SNDK"}, set(watchlist.shared))
         self.assertNotIn("INTC", watchlist.symbols)
 
-    async def test_memory_maintenance_scrubs_sensitive_and_promotes_shared_legacy_config(self) -> None:
-        now = datetime.now(timezone.utc)
-        async with self.factory() as session:
+    async def test_maintenance_scrubs_sensitive_and_keeps_legacy_private_watchlist_private(self) -> None:
+        async with self.sessions() as session:
             settings = UserSettings(
                 user_id=1,
                 memory_enabled=True,
@@ -555,36 +377,37 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             await session.flush()
 
-            result = await repair_memory_store(session, now=now)
+            result = await repair_memory_store(session, now=datetime.now(timezone.utc))
             rows = list((await session.scalars(select(Memory))).all())
+            await self._enable(session, 2)
+            service = _service()
+            other = await service.search_memories(
+                session, requester_user_id=2, guild_id=10, include_history=True, query="previously NVDA market reports",
+            )
+            self.assertEqual([], other)
+            self.assertFalse((await service.get_active_market_watchlist(session, user_id=2, guild_id=10)).symbols)
+            self.assertEqual({"NVDA", "MU"}, set(
+                (await service.get_active_market_watchlist(session, user_id=1, guild_id=10)).personal
+            ))
 
         self.assertEqual(1, result.sensitive_memories_deleted)
         self.assertEqual(1, result.sensitive_profile_lines_deleted)
         self.assertEqual(2, result.legacy_memories_normalized)
-        self.assertEqual(1, result.shared_configurations_promoted)
-        self.assertEqual(2, result.shared_watchlist_symbols_migrated)
+        self.assertEqual(2, result.watchlist_symbols_migrated)
         self.assertEqual(1, result.legacy_market_configurations_retired)
         self.assertEqual("- Likes concise replies", settings.personal_profile_md)
-        shared = next(row for row in rows if "future market reports" in row.summary)
-        self.assertEqual("guild_shared", shared.visibility)
-        self.assertTrue(shared.predicate)
-        self.assertTrue(shared.subject_key)
-        self.assertEqual("consolidated", shared.status)
-        self.assertEqual(
-            {"NVDA", "MU"},
-            {
-                row.object_text
-                for row in rows
-                if row.status == "active"
-                and row.predicate.startswith("shared_market_report_ticker_")
-            },
-        )
+        original = next(row for row in rows if "future market reports" in row.summary)
+        self.assertTrue(all(row.visibility == "private" for row in rows))
+        self.assertTrue(original.predicate and original.subject_key)
+        self.assertEqual("consolidated", original.status)
+        converted = [row for row in rows if row.predicate.startswith("stock_ticker_interest_")]
+        self.assertEqual({"NVDA", "MU"}, {row.object_text for row in converted})
+        self.assertFalse(any(row.source_excerpt for row in converted))
 
     async def test_legacy_watchlist_repair_uses_known_symbols_and_rejects_member_names(
         self,
     ) -> None:
-        now = datetime.now(timezone.utc)
-        async with self.factory() as session:
+        async with self.sessions() as session:
             session.add_all(
                 [
                     UserSettings(user_id=1, memory_enabled=True),
@@ -640,10 +463,10 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             )
             await session.flush()
 
-            result = await repair_memory_store(session, now=now)
+            result = await repair_memory_store(session, now=datetime.now(timezone.utc))
             rows = list((await session.scalars(select(Memory))).all())
 
-        self.assertEqual(2, result.shared_watchlist_symbols_migrated)
+        self.assertEqual(2, result.watchlist_symbols_migrated)
         self.assertEqual(2, result.legacy_market_configurations_retired)
         self.assertEqual(
             {"AMD", "SNDK"},
@@ -655,35 +478,14 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_retention_gives_durable_and_reinforced_memories_longer_windows(
-        self,
-    ) -> None:
+    async def test_retention_gives_durable_and_reinforced_memories_longer_windows(self) -> None:
         now = datetime.now(timezone.utc)
-        service = MemoryService(
-            cast(object, _QueuedExtractor([])),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
         memories = [
-            Memory(
-                guild_id=10,
-                user_id=1,
-                category="project",
-                memory_kind=kind,
-                status="active",
-                summary=name,
-                tags=[],
-                confidence=0.9,
-                reinforcement_count=reinforcement_count,
-                times_retrieved=0,
-                created_at=now - timedelta(days=age_days),
+            _row(
+                name, category="project", memory_kind=kind, reinforcement_count=reinforcement_count,
+                times_retrieved=0, created_at=now - timedelta(days=age_days),
                 updated_at=now - timedelta(days=activity_age_days),
-                last_confirmed_at=(
-                    now - timedelta(days=activity_age_days)
-                    if activity_age_days != age_days
-                    else None
-                ),
+                last_confirmed_at=now - timedelta(days=activity_age_days) if activity_age_days != age_days else None,
             )
             for name, kind, reinforcement_count, age_days, activity_age_days in (
                 ("durable fact survives", "fact", 1, 300, 300),
@@ -693,428 +495,327 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 ("recently reconfirmed fact survives", "fact", 2, 500, 20),
             )
         ]
-        async with self.factory() as session:
+        async with self.sessions() as session:
             session.add_all(memories)
             await session.commit()
-
-            deleted = await service.prune_stale_memories(
-                session,
-                now=now,
-                never_retrieved_older_than_days=180,
-                stale_retrieved_older_than_days=365,
+            deleted = await _service().prune_stale_memories(
+                session, now=now, never_retrieved_older_than_days=180, stale_retrieved_older_than_days=365,
             )
             await session.commit()
-            remaining = {
-                memory.summary for memory in (await session.scalars(select(Memory))).all()
-            }
+            remaining = {memory.summary for memory in (await session.scalars(select(Memory))).all()}
 
         self.assertEqual(2, deleted)
         self.assertEqual(
-            {
-                "durable fact survives",
-                "reinforced episode survives",
-                "recently reconfirmed fact survives",
-            },
-            remaining,
+            {"durable fact survives", "reinforced episode survives", "recently reconfirmed fact survives"}, remaining,
         )
-
-    async def test_precomputed_candidate_rechecks_memory_opt_in_before_write(self) -> None:
-        service = MemoryService(
-            cast(object, _QueuedExtractor([])),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=False))
-            await session.flush()
-
-            stored = await service.store_memory_candidate(
-                session,
-                user_id=1,
-                guild_id=10,
-                channel_id=20,
-                source_message_id=30,
-                candidate=_candidate("Zed"),
-            )
-
-            self.assertIsNone(stored)
-            self.assertEqual([], list((await session.scalars(select(Memory))).all()))
 
     async def test_stale_generated_profile_cannot_overwrite_concurrent_change(self) -> None:
-        service = MemoryService(
-            cast(object, _QueuedExtractor([])),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            settings = UserSettings(
-                user_id=1,
-                memory_enabled=True,
-                personal_profile_md="- Uses Vim",
-            )
+        async with self.sessions() as session:
+            settings = UserSettings(user_id=1, memory_enabled=True, personal_profile_md="- Uses Vim")
             session.add(settings)
             await session.flush()
             settings.personal_profile_md = "- Uses Helix"
             await session.flush()
-
-            applied = await service.apply_personal_profile_update(
-                session,
-                user_id=1,
-                profile_md="- Uses Zed",
-                expected_profile="- Uses Vim",
+            applied = await _service().apply_personal_profile_update(
+                session, user_id=1, profile_md="- Uses Zed", expected_profile="- Uses Vim",
             )
-
             self.assertFalse(applied)
             self.assertEqual("- Uses Helix", settings.personal_profile_md)
 
     async def test_stale_consolidation_source_cannot_apply_obsolete_decision(self) -> None:
-        service = MemoryService(
-            cast(object, _QueuedExtractor([], settings=_settings())),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
+        service = _service()
         now = datetime.now(timezone.utc)
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            sources = [
-                Memory(
-                    guild_id=10,
-                    user_id=1,
-                    visibility="private",
-                    category="project",
-                    memory_kind="fact",
-                    status="active",
-                    subject_key="user:1",
-                    predicate=f"fact_{index}",
-                    object_text=value,
-                    summary=value,
-                    tags=[],
-                    confidence=0.9,
-                    valid_from=now,
-                    last_confirmed_at=now,
-                    updated_at=now,
-                )
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            session.add_all([
+                _row(value, category="project", subject_key="user:1", predicate=f"fact_{index}", object_text=value,
+                     valid_from=now, last_confirmed_at=now, updated_at=now)
                 for index, value in enumerate(("Builds Nycti", "Uses Python", "Prefers modules"))
-            ]
-            session.add_all(sources)
+            ])
             await session.flush()
-            plan = await service.consolidation.prepare(
-                session,
-                user_id=1,
-                guild_id=10,
-                now=now,
-            )
+            plan = await service.consolidation.prepare(session, user_id=1, guild_id=10, now=now)
             assert plan is not None
             selected_ids = tuple(source.id for source in plan.sources)
             changed = await session.get(Memory, selected_ids[0])
             assert changed is not None
-            changed.object_text = "Builds something else"
-            changed.summary = "Builds something else"
+            changed.object_text = changed.summary = "Builds something else"
             await session.flush()
 
             consolidated = await service.consolidation.apply(
-                session,
-                plan=plan,
-                decision=MemoryConsolidationDecision(
-                    summary="Obsolete overview",
-                    source_ids=selected_ids,
-                    related_entities=(),
-                ),
+                session, plan=plan,
+                decision=MemoryConsolidationDecision(summary="Obsolete overview", source_ids=selected_ids, related_entities=()),
             )
-
             self.assertIsNone(consolidated)
-            summaries = list(
-                (
-                    await session.scalars(
-                        select(Memory).where(Memory.memory_kind == "summary")
-                    )
-                ).all()
-            )
-            self.assertEqual([], summaries)
+            self.assertEqual([], (await session.scalars(select(Memory).where(Memory.memory_kind == "summary"))).all())
 
     async def test_embedding_is_discarded_when_summary_changes_during_generation(self) -> None:
-        service = MemoryService(
-            _QueuedExtractor([_candidate("Helix")]), MemoryRetriever(cast(Settings, _settings())),
-            llm_client=_UnusedLLMClient(), embedding_model="fixture",
-        )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            await session.flush()
-            memory, _ = await self._store(service, session)
+        service = _service(embedding_model="fixture")
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            memory = await self._put(service, session, _candidate("Helix"))
             assert memory is not None
-            target = dict(memory_id=memory.id, user_id=1, expected_summary=memory.summary)
-            self.assertTrue(await service.memory_embedding_target_is_current(session, **target))
+            second = await self._put(service, session, _candidate("Rust", predicate="language"))
+            expected = {memory.id: memory.summary, second.id: second.summary}
+            targets = await service.embedding_targets(session, user_id=1, expected=expected)
+            self.assertEqual(expected, targets)
             memory.summary = "Prefers Zed"
             await session.commit()
 
-        async with self.factory() as session:
-            self.assertFalse(await service.attach_memory_embedding(session, **target, embedding=[0.1]))
-            current = await session.get(Memory, target["memory_id"])
-            self.assertIsNone(current.embedding)
-            target["expected_summary"] = current.summary
-            self.assertTrue(await service.attach_memory_embedding(session, **target, embedding=[0.2]))
+        async with self.sessions() as session:
+            updated = await service.attach_memory_embeddings(
+                session, user_id=1, targets=targets, embeddings=[[float(key)] for key in targets],
+            )
+            self.assertEqual(1, updated)
+            self.assertIsNone((await session.get(Memory, memory.id)).embedding)
+            self.assertEqual([float(second.id)], (await session.get(Memory, second.id)).embedding)
 
     async def test_same_fact_reinforces_then_changed_value_supersedes(self) -> None:
-        extractor = _QueuedExtractor(
-            [_candidate("Helix"), _candidate("Helix"), _candidate("Zed")]
-        )
-        service = MemoryService(
-            cast(object, extractor),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            await session.flush()
-            first, _ = await self._store(service, session)
-            reinforced, _ = await self._store(service, session)
-            replacement, _ = await self._store(service, session)
+        service = _service()
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            first = await self._put(service, session, _candidate("Helix"))
+            reinforced = await self._put(service, session, _candidate("Helix"))
+            replacement = await self._put(service, session, _candidate("Zed"))
 
             assert first is not None and reinforced is not None and replacement is not None
-            self.assertEqual(first.id, reinforced.id)
-            self.assertEqual(2, reinforced.reinforcement_count)
+            self.assertEqual((first.id, 2), (reinforced.id, reinforced.reinforcement_count))
             self.assertEqual(MemoryStatus.SUPERSEDED.value, first.status)
-            self.assertEqual(first.id, replacement.supersedes_id)
-            self.assertEqual("Zed", replacement.object_text)
-            self.assertEqual(MemoryStatus.ACTIVE.value, replacement.status)
+            self.assertEqual((first.id, "Zed", MemoryStatus.ACTIVE.value),
+                             (replacement.supersedes_id, replacement.object_text, replacement.status))
 
-            current_only = await service.retriever.retrieve(
-                session,
-                requester_user_id=1,
-                guild_id=10,
-                query="editor",
-                owner_user_ids=(1,),
-            )
+            recall = dict(requester_user_id=1, guild_id=10, owner_user_ids=(1,))
+            current_only = await service.retriever.retrieve(session, query="editor", **recall)
             with_history = await service.retriever.retrieve(
-                session,
-                requester_user_id=1,
-                guild_id=10,
-                query="editor before",
-                owner_user_ids=(1,),
-                include_history=True,
+                session, query="editor before", include_history=True, **recall,
             )
             self.assertEqual([replacement], current_only)
             self.assertEqual(
-                {MemoryStatus.ACTIVE.value, MemoryStatus.SUPERSEDED.value},
-                {memory.status for memory in with_history},
+                {MemoryStatus.ACTIVE.value, MemoryStatus.SUPERSEDED.value}, {memory.status for memory in with_history},
             )
 
     async def test_explicit_retraction_deactivates_typed_fact(self) -> None:
-        extractor = _QueuedExtractor(
-            [
-                _candidate("Acme", predicate="employer"),
-                _candidate("", predicate="employer", operation=MemoryOperation.RETRACT),
-            ]
-        )
-        service = MemoryService(
-            cast(object, extractor),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            await session.flush()
-            first, _ = await self._store(service, session)
-            retracted, _ = await self._store(service, session)
-
+        service = _service()
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            first = await self._put(service, session, _candidate("Acme", predicate="employer"))
+            retracted = await self._put(
+                service, session, _candidate("", predicate="employer", operation=MemoryOperation.RETRACT),
+            )
             assert first is not None and retracted is not None
-            self.assertEqual(first.id, retracted.id)
-            self.assertEqual(MemoryStatus.RETRACTED.value, retracted.status)
+            self.assertEqual((first.id, MemoryStatus.RETRACTED.value), (retracted.id, retracted.status))
             self.assertIsNotNone(retracted.valid_until)
 
     async def test_ticker_interests_are_independent_per_ticker_and_user(self) -> None:
-        service = MemoryService(
-            cast(object, _QueuedExtractor([])),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            session.add_all(
-                [
-                    UserSettings(user_id=1, memory_enabled=True),
-                    UserSettings(user_id=2, memory_enabled=True),
-                ]
-            )
-            await session.flush()
-
+        service = _service()
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
             for user_id, symbol in ((1, "NVDA"), (1, "AMD"), (2, "NVDA")):
-                stored = await service.store_memory_candidate(
-                    session,
-                    user_id=user_id,
-                    guild_id=10,
-                    channel_id=20,
-                    source_message_id=30,
-                    candidate=_candidate(
-                        symbol,
-                        predicate=f"stock_ticker_interest_{symbol.casefold()}",
-                        entities=(symbol.casefold(),),
-                    ),
+                candidate = _candidate(
+                    symbol, predicate=f"stock_ticker_interest_{symbol.casefold()}", entities=(symbol.casefold(),),
                 )
-                self.assertIsNotNone(stored)
-
-            retracted = await service.store_memory_candidate(
-                session,
-                user_id=1,
-                guild_id=10,
-                channel_id=20,
-                source_message_id=31,
-                candidate=_candidate(
-                    "",
-                    predicate="stock_ticker_interest_nvda",
-                    operation=MemoryOperation.RETRACT,
-                ),
+                self.assertIsNotNone(await self._put(service, session, candidate, user_id=user_id))
+            retracted = await self._put(
+                service, session,
+                _candidate("", predicate="stock_ticker_interest_nvda", operation=MemoryOperation.RETRACT),
             )
-
             assert retracted is not None
-            rows = list((await session.scalars(select(Memory))).all())
-            active_pairs = {
-                (row.user_id, row.object_text)
-                for row in rows
-                if row.status == MemoryStatus.ACTIVE.value
-            }
-            self.assertEqual({(1, "AMD"), (2, "NVDA")}, active_pairs)
+            self.assertEqual({(1, "AMD"), (2, "NVDA")}, {(row.user_id, row.object_text) for row in await self._active(session)})
             self.assertEqual(MemoryStatus.RETRACTED.value, retracted.status)
 
-    async def test_explicit_working_memory_gets_bounded_expiry(self) -> None:
-        service = MemoryService(
-            cast(object, _QueuedExtractor([_candidate("Helix", kind=MemoryKind.WORKING, ttl_days=7)])),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _UnusedLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            await session.flush()
-            memory, _ = await self._store(service, session)
+    async def test_working_memory_expires_and_renews_only_while_active(self) -> None:
+        service = _service()
+        candidate = _candidate("Zed", kind=MemoryKind.WORKING, ttl_days=7)
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as session, session.begin():
+            await self._enable(session, 1)
+            with patch("nycti.memory.service._now", return_value=now):
+                first = await self._put(service, session, candidate)
+            assert first is not None
+            self.assertEqual((MemoryKind.WORKING.value, now + timedelta(days=7)), (first.memory_kind, first.expires_at))
+            with patch("nycti.memory.service._now", return_value=now + timedelta(days=6)):
+                renewed = await self._put(service, session, candidate)
+            self.assertIs(first, renewed)
+            self.assertEqual(renewed.expires_at, now + timedelta(days=13))
+            with patch("nycti.memory.service._now", return_value=now + timedelta(days=14)):
+                replacement = await self._put(service, session, candidate)
+            self.assertNotEqual(first.id, replacement.id)
+            self.assertEqual(replacement.expires_at, now + timedelta(days=21))
 
-            assert memory is not None and memory.valid_from is not None and memory.expires_at is not None
-            self.assertEqual(MemoryKind.WORKING.value, memory.memory_kind)
-            self.assertAlmostEqual(
-                7,
-                (memory.expires_at - memory.valid_from).total_seconds() / 86_400,
-                places=2,
+    async def test_snapshot_drops_expired_and_opted_out_sources_without_writing(self) -> None:
+        service = _service()
+        async with self.sessions() as session, session.begin():
+            other = UserSettings(user_id=2, memory_enabled=True)
+            session.add_all([UserSettings(user_id=1, memory_enabled=True), other])
+            for ttl in (None, True, 0, 31):
+                self.assertIsNone(await self._put(service, session, _candidate("Bad", kind=MemoryKind.WORKING, ttl_days=ttl)))
+            await self._put(service, session, _candidate("Python", predicate="language"))
+            temp = await self._put(service, session, _candidate("Zed", kind=MemoryKind.WORKING, ttl_days=1))
+            await self._put(service, session, _candidate("Helix"), user_id=2, visibility="guild_shared")
+            before = await _snapshot(service, session, user_id=1, guild_id=10)
+            self.assertIn("Zed", before.user)
+            self.assertIn("Helix", before.guild)
+            other.memory_enabled = False
+            await session.flush()
+            after = await _snapshot(service, session, user_id=1, guild_id=10, now=temp.expires_at)
+            self.assertEqual(after.source_count, 1)
+            self.assertIn("Python", after.user)
+            self.assertNotIn("Zed", after.user)
+            self.assertNotIn("Helix", after.rendered)
+            self.assertFalse(session.dirty or session.deleted or session.new)
+
+    async def test_forgetting_after_sharing_erases_historical_summaries_and_derived_text(self) -> None:
+        service = _service()
+        async with self.sessions() as session, session.begin():
+            await self._enable(session, 1)
+            source = await self._put(service, session, _candidate("Helix"))
+            other = await self._put(service, session, _candidate("Python", predicate="language"))
+            await self._put(service, session, _candidate("dark mode", predicate="theme"), guild_id=20)
+            summary = _row("Edits Python in Helix", category="project", memory_kind="summary", confidence=0.99,
+                           source_memory_ids=[source.id, other.id])
+            session.add(summary)
+            await service.set_memory_visibility(
+                session, requester_user_id=1, guild_id=10, memory_id=source.id, visibility="guild_shared",
             )
+            self.assertEqual(summary.status, MemoryStatus.RETRACTED)
+            await service.delete_memory(session, 1, source.id)
+            self.assertIsNone(await session.get(Memory, summary.id))
+            view = await _snapshot(service, session, user_id=1, guild_id=10)
+            self.assertNotIn("Helix", view.rendered)
+            unaffected = await _snapshot(service, session, user_id=1, guild_id=20)
+            self.assertIn("dark mode", unaffected.user)
+
+    async def test_derived_text_cannot_outlive_a_source(self) -> None:
+        service = _service()
+        for operation in ("replace", "retract", "forget", "change_scope"):
+            with self.subTest(operation=operation):
+                async with self.sessions() as session:
+                    await self._enable(session, 1)
+                    first = await self._put(service, session, _candidate("Helix"))
+                    other = await self._put(service, session, _candidate("Python", predicate="language"))
+                    summary = _row("Edits Python in Helix", category="project", memory_kind="summary",
+                                   confidence=0.99, source_memory_ids=[first.id, other.id])
+                    session.add(summary)
+                    before = await _snapshot(service, session, user_id=1, guild_id=10)
+                    self.assertIn(summary.summary, before.user)
+                    if operation == "replace":
+                        await self._put(service, session, _candidate("Zed"))
+                    elif operation == "retract":
+                        await self._put(service, session, _candidate("", operation=MemoryOperation.RETRACT))
+                    elif operation == "forget":
+                        await service.delete_memory(session, 1, first.id)
+                    else:
+                        await service.set_memory_visibility(
+                            session, requester_user_id=1, guild_id=10, memory_id=first.id, visibility="guild_shared",
+                        )
+                    cached = await _snapshot(service, session, user_id=1, guild_id=10)
+                    self.assertNotIn(summary.summary, cached.rendered)
+                    self.assertNotIn(summary, await self._active(session))
+                    if operation == "forget":
+                        self.assertIsNone(await session.get(Memory, summary.id))
+                    retrieved = await service.retriever.retrieve(
+                        session, requester_user_id=1, guild_id=10, query="Edits Python in Helix",
+                        owner_user_ids=(1,), include_history=True,
+                    )
+                    self.assertNotIn(summary, retrieved)
+                    await session.rollback()
+
+    async def test_same_summary_with_new_value_supersedes_instead_of_reviving_current(self) -> None:
+        service = _service()
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            first = await self._put(service, session, _candidate("Helix"))
+            assert first is not None
+            replacement = await self._put(service, session, replace(_candidate("Zed"), summary=first.summary))
+            assert replacement is not None
+            self.assertNotEqual(first.id, replacement.id)
+            self.assertEqual(MemoryStatus.SUPERSEDED.value, first.status)
+            self.assertIsNotNone(first.valid_until)
+            self.assertEqual(first.id, replacement.supersedes_id)
+            self.assertEqual(["Zed"], [row.object_text for row in await self._active(session)])
+
+    async def test_same_summary_under_another_key_is_rekeyed_not_duplicated(self) -> None:
+        service = _service(embedding_model="fixture")
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            first = await self._put(service, session, _candidate("Helix"), candidate_embedding=[0.1])
+            moved = await self._put(
+                service, session, _candidate("Helix", predicate="favorite_editor"), candidate_embedding=[0.9],
+            )
+            assert first is not None
+            self.assertIs(first, moved)
+            self.assertEqual(("favorite_editor", 2, [0.1]), (first.predicate, first.reinforcement_count, first.embedding))
+            self.assertEqual([first], await self._active(session))
+            self.assertEqual(1, len((await session.scalars(select(Memory))).all()))
+
+    async def test_writes_never_touch_other_owner_or_guild_scopes(self) -> None:
+        service = _service()
+        shared = replace(_candidate("Helix"), suggested_visibility=MemoryVisibility.GUILD_SHARED)
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
+            other_user = await self._put(service, session, _candidate("Helix", predicate="other"), user_id=2)
+            other_guild = await self._put(service, session, shared, guild_id=11)
+            mine = await self._put(service, session, shared)
+
+            rows = await self._active(session)
+            assert mine is not None and other_user is not None and other_guild is not None
+            self.assertEqual(3, len({row.id for row in rows}))
+            self.assertEqual([1, 1, 1], [row.reinforcement_count for row in rows])
+            self.assertEqual("other", other_user.predicate)
+            self.assertEqual((11, "guild:11:user:1"), (other_guild.guild_id, other_guild.subject_key))
+            self.assertIsNone(mine.supersedes_id)
+
+    async def test_sensitive_and_opted_out_candidates_write_nothing(self) -> None:
+        service = _service()
+        async with self.sessions() as session:
+            # Sensitivity is gated before the opt-in lookup, so not even a settings row is created.
+            self.assertIsNone(await self._put(service, session, _candidate("password hunter2")))
+            self.assertEqual([], (await session.scalars(select(UserSettings))).all())
+            await self._enable(session, 1, enabled=False)
+            # A precomputed candidate re-checks opt-in at write time.
+            self.assertIsNone(await self._put(service, session, _candidate("Zed")))
+            # Opt-out wins over an invalid explicit scope instead of raising.
+            self.assertIsNone(await self._put(service, session, _candidate("Helix"), guild_id=None, visibility="lore"))
+            self.assertEqual([], (await session.scalars(select(Memory))).all())
 
     async def test_retrieval_excludes_inactive_and_uses_related_entities(self) -> None:
         now = datetime.now(timezone.utc)
-        async with self.factory() as session:
-            related = Memory(
-                guild_id=10,
-                user_id=1,
-                visibility="private",
-                category="project",
-                memory_kind="fact",
-                status="active",
-                subject_key="user:1",
-                predicate="current_project",
-                object_text="Builds a Discord assistant",
-                summary="Builds a Discord assistant",
-                tags=[],
-                related_entities=["nycti"],
-                confidence=0.9,
-                valid_from=now,
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            related = _row(
+                "Builds a Discord assistant", category="project", subject_key="user:1", predicate="current_project",
+                object_text="Builds a Discord assistant", related_entities=["nycti"], valid_from=now,
                 last_confirmed_at=now,
             )
-            session.add_all(
-                [
-                    related,
-                    Memory(
-                        guild_id=10,
-                        user_id=1,
-                        visibility="private",
-                        category="project",
-                        memory_kind="fact",
-                        status="superseded",
-                        summary="Old Nycti architecture",
-                        tags=["nycti"],
-                        confidence=1.0,
-                    ),
-                    Memory(
-                        guild_id=10,
-                        user_id=1,
-                        visibility="private",
-                        category="project",
-                        memory_kind="working",
-                        status="active",
-                        summary="Temporary Nycti task",
-                        tags=["nycti"],
-                        confidence=1.0,
-                        expires_at=now - timedelta(minutes=1),
-                    ),
-                ]
-            )
+            session.add_all([
+                related,
+                _row("Old Nycti architecture", category="project", status="superseded", tags=["nycti"], confidence=1.0),
+                _row("Temporary Nycti task", category="project", memory_kind="working", tags=["nycti"],
+                     confidence=1.0, expires_at=now - timedelta(minutes=1)),
+            ])
             await session.flush()
-
             selected = await MemoryRetriever(cast(Settings, _settings())).retrieve(
-                session,
-                requester_user_id=1,
-                guild_id=10,
-                query="Nycti",
-                owner_user_ids=(1,),
+                session, requester_user_id=1, guild_id=10, query="Nycti", owner_user_ids=(1,),
             )
-
             self.assertEqual([related], selected)
 
     async def test_background_consolidation_creates_bounded_summary_and_cooldown(self) -> None:
         now = datetime.now(timezone.utc)
         client = _ConsolidationLLMClient()
-        extractor = _QueuedExtractor([], settings=_settings())
-        service = MemoryService(
-            cast(object, extractor),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, client),  # type: ignore[arg-type]
-            embedding_model=None,
-        )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            session.add_all(
-                [
-                    Memory(
-                        guild_id=10,
-                        user_id=1,
-                        visibility="private",
-                        category="project",
-                        memory_kind="fact",
-                        status="active",
-                        subject_key="user:1",
-                        predicate=predicate,
-                        summary=summary,
-                        object_text=summary,
-                        tags=[],
-                        confidence=0.9,
-                        valid_from=now,
-                        last_confirmed_at=now,
-                        updated_at=now,
-                    )
-                    for predicate, summary in (
-                        ("current_project", "Builds Nycti"),
-                        ("primary_language", "Uses Python"),
-                        ("code_style", "Prefers small modules"),
-                    )
-                ]
-            )
-            guild_lore = Memory(
-                guild_id=10,
-                user_id=1,
-                visibility="lore",
-                category="lore",
-                memory_kind="lore",
-                status="active",
-                subject_key="guild:10",
-                predicate="deploy_name",
-                summary="Calls failed deploys moon launches",
-                object_text="moon launches",
-                tags=[],
-                confidence=0.9,
-                valid_from=now,
-                last_confirmed_at=now,
-                updated_at=now,
+        service = _service(client)
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            session.add_all([
+                _row(summary, category="project", subject_key="user:1", predicate=predicate, object_text=summary,
+                     valid_from=now, last_confirmed_at=now, updated_at=now)
+                for predicate, summary in (
+                    ("current_project", "Builds Nycti"),
+                    ("primary_language", "Uses Python"),
+                    ("code_style", "Prefers small modules"),
+                )
+            ])
+            guild_lore = _lore(
+                "Calls failed deploys moon launches", subject_key="guild:10", predicate="deploy_name",
+                object_text="moon launches", valid_from=now, last_confirmed_at=now, updated_at=now,
             )
             session.add(guild_lore)
             await session.flush()
@@ -1123,9 +824,7 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(plan)
             decision, result = await service.consolidation.generate(plan)
             consolidated = await service.consolidation.apply(session, plan=plan, decision=decision)
-            skipped = await service.consolidation.prepare(
-                session, user_id=1, guild_id=10, now=now + timedelta(minutes=1),
-            )
+            skipped = await service.consolidation.prepare(session, user_id=1, guild_id=10, now=now + timedelta(minutes=1))
 
             assert consolidated is not None and result is not None
             self.assertEqual(MemoryKind.SUMMARY.value, consolidated.memory_kind)
@@ -1136,10 +835,10 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, client.calls)
 
     async def test_consolidation_skips_missing_model_and_keeps_usage_for_invalid_ids(self) -> None:
-        extractor = _QueuedExtractor([], settings=SimpleNamespace())
         response = SimpleNamespace(text='{"should_consolidate": true, "summary": "Prefers tea", "source_ids": null}')
         client = SimpleNamespace(complete_chat=AsyncMock(return_value=response))
-        service = MemoryService(extractor, MemoryRetriever(_settings()), llm_client=client, embedding_model=None)
+        service = _service(client)
+        service.consolidation.settings = SimpleNamespace()
         plan = SimpleNamespace(user_id=1, sources=())
         self.assertEqual((None, None), await service.consolidation.generate(plan))
         client.complete_chat.assert_not_awaited()
@@ -1147,62 +846,37 @@ class MemoryLifecycleDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((None, response), await service.consolidation.generate(plan))
         client.complete_chat.assert_awaited_once()
 
+    async def test_invalid_source_ids_reject_the_entire_consolidation(self) -> None:
+        response = SimpleNamespace(text="")
+        service = _service(SimpleNamespace(complete_chat=AsyncMock(return_value=response)))
+        plan = SimpleNamespace(user_id=1, sources=tuple(
+            SimpleNamespace(id=i, summary="Likes tea", predicate="preference", memory_kind="fact") for i in (1, 2)
+        ))
+        for ids in ([1, 2, 99], [1, 2, 1], [1, 2, True], [1, 2, {}]):
+            with self.subTest(ids=ids):
+                response.text = json.dumps({"should_consolidate": True, "summary": "Prefers tea", "source_ids": ids})
+                self.assertEqual((None, response), await service.consolidation.generate(plan))
+
     async def test_optional_enrichment_failures_do_not_abort_memory_transaction(self) -> None:
         now = datetime.now(timezone.utc)
-        extractor = _QueuedExtractor([], settings=_settings())
-        service = MemoryService(
-            cast(object, extractor),  # type: ignore[arg-type]
-            MemoryRetriever(cast(Settings, _settings())),
-            llm_client=cast(object, _FailingEnrichmentLLMClient()),  # type: ignore[arg-type]
-            embedding_model=None,
+        failing = SimpleNamespace(
+            is_model_available=lambda _model: True,
+            complete_chat=AsyncMock(side_effect=RuntimeError("provider unavailable")),
         )
-        async with self.factory() as session:
-            session.add(UserSettings(user_id=1, memory_enabled=True))
-            session.add_all(
-                [
-                    Memory(
-                        guild_id=10,
-                        user_id=1,
-                        visibility="private",
-                        category="project",
-                        memory_kind="fact",
-                        status="active",
-                        subject_key="user:1",
-                        predicate=f"fact_{index}",
-                        summary=f"Durable fact {index}",
-                        tags=[],
-                        confidence=0.9,
-                        valid_from=now,
-                        last_confirmed_at=now,
-                        updated_at=now,
-                    )
-                    for index in range(3)
-                ]
-            )
+        service = _service(failing)
+        async with self.sessions() as session:
+            await self._enable(session, 1)
+            session.add_all([
+                _row(f"Durable fact {index}", category="project", subject_key="user:1", predicate=f"fact_{index}",
+                     valid_from=now, last_confirmed_at=now, updated_at=now)
+                for index in range(3)
+            ])
             await session.flush()
-
             plan = await service.consolidation.prepare(session, user_id=1, guild_id=10, now=now)
             self.assertIsNotNone(plan)
             self.assertEqual((None, None), await service.consolidation.generate(plan))
             await session.commit()
             self.assertEqual(3, len((await session.scalars(select(Memory))).all()))
-
-    @staticmethod
-    async def _store(
-        service: MemoryService,
-        session: AsyncSession,
-    ) -> tuple[Memory | None, object | None]:
-        candidates, result = await service.generate_memory_candidates(
-            current_message="durable memory update", recent_context="",
-        )
-        memory = await service.store_memory_candidate(
-            session, candidate=candidates[0],
-            user_id=1,
-            guild_id=10,
-            channel_id=20,
-            source_message_id=30,
-        )
-        return memory, result
 
 
 if __name__ == "__main__":

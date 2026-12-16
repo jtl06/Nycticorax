@@ -4,14 +4,13 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 import discord
 from discord.ext import commands
 
 from nycti.changelog_service import ChangelogService
-from nycti.db.backup_worker import SQLiteBackupWorker
 from nycti.chat.run_state import AnswerProfile
 from nycti.runtime import Runtime, build_application
 from nycti.debug_summary import DAILY_LOG_SUMMARY_CHECK_SECONDS, post_daily_logs_summary_if_due
@@ -21,10 +20,7 @@ from nycti.discord.common import (
     SERVER_ONLY_MESSAGE,
     is_configured_guild,
 )
-from nycti.discord.invocation import (
-    AmbientAddressednessClassifier,
-    DiscordInvocationPolicy,
-)
+from nycti.discord.invocation import DiscordInvocationPolicy
 from nycti.discord.message_pipeline import handle_discord_message
 from nycti.discord.reply_controls import LABELS, reply_view, report_message
 from nycti.discord.rate_limits import (
@@ -33,46 +29,26 @@ from nycti.discord.rate_limits import (
 )
 from nycti.discord.registration import register_bot_commands
 from nycti.feedback import ResponseDiagnosticCache, handle_bad_bot_feedback
-from nycti.feedback_store import prune_expired_response_diagnostics
 from nycti.formatting import format_discord_message_link, render_custom_emoji_aliases
-from nycti.live_benchmark_storage import prune_expired_live_benchmark_attempts
 from nycti.message_context import MessageContextCollector
 from nycti.memory.background import BackgroundMemoryWriter
-from nycti.memory.maintenance import repair_memory_store
 from nycti.emoji_catalog import EmojiCatalog, guild_replacements
 from nycti.emoji_learning import EmojiLearner
 from nycti.emoji_backfill import EmojiHistoryBackfill
 from nycti.procedures import BackgroundProcedureLearner
 from nycti.request_control import ActiveRequestRegistry
-from nycti.usage import (
-    prune_action_idempotency_before,
-    prune_agent_telemetry_before,
-    prune_message_debug_events_before,
-    prune_usage_events_before,
-)
+from nycti.retention import RetentionPolicy, run_retention_maintenance
 
 LOGGER = logging.getLogger(__name__)
-USAGE_EVENTS_RETENTION_DAYS = 7
-DELIVERED_REMINDER_RETENTION_DAYS = 30
-MEMORY_RETENTION_NEVER_RETRIEVED_DAYS = 180
-MEMORY_RETENTION_STALE_RETRIEVED_DAYS = 365
 RETENTION_CHECK_INTERVAL_SECONDS = 86400
-_MEMORY_MAINTENANCE_FIELDS = (
-    "sensitive_memories_deleted",
-    "sensitive_profile_lines_deleted",
-    "legacy_memories_normalized",
-    "shared_configurations_promoted",
-    "shared_watchlist_symbols_migrated",
-    "legacy_market_configurations_retired",
-)
 THUMBS_DOWN = "\U0001f44e"
 _EMOJI_MODIFIERS = "️\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
 
 
-class NyctiCommandTree(discord.app_commands.CommandTree):
+class NyctiCommandTree(discord.app_commands.CommandTree["NyctiBot"]):
     """Single access gate for every slash command, autocomplete and component callback."""
 
-    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+    async def interaction_check(self, interaction: discord.Interaction["NyctiBot"], /) -> bool:
         if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
             LOGGER.debug("Ignoring Discord interaction while the outbound rate-limit cooldown is active.")
             return False
@@ -82,6 +58,7 @@ class NyctiCommandTree(discord.app_commands.CommandTree):
         ):
             return True
         if not interaction.response.is_done():
+            request: Callable[[], Awaitable[object]]
             if interaction.type is discord.InteractionType.autocomplete:
                 request = lambda: interaction.response.autocomplete([])  # noqa: E731
             else:
@@ -92,7 +69,7 @@ class NyctiCommandTree(discord.app_commands.CommandTree):
 
     async def on_error(
         self,
-        interaction: discord.Interaction,
+        interaction: discord.Interaction["NyctiBot"],
         error: discord.app_commands.AppCommandError,
     ) -> None:
         if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(getattr(error, "original", error)):
@@ -132,12 +109,7 @@ class NyctiBot(commands.Bot):
         self._invocation_policy = DiscordInvocationPolicy(
             modes=frozenset(settings.discord_invocation_modes),
             invocation_name=settings.discord_invocation_name,
-            ambient_channel_ids=frozenset(settings.discord_ambient_channel_ids),
-            ambient_cooldown_seconds=settings.discord_ambient_cooldown_seconds,
             configured_guild_id=settings.discord_guild_id,
-            ambient_classifier=AmbientAddressednessClassifier(
-                llm_client=self.llm_client, model=settings.openai_memory_model,
-            ),
         )
         # Lifecycle-owned workers and tasks, closed in reverse dependency order by close().
         self._background_memory_writer = BackgroundMemoryWriter(
@@ -148,7 +120,6 @@ class NyctiBot(commands.Bot):
             if self.services.procedures is not None
             else None
         )
-        self._sqlite_backup_worker = SQLiteBackupWorker(settings)
         self._changelog_service = ChangelogService(bot=self, database=database, settings=settings)
         self._tasks: dict[str, asyncio.Task[object]] = {}
         self._last_retention_run_at: datetime | None = None
@@ -162,9 +133,10 @@ class NyctiBot(commands.Bot):
         self._tasks[name] = asyncio.create_task(coroutine)
 
     async def setup_hook(self) -> None:
-        self.add_view(reply_view(list(LABELS), persistent=True))
+        persistent_view = reply_view(list(LABELS), persistent=True)
+        if persistent_view is not None:
+            self.add_view(persistent_view)
         self._spawn("market_policy_warmup", self.services.market_pages.warmup())
-        self._sqlite_backup_worker.start()
         await self._run_retention_maintenance(force=True)
         self._background_memory_writer.start()
         if self._background_procedure_learner is not None:
@@ -204,7 +176,6 @@ class NyctiBot(commands.Bot):
             shutdown.push_async_callback(self._background_memory_writer.close)
             shutdown.push_async_callback(self._emoji_learner.close)
             shutdown.push_async_callback(self._emoji_backfill.close)
-            shutdown.push_async_callback(self._sqlite_backup_worker.close)
             await self._active_requests.close()
             for result in await asyncio.gather(*tasks, return_exceptions=True):
                 if isinstance(result, Exception):
@@ -237,59 +208,9 @@ class NyctiBot(commands.Bot):
         last_run = self._last_retention_run_at
         if not force and last_run is not None and (now - last_run).total_seconds() < RETENTION_CHECK_INTERVAL_SECONDS:
             return
-        usage_cutoff = now - timedelta(days=USAGE_EVENTS_RETENTION_DAYS)
-        reminder_cutoff = now - timedelta(days=DELIVERED_REMINDER_RETENTION_DAYS)
-        never_days = getattr(
-            self.settings, "memory_retention_never_retrieved_days", MEMORY_RETENTION_NEVER_RETRIEVED_DAYS
+        await run_retention_maintenance(
+            self.database, services=self.services, policy=RetentionPolicy.from_settings(self.settings), now=now,
         )
-        stale_days = getattr(
-            self.settings, "memory_retention_stale_retrieved_days", MEMORY_RETENTION_STALE_RETRIEVED_DAYS
-        )
-        usage_days = USAGE_EVENTS_RETENTION_DAYS
-        async with self.database.session() as session:
-            # (count, log template or None, extra log args); awaited in the original order.
-            results: list[tuple[int, str | None, tuple[object, ...]]] = [
-                (await prune_usage_events_before(session, cutoff=usage_cutoff),
-                 "Pruned %s usage event(s) older than %s days.", (usage_days,)),
-                (await prune_message_debug_events_before(session, cutoff=usage_cutoff),
-                 "Pruned %s message debug event(s) older than %s days.", (usage_days,)),
-                (await prune_agent_telemetry_before(session, cutoff=usage_cutoff),
-                 "Pruned %s agent run/step/tool telemetry event(s) older than %s days.", (usage_days,)),
-                (await prune_action_idempotency_before(session, cutoff=usage_cutoff),
-                 "Pruned %s expired action idempotency key(s).", ()),
-                (await prune_expired_response_diagnostics(session, now=now), None, ()),
-                (await prune_expired_live_benchmark_attempts(session, now=now),
-                 "Pruned %s expired live benchmark attempt(s).", ()),
-                (await self.services.reminders.prune_delivered_before(session, cutoff=reminder_cutoff),
-                 "Pruned %s delivered reminder(s) older than %s days.", (DELIVERED_REMINDER_RETENTION_DAYS,)),
-            ]
-            maintenance = await repair_memory_store(session, now=now)
-            results += [
-                (await self.services.memory.prune_stale_memories(
-                    session,
-                    now=now,
-                    never_retrieved_older_than_days=never_days,
-                    stale_retrieved_older_than_days=stale_days,
-                ), "Pruned %s stale memory row(s) (never retrieved > %s days, or last retrieved > %s days).",
-                 (never_days, stale_days)),
-                (await self.services.memory.refresh_all_memory_snapshots(session, now=now), None, ()),
-                (await self.services.procedures.prune(session, now=now)
-                 if self.services.procedures is not None else 0,
-                 "Pruned or retired %s procedural memory row(s).", ()),
-            ]
-            maintenance_counts = tuple(getattr(maintenance, field) for field in _MEMORY_MAINTENANCE_FIELDS)
-            if any(count > 0 for count in (*(r[0] for r in results), *maintenance_counts)):
-                await session.commit()
-            if any(maintenance_counts):
-                LOGGER.info(
-                    "Memory maintenance deleted_sensitive=%s removed_profile_lines=%s "
-                    "normalized_legacy=%s promoted_shared_config=%s migrated_watchlist_symbols=%s "
-                    "retired_legacy_market_config=%s.",
-                    *maintenance_counts,
-                )
-            for count, template, extra in results:
-                if template is not None and count > 0:
-                    LOGGER.info(template, count, *extra)
         self._last_retention_run_at = now
 
     async def _deliver_reminder(self, reminder) -> bool:
@@ -303,6 +224,10 @@ class NyctiBot(commands.Bot):
             DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc)
             LOGGER.warning("Failed to fetch reminder channel %s for reminder %s.", reminder.channel_id, reminder.id)
             return False
+        send = getattr(channel, "send", None)
+        if not callable(send):
+            LOGGER.warning("Reminder channel %s cannot receive reminder %s.", reminder.channel_id, reminder.id)
+            return False
         lines = [
             f"<@{reminder.user_id}> reminder: {reminder.reminder_text}",
             f"Scheduled for <t:{int(reminder.remind_at.timestamp())}:F>.",
@@ -313,7 +238,7 @@ class NyctiBot(commands.Bot):
             )
             lines.append(f"Original message: {link}")
         try:
-            await channel.send(
+            await send(
                 "\n".join(lines),
                 allowed_mentions=discord.AllowedMentions(
                     everyone=False, roles=False, users=[discord.Object(id=reminder.user_id)], replied_user=False,
@@ -341,6 +266,8 @@ class NyctiBot(commands.Bot):
             LOGGER.exception("Could not observe emoji reaction in guild %s.", payload.guild_id)
 
     async def _remember_observed_members(self, message: discord.Message) -> None:
+        if message.guild is None:
+            return
         await self._remember_member_objects(guild_id=message.guild.id, members=[message.author, *message.mentions])
 
     async def _remember_member_objects(self, *, guild_id: int, members: list[object]) -> None:

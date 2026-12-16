@@ -3,20 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-try:
-    import discord
-except ModuleNotFoundError:  # pragma: no cover - minimal test environments may omit discord.py
-    class _DiscordStub:
-        class Forbidden(Exception):
-            pass
-
-        class HTTPException(Exception):
-            pass
-
-        class NotFound(Exception):
-            pass
-
-    discord = _DiscordStub()
+import discord
 from sqlalchemy import select
 
 from nycti.changelog import build_changelog_announcement

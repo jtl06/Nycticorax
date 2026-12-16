@@ -220,9 +220,21 @@ def _snapshot_from_quote_result(
         timezone_name=_clean_optional_text(result.get("exchangeTimezoneName")),
         market_state=market_state,
         regular_timestamp=_coerce_int(result.get("regularMarketTime")),
-        **{name: _coerce_float(result.get(key)) for name, key in _SNAPSHOT_FLOATS.items()},
-        **dict(zip(("extended_session", "extended_price", "extended_timestamp"), selected or (None, None, None))),
+        regular_price=_snapshot_float(result, "regular_price"),
+        regular_previous_close=_snapshot_float(result, "regular_previous_close"),
+        regular_change=_snapshot_float(result, "regular_change"),
+        regular_percent_change=_snapshot_float(result, "regular_percent_change"),
+        market_cap=_snapshot_float(result, "market_cap"),
+        shares_outstanding=_snapshot_float(result, "shares_outstanding"),
+        implied_shares_outstanding=_snapshot_float(result, "implied_shares_outstanding"),
+        extended_session=selected[0] if selected is not None else None,
+        extended_price=selected[1] if selected is not None else None,
+        extended_timestamp=selected[2] if selected is not None else None,
     )
+
+
+def _snapshot_float(result: Mapping[str, object], name: str) -> float | None:
+    return _coerce_float(result.get(_SNAPSHOT_FLOATS[name]))
 
 
 def _preferred_quote_page_sessions_for_time(result: Mapping[str, object], now: datetime | None) -> set[str] | None:

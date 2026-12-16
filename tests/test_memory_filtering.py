@@ -16,7 +16,7 @@ from nycti.memory.filtering import (
     lexical_similarity,
     should_skip_memory_extraction,
 )
-from nycti.memory.extractor import MemoryExtractor
+from nycti.memory.extractor import MemoryCandidate, MemoryExtractor
 from nycti.memory.lifecycle import MemoryKind, MemoryOperation
 from nycti.memory.profile import (
     clean_profile_markdown,
@@ -186,6 +186,15 @@ def _extractor(client: _MemoryLLMClient) -> MemoryExtractor:
     )
 
 
+async def _extract_one(
+    client: _MemoryLLMClient, message: str, context: str = "", **kwargs: bool,
+) -> MemoryCandidate | None:
+    candidates, _ = await _extractor(client).extract_many(
+        current_message=message, recent_context=context, **kwargs,
+    )
+    return candidates[0] if candidates else None
+
+
 @dataclass(frozen=True)
 class _ExtractCase:
     name: str
@@ -319,6 +328,13 @@ NORMALIZATION_CASES = (
         expect={"memory_kind": MemoryKind.FACT, "ttl_days": None},
     ),
     _ExtractCase(
+        "temporary_request_cannot_be_saved_forever",
+        _payload("plan", "Using Zed for a migration", ["editor"], "private",
+                 memory_kind="working", operation="upsert", predicate="migration_editor", value="Zed"),
+        "Remember that I use Zed for the next 7 days.",
+        expect=None,
+    ),
+    _ExtractCase(
         "working_kind_with_explicit_temporary_request",
         _WORKING_EDITOR,
         "Remember that I use Zed for the next 7 days.",
@@ -419,11 +435,7 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(case.name):
                 client = _MemoryLLMClient(case.payload)
                 kwargs = {"correction_context": True} if case.correction_context else {}
-                candidate, _ = await _extractor(client).extract(
-                    current_message=case.message,
-                    recent_context=case.context,
-                    **kwargs,
-                )
+                candidate = await _extract_one(client, case.message, case.context, **kwargs)
                 if case.expect is None:
                     self.assertIsNone(candidate)
                     continue
@@ -440,6 +452,18 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
                 if case.user_prompt:
                     self.assertIn(case.user_prompt, client.user_prompt)
 
+    async def test_invalid_model_judgments_never_authorize_writes(self) -> None:
+        valid = json.loads(_payload("preference", "Prefers dark mode", ["theme"], "private"))
+        for key, value in (
+            ("confidence", "NaN"), ("confidence", True), ("confidence", float("inf")),
+            ("confidence", 101), ("contains_sensitive", None), ("contains_sensitive", "uncertain"),
+            ("tags", None), ("memory", ["text"]),
+        ):
+            with self.subTest(field=key, value=value):
+                client = _MemoryLLMClient(json.dumps({**valid, key: value}))
+                candidate = await _extract_one(client, "Remember I prefer dark mode.")
+                self.assertIsNone(candidate)
+
     async def test_memory_content_limits_preserve_more_bounded_detail(self) -> None:
         payload = _payload(
             "preference",
@@ -448,10 +472,7 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
             "private",
         )
 
-        candidate, _ = await _extractor(_MemoryLLMClient(payload)).extract(
-            current_message="I prefer " + ("detailed context " * 60),
-            recent_context="",
-        )
+        candidate = await _extract_one(_MemoryLLMClient(payload), "I prefer " + ("detailed context " * 60))
 
         assert candidate is not None
         self.assertEqual(320, len(candidate.summary))

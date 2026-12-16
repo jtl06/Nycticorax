@@ -6,11 +6,13 @@ import re
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer, load_only
 
 from nycti.db.models import MemberAlias, MemberIdentity, Memory, UserSettings
+from nycti.memory.extractor import TICKER_SYMBOL_RE, ticker_fact
 from nycti.memory.filtering import (
     contains_sensitive_pattern,
-    is_shareable_market_configuration,
+    is_legacy_market_configuration,
 )
 from nycti.memory.lifecycle import (
     ACTIVE_MEMORY_STATUS,
@@ -19,9 +21,11 @@ from nycti.memory.lifecycle import (
     active_memory_fields,
     build_subject_key,
     close_memory,
+    memory_is_recallable,
     normalize_predicate,
 )
 from nycti.memory.profile import strip_sensitive_profile_lines
+from nycti.memory.writes import invalidate_derivatives
 from nycti.memory.visibility import MemoryVisibility, normalize_memory_visibility
 
 
@@ -33,21 +37,33 @@ _MARKET_SCOPE_RE = re.compile(
     r"\b(?:market|markets|stock|stocks|ticker|tickers|watchlist|report|reports|queries)\b",
     re.IGNORECASE,
 )
-_TICKER_STOPWORDS = frozenset(
-    {
-        "AI",
-        "API",
-        "CEO",
-        "ETF",
-        "FUTURE",
-        "INCLUDE",
-        "MARKET",
-        "REPORT",
-        "STOCK",
-        "TICKER",
-        "USD",
-    }
-)
+_TICKER_STOPWORDS = frozenset("AI API CEO ETF FUTURE INCLUDE MARKET REPORT STOCK TICKER USD".split())
+
+
+async def scrub_sensitive_memory(session: AsyncSession, now: datetime) -> dict[str, int]:
+    """Reapply the current privacy filter without reading embeddings or reclassifying visibility."""
+    sensitive: list[Memory] = []
+    removed = 0
+    rows = await session.stream_scalars(select(Memory).options(
+        load_only(Memory.user_id, Memory.summary, Memory.source_excerpt, Memory.object_text)
+    ).execution_options(yield_per=200))
+    async for row in rows:
+        if contains_sensitive_pattern(f"{row.summary}\n{row.source_excerpt or ''}\n{row.object_text or ''}"):
+            sensitive.append(row)
+    for row in sensitive:
+        await invalidate_derivatives(session, row, now, forget=True)
+        await session.delete(row)
+    profiles = select(UserSettings).options(load_only(UserSettings.personal_profile_md)).where(
+        UserSettings.personal_profile_md != ""
+    )
+    for settings in await session.scalars(profiles):
+        existing = settings.personal_profile_md
+        cleaned = strip_sensitive_profile_lines(existing)
+        if cleaned != existing:
+            removed += max(1, len(existing.splitlines()) - len(cleaned.splitlines()))
+            settings.personal_profile_md = cleaned
+    await session.flush()
+    return {"sensitive_memories_deleted": len(sensitive), "sensitive_profile_lines_deleted": removed}
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +71,7 @@ class MemoryMaintenanceResult:
     sensitive_memories_deleted: int = 0
     sensitive_profile_lines_deleted: int = 0
     legacy_memories_normalized: int = 0
-    shared_configurations_promoted: int = 0
-    shared_watchlist_symbols_migrated: int = 0
+    watchlist_symbols_migrated: int = 0
     legacy_market_configurations_retired: int = 0
 
 
@@ -65,189 +80,116 @@ async def repair_memory_store(
     *,
     now: datetime,
 ) -> MemoryMaintenanceResult:
-    """Idempotently scrub unsafe rows and normalize legacy memory metadata."""
-
-    deleted_memories = 0
+    """One-time upgrade of legacy memories; never reinterpret a typed private watchlist."""
+    scrubbed = await scrub_sensitive_memory(session, now)
     normalized_memories = 0
-    promoted_memories = 0
-    migrated_watchlist_symbols = 0
-    retired_market_configurations = 0
-    memories = list((await session.scalars(select(Memory))).all())
+    migrated_watchlist_symbols = retired_market_configurations = 0
+    memories = list(await session.scalars(
+        select(Memory).where(Memory.status == ACTIVE_MEMORY_STATUS).options(defer(Memory.embedding))
+    ))
+    legacy: list[Memory] = []
     for memory in memories:
-        combined_text = "\n".join(
-            part
-            for part in (memory.summary, memory.source_excerpt or "")
-            if part.strip()
-        )
-        if contains_sensitive_pattern(combined_text):
-            await session.delete(memory)
-            deleted_memories += 1
-            continue
-        if memory.status != ACTIVE_MEMORY_STATUS:
-            continue
-
-        changed = False
         try:
             visibility = normalize_memory_visibility(memory.visibility)
         except ValueError:
+            # A malformed scope is not evidence of an old shared setting.
             visibility = MemoryVisibility.PRIVATE
-            memory.visibility = visibility.value
-            changed = True
-        if (
-            visibility is MemoryVisibility.PRIVATE
-            and memory.guild_id is not None
-            and is_shareable_market_configuration(
-                summary=memory.summary,
-                source_excerpt=memory.source_excerpt or "",
-                tags=memory.tags,
+            legacy_market = False
+        else:
+            legacy_market = (
+                not (memory.predicate or "").strip() and not memory.subject_key
+                and visibility in (MemoryVisibility.PRIVATE, MemoryVisibility.GUILD_SHARED)
+                and is_legacy_market_configuration(
+                    summary=memory.summary, source_excerpt=memory.source_excerpt or "", tags=memory.tags,
+                )
             )
-        ):
-            visibility = MemoryVisibility.GUILD_SHARED
-            memory.visibility = visibility.value
-            promoted_memories += 1
-            changed = True
-
+        memory.visibility = visibility.value
         try:
-            memory_kind = MemoryKind(str(memory.memory_kind or ""))
+            kind = MemoryKind(memory.memory_kind)
         except ValueError:
-            memory_kind = MemoryKind.LORE if memory.category == "lore" else MemoryKind.FACT
-            memory.memory_kind = memory_kind.value
-            changed = True
-        expected_subject = build_subject_key(
-            user_id=memory.user_id,
-            guild_id=memory.guild_id,
-            kind=memory_kind,
-            visibility=visibility.value,
+            kind = MemoryKind.LORE if memory.category == "lore" else MemoryKind.FACT
+            memory.memory_kind = kind.value
+        memory.subject_key = build_subject_key(
+            user_id=memory.user_id, guild_id=memory.guild_id, kind=kind, visibility=visibility.value,
         )
-        if memory.subject_key != expected_subject:
-            memory.subject_key = expected_subject
-            changed = True
-        if not str(memory.predicate or "").strip():
-            fallback = (
-                f"shared_market_configuration_{memory.id}"
-                if visibility is MemoryVisibility.GUILD_SHARED
-                else f"legacy_{memory.category}_{memory.id}"
-            )
-            memory.predicate = normalize_predicate(None, fallback=fallback)
-            changed = True
-        if not str(memory.object_text or "").strip():
+        if not (memory.predicate or "").strip():
+            memory.predicate = normalize_predicate(None, fallback=f"legacy_{memory.category}_{memory.id}")
+        if not (memory.object_text or "").strip():
             memory.object_text = memory.summary[:320]
-            changed = True
-        if memory.valid_from is None:
-            memory.valid_from = memory.created_at
-            changed = True
-        if memory.last_confirmed_at is None:
-            memory.last_confirmed_at = memory.created_at
-            changed = True
-        if changed:
+        memory.valid_from = memory.valid_from or memory.created_at
+        memory.last_confirmed_at = memory.last_confirmed_at or memory.created_at
+        if session.is_modified(memory):
             memory.updated_at = now
             normalized_memories += 1
+        shared_setting = (visibility is MemoryVisibility.GUILD_SHARED
+                          and (memory.predicate or "").startswith(LEGACY_SHARED_MARKET_PREFIX))
+        if ((legacy_market or shared_setting) and memory.guild_id is not None
+                and kind is MemoryKind.FACT and memory_is_recallable(memory, now=now)):
+            legacy.append(memory)
 
-    member_tokens_by_guild = await _member_tokens_by_guild(session)
+    member_tokens_by_guild = await _member_tokens_by_guild(session) if legacy else {}
     known_symbols_by_guild = _known_ticker_symbols(memories)
-    existing_shared_symbols = {
-        (int(memory.guild_id), str(memory.object_text or "").strip().upper())
-        for memory in memories
-        if memory.guild_id is not None
-        and memory.status == ACTIVE_MEMORY_STATUS
-        and str(memory.predicate or "").startswith(SHARED_MARKET_TICKER_PREFIX)
-        and str(memory.object_text or "").strip()
+    # Dedupe shared settings in their guild and personal settings only within their owner.
+    existing = {
+        (m.visibility, m.user_id if m.visibility == "private" else m.guild_id, m.object_text.strip().upper())
+        for m in memories if m.object_text and memory_is_recallable(m, now=now)
+        and (m.predicate or "").startswith((PERSONAL_MARKET_TICKER_PREFIX, SHARED_MARKET_TICKER_PREFIX))
     }
-    for memory in memories:
-        if (
-            memory.guild_id is None
-            or memory.status != ACTIVE_MEMORY_STATUS
-            or memory.visibility != MemoryVisibility.GUILD_SHARED.value
-            or not str(memory.predicate or "").startswith(LEGACY_SHARED_MARKET_PREFIX)
-        ):
-            continue
-        guild_id = int(memory.guild_id)
+    for memory in legacy:
+        assert memory.guild_id is not None
+        guild_id = memory.guild_id
         symbols = _legacy_market_symbols(
             memory,
             known_symbols=known_symbols_by_guild.get(guild_id, set()),
             member_tokens=member_tokens_by_guild.get(guild_id, set()),
         )
+        shared = memory.visibility == MemoryVisibility.GUILD_SHARED
         for symbol in symbols:
-            identity = (guild_id, symbol)
-            if identity in existing_shared_symbols:
+            identity = (memory.visibility, guild_id if shared else memory.user_id, symbol)
+            if identity in existing or not TICKER_SYMBOL_RE.fullmatch(symbol):
                 continue
+            predicate, summary = ticker_fact(symbol, shared=shared)
             session.add(Memory(**active_memory_fields(
                 now,
                 guild_id=guild_id,
                 channel_id=memory.channel_id,
                 user_id=memory.user_id,
                 source_message_id=memory.source_message_id,
-                visibility=MemoryVisibility.GUILD_SHARED.value,
-                category="preference",
-                memory_kind=MemoryKind.FACT.value,
-                subject_key=build_subject_key(
-                    user_id=memory.user_id,
-                    guild_id=guild_id,
-                    kind=MemoryKind.FACT,
-                    visibility=MemoryVisibility.GUILD_SHARED.value,
-                ),
-                predicate=f"{SHARED_MARKET_TICKER_PREFIX}{symbol.casefold()}",
-                object_text=symbol,
-                summary=f"Include {symbol} in shared market reports",
-                source_excerpt=memory.source_excerpt,
-                tags=["stock", "ticker", "shared_watchlist", symbol.casefold()],
+                visibility=memory.visibility, subject_key=memory.subject_key, category="preference",
+                memory_kind=MemoryKind.FACT.value, predicate=predicate, object_text=symbol, summary=summary,
+                tags=["stock", "ticker", "shared_watchlist" if shared else "watchlist", symbol.casefold()],
+                expires_at=memory.expires_at, valid_until=memory.valid_until,
                 confidence=memory.confidence,
                 reinforcement_count=max(memory.reinforcement_count or 1, 1),
                 related_entities=[symbol.casefold()],
                 valid_from=memory.valid_from or memory.created_at,
                 last_confirmed_at=memory.last_confirmed_at or memory.created_at,
             )))
-            existing_shared_symbols.add(identity)
+            existing.add(identity)
             known_symbols_by_guild.setdefault(guild_id, set()).add(symbol)
             migrated_watchlist_symbols += 1
         close_memory(memory, MemoryStatus.CONSOLIDATED, now)
         retired_market_configurations += 1
 
-    removed_profile_lines = 0
-    settings_rows = list((await session.scalars(select(UserSettings))).all())
-    for settings in settings_rows:
-        existing = settings.personal_profile_md
-        cleaned = strip_sensitive_profile_lines(existing)
-        if cleaned == existing:
-            continue
-        removed_profile_lines += max(
-            len([line for line in existing.splitlines() if line.strip()])
-            - len([line for line in cleaned.splitlines() if line.strip()]),
-            0,
-        )
-        settings.personal_profile_md = cleaned
-
     await session.flush()
     return MemoryMaintenanceResult(
-        sensitive_memories_deleted=deleted_memories,
-        sensitive_profile_lines_deleted=removed_profile_lines,
+        **scrubbed,
         legacy_memories_normalized=normalized_memories,
-        shared_configurations_promoted=promoted_memories,
-        shared_watchlist_symbols_migrated=migrated_watchlist_symbols,
+        watchlist_symbols_migrated=migrated_watchlist_symbols,
         legacy_market_configurations_retired=retired_market_configurations,
     )
 
 
 async def _member_tokens_by_guild(session: AsyncSession) -> dict[int, set[str]]:
     by_guild: dict[int, set[str]] = {}
-    aliases = list((await session.scalars(select(MemberAlias))).all())
-    identities = list((await session.scalars(select(MemberIdentity))).all())
-    for guild_id, values in [
-        *[(alias.guild_id, (alias.alias,)) for alias in aliases],
-        *[
-            (
-                identity.guild_id,
-                (identity.username, identity.global_name, identity.display_name),
-            )
-            for identity in identities
-        ],
-    ]:
-        tokens = by_guild.setdefault(int(guild_id), set())
-        for value in values:
-            tokens.update(
-                token.upper()
-                for token in re.findall(r"[A-Za-z][A-Za-z0-9]{1,15}", value or "")
-            )
+    for query in (
+        select(MemberAlias.guild_id, MemberAlias.alias),
+        select(MemberIdentity.guild_id, MemberIdentity.username, MemberIdentity.global_name, MemberIdentity.display_name),
+    ):
+        for guild_id, *values in await session.execute(query):
+            tokens = by_guild.setdefault(guild_id, set())
+            for value in values:
+                tokens.update(token.upper() for token in re.findall(r"[A-Za-z][A-Za-z0-9]{1,15}", value or ""))
     return by_guild
 
 

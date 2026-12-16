@@ -12,36 +12,25 @@ MENTION_MARKER_RE = re.compile(
 MAX_PROFILE_CHARS = 1_600
 
 
+def _normalized_lines(text: str) -> list[str]:
+    """Non-empty lines with internal whitespace collapsed."""
+    return [line for line in (" ".join(raw.split()) for raw in text.splitlines()) if line]
+
+
 def clean_profile_markdown(text: str) -> str:
     cleaned = text.strip()
     if cleaned.startswith("```"):
         cleaned = cleaned.strip("`").strip()
         if cleaned.lower().startswith("markdown"):
             cleaned = cleaned[8:].strip()
-    lines = []
-    for line in cleaned.splitlines():
-        normalized = " ".join(line.strip().split())
-        if normalized:
-            lines.append(normalized)
-    cleaned = "\n".join(lines)
-    return cleaned[:MAX_PROFILE_CHARS]
+    return "\n".join(_normalized_lines(cleaned))[:MAX_PROFILE_CHARS]
 
 
 def strip_noncaller_profile_lines(profile_md: str) -> str:
-    lines: list[str] = []
-    for line in profile_md.splitlines():
-        normalized = " ".join(line.strip().split())
-        if not normalized:
-            continue
-        if MENTION_MARKER_RE.search(normalized):
-            continue
-        lines.append(normalized)
-    return "\n".join(lines)
+    return "\n".join(line for line in _normalized_lines(profile_md) if not MENTION_MARKER_RE.search(line))
 
 
 def strip_sensitive_profile_lines(profile_md: str) -> str:
     return "\n".join(
-        line
-        for line in profile_md.splitlines()
-        if line.strip() and not contains_sensitive_pattern(line)
+        line for line in profile_md.splitlines() if line.strip() and not contains_sensitive_pattern(line)
     )

@@ -11,27 +11,7 @@ from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Any, TypeVar
 
-try:
-    import discord
-except ModuleNotFoundError:  # pragma: no cover - test environments may not install discord.py
-    class _DiscordStub:
-        class Message:  # type: ignore[empty-body]
-            pass
-
-        class NotFound(Exception):
-            pass
-
-        class Forbidden(Exception):
-            pass
-
-        class HTTPException(Exception):
-            pass
-
-        class abc:
-            class Messageable:  # type: ignore[empty-body]
-                pass
-
-    discord = _DiscordStub()
+import discord
 
 from nycti.context_assembly import (
     DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,

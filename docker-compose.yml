@@ -1,30 +1,13 @@
-version: "3.9"
-
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: nycti
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d nycti"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
   bot:
     build: .
     env_file:
       - .env
-    depends_on:
-      db:
-        condition: service_healthy
+    volumes:
+      - nycti-data:/data
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
 
 volumes:
-  postgres-data:
+  nycti-data:

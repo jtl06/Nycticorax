@@ -2,66 +2,41 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock
 
+from research_fakes import FakeLLM, FakeTavily, make_service, usage
+from tool_fakes import tool_outcome
 from nycti.chat.deep_research import (
-    WebResearchService,
-    DeepResearchConfig,
     DeepResearchModelCall,
     DeepResearchResult,
     DeepResearchSearchCall,
     MAX_REDUCTION_INPUT_CHARS,
 )
-from nycti.chat.run_state import ToolOutcome, ToolStatus
-from nycti.chat.tools.research import deep_research
+from nycti.chat.research_evidence import evidence_excerpt, extracted_content, normalize_sources
+from nycti.chat.run_state import RequestScope, ToolStatus
 from nycti.chat.tools.parsing import DeepResearchToolArguments
-from nycti.chat.tools.parsing import parse_deep_research_arguments
-from nycti.llm.types import LLMResult, LLMUsage
-from nycti.tavily.models import (
-    TavilyExtractResponse,
-    TavilyExtractResult,
-    TavilySearchResponse,
-    TavilySearchResult,
-)
-
-
-def _usage(*, feature: str) -> LLMUsage:
-    return LLMUsage(
-        feature=feature,
-        model="economy-model",
-        prompt_tokens=10,
-        completion_tokens=5,
-        total_tokens=15,
-        estimated_cost_usd=0.00001,
-    )
+from nycti.chat.tools.research import deep_research
+from nycti.tavily.models import TavilyExtractResult, TavilySearchResponse, TavilySearchResult
 
 
 class DeepResearchToolParsingTests(unittest.TestCase):
     def test_parser_accepts_web_question_and_rejects_removed_nested_arguments(self) -> None:
         with self.subTest("question with nullable focus"):
-            payload = parse_deep_research_arguments('{"question":"Compare Alpha","focus":null}')
+            payload = DeepResearchToolArguments.parse('{"question":"Compare Alpha","focus":null}')
             assert payload is not None
             self.assertEqual("Compare Alpha", payload.question)
             self.assertIsNone(payload.focus)
         for field in ("symbols", "urls", "youtube_urls", "calculations"):
             with self.subTest(removed_field=field):
-                self.assertIsNone(parse_deep_research_arguments(json.dumps({
+                self.assertIsNone(DeepResearchToolArguments.parse(json.dumps({
                     "question": "Compare Alpha", field: ["value"],
                 })))
 
 
 class CompositeResearchCancellationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelling_research_cancels_all_parallel_searches(self) -> None:
-        class ImmediatePlanner:
-            async def complete_chat(self, **kwargs: object) -> LLMResult:
-                feature = str(kwargs["feature"])
-                if feature != "deep_research_plan":
-                    raise AssertionError("reduction must not start after cancellation")
-                return LLMResult(
-                    text='{"queries":["source one","source two"]}',
-                    usage=_usage(feature=feature),
-                )
-
         class BlockingSearch:
             def __init__(self) -> None:
                 self.started = 0
@@ -82,13 +57,8 @@ class CompositeResearchCancellationTests(unittest.IsolatedAsyncioTestCase):
             async def extract(self, url: str, **kwargs: object) -> object:
                 raise AssertionError("extract must not run after cancellation")
 
-        tavily = BlockingSearch()
-        service = WebResearchService(
-            llm_client=ImmediatePlanner(),  # type: ignore[arg-type]
-            tavily_client=tavily,  # type: ignore[arg-type]
-            config=DeepResearchConfig(economy_model="economy-model"),
-        )
-        task = asyncio.create_task(service.research("Research a disputed claim."))
+        llm, tavily = FakeLLM(("source one", "source two")), BlockingSearch()
+        task = asyncio.create_task(make_service(llm, tavily).research("Research a disputed claim."))
         await asyncio.wait_for(tavily.all_started.wait(), timeout=1)
 
         task.cancel()
@@ -96,151 +66,65 @@ class CompositeResearchCancellationTests(unittest.IsolatedAsyncioTestCase):
             await task
         await asyncio.sleep(0)
 
-        self.assertEqual(2, tavily.started)
-        self.assertEqual(2, tavily.cancelled)
+        self.assertEqual((2, 2), (tavily.started, tavily.cancelled))
+        self.assertEqual(["deep_research_plan"], [call["feature"] for call in llm.calls])
 
 
 class CompositeResearchEvidenceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_large_reducer_message_contains_complete_parseable_evidence_json(self) -> None:
-        class CapturingLLM:
-            def __init__(self) -> None:
-                self.reduction_messages: list[str] = []
-
-            async def complete_chat(self, **kwargs: object) -> LLMResult:
-                feature = str(kwargs["feature"])
-                if feature == "deep_research_plan":
-                    return LLMResult(
-                        text=json.dumps(
-                            {"queries": ["Q" * 240, "independent countercheck"]}
-                        ),
-                        usage=_usage(feature=feature),
-                    )
-                messages = kwargs["messages"]
-                assert isinstance(messages, list)
-                user_message = messages[-1]
-                assert isinstance(user_message, dict)
-                self.reduction_messages.append(str(user_message["content"]))
-                return LLMResult(
-                    text=(
-                        '{"summary":"Supported by the supplied evidence [S1].",'
-                        '"source_ids":["S1"]}'
-                    ),
-                    usage=_usage(feature=feature),
-                )
-
-        class LargeEvidenceTavily:
-            async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
-                query_slug = "long" if query.startswith("Q") else "countercheck"
-                return TavilySearchResponse(
-                    query=query,
-                    results=[
-                        TavilySearchResult(
-                            title="T" * 300,
-                            url=f"https://agency.gov/reports/{query_slug}/{index}",
-                            content="S" * 900,
-                            score=0.9,
-                            published_date="D" * 64,
-                        )
-                        for index in range(4)
-                    ],
-                )
-
-            async def extract(
-                self,
-                url: str,
-                **kwargs: object,
-            ) -> TavilyExtractResponse:
-                return TavilyExtractResponse(
-                    url=url,
-                    query=str(kwargs.get("query") or ""),
-                    results=[
-                        TavilyExtractResult(
-                            url=url,
-                            title="Official source",
-                            raw_content="E" * 1_800,
-                        )
-                    ],
-                )
-
-        llm = CapturingLLM()
-        service = WebResearchService(
-            llm_client=llm,  # type: ignore[arg-type]
-            tavily_client=LargeEvidenceTavily(),  # type: ignore[arg-type]
-            config=DeepResearchConfig(
-                economy_model="economy-model",
-                max_extracts=8,
-            ),
+    def test_extract_requires_matching_source_before_replacing_snippet(self) -> None:
+        source, = normalize_sources(
+            [TavilySearchResult("Report", "https://example.org/results/", "Original snippet")],
+            0, max_results_per_query=1, max_excerpt_chars=100,
         )
+        other = TavilyExtractResult("https://example.org/other", "Unrelated content")
+        match = TavilyExtractResult("https://example.org/results#section", "Matching content")
+        for results, expected in (([other], "Original snippet"), ([other, match], "Matching content")):
+            extracted = {source.canonical_url: extracted_content(results, source, 100)}
+            self.assertEqual(evidence_excerpt(source, extracted), expected)
 
-        result = await service.research("Compare the complete evidence rigorously.")
+    async def test_large_reducer_message_contains_complete_parseable_evidence_json(self) -> None:
+        def large_results(query: str) -> list[TavilySearchResult]:
+            slug = "long" if query.startswith("Q") else "countercheck"
+            return [
+                TavilySearchResult(
+                    title="T" * 300, url=f"https://agency.gov/reports/{slug}/{index}",
+                    content="S" * 900, score=0.9, published_date="D" * 64,
+                )
+                for index in range(4)
+            ]
+
+        llm = FakeLLM(("Q" * 240, "independent countercheck"))
+        tavily = FakeTavily(large_results, extract_text=lambda url: "E" * 1_800)
+
+        result = await make_service(llm, tavily, max_extracts=8).research("Compare the complete evidence rigorously.")
 
         self.assertTrue(result.has_evidence)
-        self.assertEqual(2, len(llm.reduction_messages))
+        messages = [
+            str(call["messages"][-1]["content"]) for call in llm.calls if call["feature"] == "deep_research_reduce"
+        ]
+        self.assertEqual(2, len(messages))
         marker = "Evidence JSON:\n"
-        for message in llm.reduction_messages:
+        for message in messages:
             self.assertLessEqual(len(message), MAX_REDUCTION_INPUT_CHARS)
             self.assertIn(marker, message)
             evidence = json.loads(message.split(marker, 1)[1])
             self.assertIsInstance(evidence, list)
             self.assertGreaterEqual(len(evidence), 1)
 
-    async def test_title_only_search_hits_return_no_evidence(self) -> None:
-        class PlannerOnlyLLM:
-            async def complete_chat(self, **kwargs: object) -> LLMResult:
-                feature = str(kwargs["feature"])
-                if feature != "deep_research_plan":
-                    raise AssertionError("empty evidence must not be reduced")
-                return LLMResult(
-                    text='{"queries":["empty source one","empty source two"]}',
-                    usage=_usage(feature=feature),
-                )
-
-        class TitleOnlyTavily:
-            async def search(self, query: str, **kwargs: object) -> TavilySearchResponse:
-                return TavilySearchResponse(
-                    query=query,
-                    results=[
-                        TavilySearchResult(
-                            title="A title without evidence",
-                            url=f"https://example.com/{query.replace(' ', '-')}",
-                            content="",
-                        )
-                    ],
-                )
-
-            async def extract(self, url: str, **kwargs: object) -> TavilyExtractResponse:
-                return TavilyExtractResponse(url=url, query=None, results=[])
-
-        service = WebResearchService(
-            llm_client=PlannerOnlyLLM(),  # type: ignore[arg-type]
-            tavily_client=TitleOnlyTavily(),  # type: ignore[arg-type]
-            config=DeepResearchConfig(economy_model="economy-model"),
-        )
-
-        result = await service.research("Verify the latest claim with sources.")
-
-        self.assertFalse(result.has_evidence)
-        self.assertTrue(all(outcome.status == ToolStatus.EMPTY for outcome in result.outcomes))
-        self.assertEqual(1, len(result.model_calls))
-
 
 class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_research_tool_result_preserves_provenance(self) -> None:
-        usage = _usage(feature="deep_research_plan")
+        plan_usage = usage("deep_research_plan")
         planning = DeepResearchModelCall(
-            stage="planning",
-            feature="deep_research_plan",
-            model="economy-model",
-            status="ok",
-            latency_ms=1,
-            usage=usage,
+            stage="planning", feature="deep_research_plan", model="economy-model", status="ok", latency_ms=1,
+            usage=plan_usage,
         )
         cases = (
             # name, call id, queries, url, content, model calls, focus, expected usages (None: unchecked)
             (
                 "usage and source provenance", "deep-1", ("official Alpha", "independent Alpha"),
                 "https://agency.gov/report", "Official web evidence: https://agency.gov/report",
-                (planning,), "primary evidence", (usage,),
+                (planning,), "primary evidence", (plan_usage,),
             ),
             (
                 "large evidence is bounded", "deep-large", ("broad Alpha research",),
@@ -255,13 +139,9 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
                     question="Compare Alpha",
                     queries=queries,
                     outcomes=(
-                        ToolOutcome(
-                            call_id=call_id,
-                            tool_name="deep_research",
-                            arguments=json.dumps({"query": query}, separators=(",", ":")),
-                            status=ToolStatus.OK,
-                            content=content,
-                            provenance=(url,),
+                        tool_outcome(
+                            call_id, "deep_research", json.dumps({"query": query}, separators=(",", ":")),
+                            ToolStatus.OK, content, provenance=(url,),
                         ),
                     ),
                     model_calls=model_calls,
@@ -269,12 +149,10 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
                     extract_calls=(),
                     used_fallback=False,
                 )
-                executor = _CompositeExecutor(_StaticResearchService(research_result))
+                service = SimpleNamespace(research=AsyncMock(return_value=research_result))
 
                 result = await deep_research(
-                    executor,
-                    DeepResearchToolArguments(question="Compare Alpha rigorously", focus=focus),
-                    None,
+                    _executor(service), DeepResearchToolArguments(question="Compare Alpha rigorously", focus=focus), RequestScope(user_id=1),
                 )
 
                 self.assertIn(url, result.provenance)
@@ -282,13 +160,12 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
                 if expected_usages is not None:
                     self.assertEqual(ToolStatus.OK, result.status)
                     self.assertIn("Official web evidence", result.content)
-                    self.assertEqual(expected_usages, result.usage_records)
+                    self.assertEqual(sum(u.total_tokens for u in expected_usages), result.metrics["deep_research_total_tokens"])
 
     async def test_cancelling_meta_tool_cancels_composite_service(self) -> None:
         service = _BlockingResearchService()
-        executor = _CompositeExecutor(service)
         task = asyncio.create_task(
-            deep_research(executor, DeepResearchToolArguments(question="Research this", focus=None), None)
+            deep_research(_executor(service), DeepResearchToolArguments(question="Research this", focus=None), RequestScope(user_id=1))
         )
         await asyncio.wait_for(service.started.wait(), timeout=1)
 
@@ -299,30 +176,12 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(service.cancelled)
 
 
-class _StaticResearchService:
-    def __init__(self, result: DeepResearchResult) -> None:
-        self.result = result
-
-    async def research(
-        self,
-        question: str,
-        *,
-        timeout_seconds: float | None = None,
-    ) -> DeepResearchResult:
-        return self.result
-
-
 class _BlockingResearchService:
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.cancelled = False
 
-    async def research(
-        self,
-        question: str,
-        *,
-        timeout_seconds: float | None = None,
-    ) -> DeepResearchResult:
+    async def research(self, question: str, **kwargs: object) -> DeepResearchResult:
         self.started.set()
         try:
             await asyncio.Event().wait()
@@ -332,10 +191,8 @@ class _BlockingResearchService:
         raise AssertionError("unreachable")
 
 
-class _CompositeExecutor:
-    def __init__(self, service: object) -> None:
-        self.deep_research_service = service
-        self.deep_research_semaphore = asyncio.Semaphore(2)
+def _executor(service: object) -> SimpleNamespace:
+    return SimpleNamespace(deep_research_service=service, deep_research_semaphore=asyncio.Semaphore(2))
 
 
 if __name__ == "__main__":

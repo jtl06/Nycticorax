@@ -30,8 +30,9 @@ def parse_history(symbol: str, payload: object, *, interval: str, start: datetim
     values = quotes[0]
     if not isinstance(values, Mapping):
         raise ValueError("Malformed Yahoo candle values")
-    arrays = {key: values.get(key) for key in ("open", "high", "low", "close")}
-    if any(not isinstance(items, list) or len(items) != len(stamps) for items in arrays.values()):
+    arrays = {key: items for key in ("open", "high", "low", "close")
+              if isinstance(items := values.get(key), list) and len(items) == len(stamps)}
+    if len(arrays) != 4:
         raise ValueError("Misaligned Yahoo candle arrays")
     rows = {}
     for index, stamp in enumerate(stamps):

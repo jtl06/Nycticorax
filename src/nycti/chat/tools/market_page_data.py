@@ -196,7 +196,7 @@ def _stockanalysis(url, symbol, page, now):
     previous = next((_number(row[1]) for row in page.rows if len(row) == 2 and row[0] == "Previous Close"), None)
     if previous is None:
         raise MarketPageDataError("Missing regular-session comparison price")
-    points = []
+    points: list[QuotePoint] = []
     for index, token in enumerate(tokens[:-2]):
         if not re.fullmatch(r"[\d,]+[.]\d+", token):
             continue

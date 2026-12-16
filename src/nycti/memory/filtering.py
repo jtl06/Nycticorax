@@ -5,40 +5,10 @@ import re
 from collections import Counter
 
 ALLOWED_MEMORY_CATEGORIES = {"preference", "plan", "project", "lore"}
-STOPWORDS = {
-    "a",
-    "an",
-    "and",
-    "are",
-    "at",
-    "be",
-    "but",
-    "for",
-    "from",
-    "have",
-    "i",
-    "if",
-    "in",
-    "is",
-    "it",
-    "its",
-    "just",
-    "me",
-    "my",
-    "of",
-    "on",
-    "or",
-    "our",
-    "so",
-    "that",
-    "the",
-    "this",
-    "to",
-    "we",
-    "with",
-    "you",
-    "your",
-}
+STOPWORDS = frozenset(
+    "a an and are at be but for from have i if in is it its just me my of on or our so that the this "
+    "to we with you your".split()
+)
 LOW_VALUE_PATTERNS = (
     re.compile(r"^(lol|lmao|lmfao|ok|okay|nice|cool|bet|yup|nope|same|true|wtf)[!. ]*$", re.I),
     re.compile(r"^(ha){2,}[!. ]*$", re.I),
@@ -140,7 +110,7 @@ GUILD_SHARED_CONFIGURATION_PATTERNS = (
         re.I,
     ),
 )
-SHAREABLE_MARKET_CONFIGURATION_PATTERNS = (
+LEGACY_MARKET_CONFIGURATION_PATTERNS = (
     re.compile(
         r"\b(?:future|default|shared|server|guild|watchlist)\b.{0,100}"
         r"\b(?:market|stock|ticker|report|query|track)\b",
@@ -264,13 +234,13 @@ def has_guild_shared_configuration_signal(text: str) -> bool:
     return _matches_any(GUILD_SHARED_CONFIGURATION_PATTERNS, text, reject_sensitive=True)
 
 
-def is_shareable_market_configuration(
+def is_legacy_market_configuration(
     *,
     summary: str,
     source_excerpt: str,
     tags: list[str] | None,
 ) -> bool:
-    """Conservatively identify legacy market-report defaults that may be guild-visible."""
+    """Identify old market-report settings, never their visibility."""
 
     combined = " ".join((summary, source_excerpt, " ".join(tags or []))).strip()
     if not combined or contains_sensitive_pattern(combined):
@@ -279,7 +249,7 @@ def is_shareable_market_configuration(
         re.search(r"\b(?:market|stock|stocks|ticker|tickers|watchlist)\b", combined, re.I)
     )
     return has_market_scope and any(
-        pattern.search(combined) for pattern in SHAREABLE_MARKET_CONFIGURATION_PATTERNS
+        pattern.search(combined) for pattern in LEGACY_MARKET_CONFIGURATION_PATTERNS
     )
 
 
@@ -309,11 +279,9 @@ def should_skip_memory_extraction(
         return True, "transient"
     if correction_context:
         return False, "explicit_correction"
-    if looks_like_low_value_chatter(cleaned) and not has_durable_memory_signal(cleaned):
-        return True, "low_value"
-    if not has_durable_memory_signal(cleaned):
-        return True, "no_durable_signal"
-    return False, "candidate"
+    if has_durable_memory_signal(cleaned):
+        return False, "candidate"
+    return True, "low_value" if looks_like_low_value_chatter(cleaned) else "no_durable_signal"
 
 
 def tokenize(text: str) -> list[str]:

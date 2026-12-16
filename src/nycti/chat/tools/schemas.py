@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
 from dataclasses import MISSING, dataclass, field, fields
 from functools import cache
-import json
 from typing import Any, Self, get_args, get_origin, get_type_hints
 from types import UnionType
 
-from nycti.formatting import parse_json_object_payload
+from nycti.llm.payloads import parse_json_object_payload
 
 WEB_SEARCH_TOOL_NAME = "web"
 STOCK_QUOTE_TOOL_NAME = "quote"
@@ -18,7 +16,6 @@ ANNUAL_PERFORMANCE_TOOL_NAME = "annual_perf"
 GET_CHANNEL_CONTEXT_TOOL_NAME = "channel_ctx"
 IMAGE_SEARCH_TOOL_NAME = "img_search"
 EXTRACT_URL_TOOL_NAME = "url_extract"
-BROWSER_EXTRACT_TOOL_NAME = "browser_extract"
 YOUTUBE_TRANSCRIPT_TOOL_NAME = "yt_transcript"
 CREATE_REMINDER_TOOL_NAME = "reminder"
 SEND_CHANNEL_MESSAGE_TOOL_NAME = "send_msg"
@@ -48,16 +45,19 @@ class Argument:
     def schema(self) -> dict[str, object]:
         result: dict[str, object] = {"type": self.kind if self.required else [self.kind, "null"]}
         if self.kind == "array":
-            items = {"type": "string"}
+            items: dict[str, object] = {"type": "string"}
             if self.choices:
                 items["enum"] = list(self.choices)
             result["items"] = items
         elif self.choices:
             result["enum"] = list(self.choices) if self.required else [*self.choices, None]
+        lower, upper = {"array": ("minItems", "maxItems"), "string": ("minLength", "maxLength")}.get(
+            self.kind, ("minimum", "maximum"),
+        )
         if self.minimum is not None:
-            result["minItems" if self.kind == "array" else "minimum"] = self.minimum
+            result[lower] = self.minimum
         if self.maximum is not None:
-            result["maxItems" if self.kind == "array" else "maximum"] = self.maximum
+            result[upper] = self.maximum
         if self.description:
             result["description"] = self.description
         return result
@@ -98,10 +98,10 @@ class Argument:
         return value
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ToolInput:
     """One declaration for the provider schema and local decoding. Normalize only domain-specific inputs."""
 
-    __slots__ = ()
     strict_json = False
 
     @classmethod
@@ -129,10 +129,14 @@ class ToolInput:
 
     @classmethod
     def parse(cls, arguments: str) -> Self | None:
+        return cls.from_payload(parse_json_object_payload(arguments, strict=cls.strict_json))
+
+    @classmethod
+    def from_payload(cls, payload: object) -> Self | None:
+        if not isinstance(payload, dict):
+            return None
+        data = payload.copy()
         try:
-            data = json.loads(arguments) if cls.strict_json else parse_json_object_payload(arguments)
-            if not isinstance(data, dict):
-                return None
             specs = cls.arguments()
             if cls.strict_json and data.keys() - {arg.name for arg in specs}:
                 return None
@@ -140,16 +144,3 @@ class ToolInput:
             return cls(**{arg.name: arg.decode(data.get(arg.name, MISSING)) for arg in specs})
         except (TypeError, ValueError, OverflowError):
             return None
-
-
-def build_chat_tools(
-    enabled_names: Collection[str] | None = None,
-    *,
-    promoted_tool_names: Sequence[str] = (),
-) -> list[dict[str, object]]:
-    from nycti.chat.tools.registry import build_registered_tools
-
-    return build_registered_tools(
-        enabled_names,
-        promoted_tool_names=promoted_tool_names,
-    )

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import base64
-import math
 import re
 from typing import Any
 
 from nycti.chat.action_confirmation import EmojiImportAction
 from nycti.discord.emoji_import import fetch_emoji_image
 from nycti.emoji_catalog import EMOJI_TOKEN, ObservedEmoji
-from nycti.formatting import parse_json_object_payload
+from nycti.llm.payloads import parse_json_object_payload
 from nycti.memory.filtering import contains_sensitive_pattern
 from nycti.usage import record_usage
 
@@ -75,7 +74,7 @@ async def assess_emoji(
     if not isinstance(payload, dict) or payload.get("safe") is not True:
         return None
     confidence = payload.get("confidence")
-    if (type(confidence) not in (int, float) or not math.isfinite(confidence)
+    if (not isinstance(confidence, (int, float)) or isinstance(confidence, bool)
             or not 0.82 <= confidence <= 1):
         return None
     if safety_only:

@@ -1,25 +1,27 @@
 from __future__ import annotations
 
-import asyncio
+from collections import Counter
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 import time
 
 from nycti.chat.tool_budget import ToolBudgetSelection, available_tools_after_budget_skip, select_tool_calls_for_run
-from nycti.chat.tool_runner import ToolCallLike, ToolRunner
-from nycti.chat.evidence_enforcement import append_evidence_guidance
+from nycti.chat.tool_runner import ToolBatchTimeout, ToolRunner
+from nycti.chat.evidence_enforcement import append_evidence_guidance, prepare_answer_for_delivery
 from nycti.chat.loop_messages import append_assistant_tool_call_message, append_skipped_tool_result, append_tool_outcomes
-from nycti.chat.orchestrator_support import increment_metric, tool_call_signature
-from nycti.chat.run_state import AgentRun, AgentStep, CorrectionKind, StopReason, ToolOutcome
-from nycti.chat.tools.parsing import parse_tool_symbol_list_arguments
-from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME, build_chat_tools
+from nycti.chat.orchestrator_support import increment_metric
+from nycti.chat.run_state import AgentRun, AgentStep, CorrectionKind, RequestScope, StopReason, ToolOutcome, ToolStatus
+from nycti.chat.tools.registry import Schedule, build_chat_tools, get_tool_spec, tool_schedule
+from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
+from nycti.llm.tool_calls import call_signature
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
 from nycti.timing import elapsed_ms
 
 
 if TYPE_CHECKING:
-    from nycti.llm.client import LLMChatTurn
+    from nycti.llm.types import LLMChatTurn
+    from nycti.llm.tool_calls import LLMToolCall
 
 
 @dataclass(kw_only=True, slots=True)
@@ -28,10 +30,7 @@ class ToolSession:
 
     run: AgentRun
     runner: ToolRunner
-    guild_id: int | None
-    channel_id: int | None
-    user_id: int
-    source_message_id: int | None
+    scope: RequestScope
     progress: ResponseProgressReporter | None
     names: set[str] = field(init=False)
     schemas: list[dict[str, object]] = field(init=False)
@@ -41,13 +40,22 @@ class ToolSession:
         self._set_names(set(self.run.answer_plan.eligible_tool_names))
 
     def _set_names(self, names: set[str]) -> None:
-        plan = self.run.answer_plan
-        assert plan is not None
         self.names = names
-        self.schemas = build_chat_tools(names, promoted_tool_names=plan.promoted_tool_names)
+        self.schemas = build_chat_tools(names)
 
     async def handle(self, turn: LLMChatTurn) -> str:
         run = self.run
+        # Ambiguous IDs cannot safely correlate a write to a receipt. Do not replay that protocol turn.
+        ids = {call.id for call in turn.tool_calls if isinstance(call.id, str) and call.id.strip()}
+        if len(ids) != len(turn.tool_calls):
+            increment_metric(run.metrics, "invalid_tool_batch_count")
+            if run.use_correction(CorrectionKind.DUPLICATE_TOOL):
+                run.messages.append({"role": "user", "content": (
+                    "No tools ran. Retry with a unique, non-empty call ID for each tool."
+                )})
+            else:
+                run.stop_reason = StopReason.DUPLICATE_TOOL_CALL
+            return ""
         append_assistant_tool_call_message(run.messages, turn)
         fresh = select_fresh_tool_calls(run, turn.tool_calls, available_tool_names=self.names, metrics=run.metrics)
         if not fresh:
@@ -77,14 +85,19 @@ class ToolSession:
             increment_metric(run.metrics, "tool_budget_answer_recovery_count")
             return ""
         outcomes = await self._execute(selection)
+        if self.scope.writes.uncertain:
+            # Never invite a retry or let a model infer success for an ambiguous commit.
+            run.stop_reason = run.stop_reason or StopReason.FINAL_TEXT
+            run.final_status = "failed"
+            run.final_failure_reason = "write_unverified"
+            return prepare_answer_for_delivery(run, "", metrics=run.metrics)
         if outcomes is None:
             return ""
-        if (outcomes and len(outcomes) == len(turn.tool_calls)
-                and all(o.direct_reply and o.terminal for o in outcomes)):
+        if len(outcomes) == len(turn.tool_calls) and _complete_receipts(outcomes):
             run.stop_reason = StopReason.FINAL_TEXT
-            run.final_status = "failed" if any(o.status == "error" for o in outcomes) else "success"
+            run.final_status = "failed" if any(o.result.status == "error" for o in outcomes) else "success"
             increment_metric(run.metrics, "server_rendered_reply_count")
-            return "\n\n".join(dict.fromkeys(o.direct_reply for o in run.outcomes if o.direct_reply))
+            return prepare_answer_for_delivery(run, "", metrics=run.metrics)
         if not run.remaining_tool_cost_units():
             run.stop_reason = StopReason.TOOL_CALL_BUDGET
         return ""
@@ -92,78 +105,100 @@ class ToolSession:
     async def _execute(self, selection: ToolBudgetSelection) -> list[ToolOutcome] | None:
         run = self.run
         calls = selection.executable
-        record_executable_tool_calls(run, calls)
+        selection.reserve(run)
         run.step = AgentStep.TOOLS
-        run.attempted_tools.update(call.name for call in calls)
         symbols = {
             symbol for call in calls if call.name in {"quote", "market_report"}
-            for symbol in (parse_tool_symbol_list_arguments(call.arguments, max_items=40) or ())
+            if (spec := get_tool_spec(call.name)) and (payload := spec.parse_arguments(call.arguments))
+            for symbol in getattr(payload, "symbols", ())
         }
         await advance_response_progress(
             self.progress, ResponseProgressPhase.TOOLS, tool_names=[call.name for call in calls], symbol_count=len(symbols),
         )
         started_at = time.perf_counter()
+        remaining = run.work_seconds_remaining()
         try:
-            outcomes = await asyncio.wait_for(
-                self.runner.run(
-                    calls, guild_id=self.guild_id, channel_id=self.channel_id, user_id=self.user_id,
-                    source_message_id=self.source_message_id, permissions=run.permissions,
-                    run_id=run.run_id, step_index=run.model_turns,
-                ),
-                timeout=max(run.work_seconds_remaining(), 0.001),
-            )
-        except TimeoutError:
-            selection.record_execution(run)
-            _append_unresolved(run, calls, (), "Tool execution timed out before a result was available.")
+            if remaining <= 0:
+                raise TimeoutError
+            scope = replace(self.scope, usage_records=run.usage_records, work_deadline=started_at + remaining)
+            outcomes = await self.runner.run(calls, scope=scope, timeout_seconds=remaining)
+        except TimeoutError as exc:
+            outcomes = exc.completed if isinstance(exc, ToolBatchTimeout) else []
             run.stop_reason = StopReason.DEADLINE
-            return None
         finally:
             increment_metric(run.metrics, "tool_execution_wall_ms", elapsed_ms(started_at))
 
         expected = {call.id: call for call in calls if call.id}
+        counts = Counter(o.call.id for o in outcomes)
         matched: dict[str, ToolOutcome] = {}
         for outcome in outcomes:
-            call = expected.get(outcome.call_id)
-            if call is None or outcome.call_id in matched or outcome.tool_name != call.name:
+            call = expected.get(outcome.call.id)
+            if (call is None or counts[call.id] != 1 or outcome.call.name != call.name
+                    or outcome.call.arguments != call.arguments):
                 increment_metric(run.metrics, "invalid_tool_outcome_count")
                 continue
-            matched[outcome.call_id] = outcome
-        # The expected mapping retains first-call order, even for duplicate IDs.
+            matched[outcome.call.id] = outcome
         reconciled = [matched[call_id] for call_id in expected if call_id in matched]
-        selection.record_execution(run, reconciled)
+        selection.release_invalid_research(run, reconciled)
         append_tool_outcomes(run, reconciled)
-        _append_unresolved(run, calls, reconciled, "Tool execution returned no result for this call.")
-        append_evidence_guidance(run, metrics=run.metrics, request_text=run.request_text)
-        return reconciled
+        timed_out = run.stop_reason == StopReason.DEADLINE
+        reason = ("Tool execution timed out before a result was available." if timed_out
+                  else "Tool execution returned no result for this call.")
+        _append_unresolved(run, calls, reconciled, reason)
+        append_evidence_guidance(run, metrics=run.metrics)
+        return None if timed_out else reconciled
+
+
+def _complete_receipts(outcomes: Sequence[ToolOutcome]) -> bool:
+    """A completed dependent report can also finish the settings edits it waited for."""
+    report = any(o.result.terminal and tool_schedule(o.call.name) is Schedule.AFTER_SETTINGS for o in outcomes)
+    return bool(outcomes) and all(
+        o.result.direct_reply and (
+            o.result.terminal or (report and o.result.status == ToolStatus.OK and tool_schedule(o.call.name) is Schedule.SETTINGS)
+        ) for o in outcomes
+    )
+
+
+def _blocked_signatures(run: AgentRun) -> set[tuple[str, str]]:
+    """Allow one model-requested retry for a transient read failure, never for an uncertain write."""
+    blocked = set(run.tool_attempts)
+    for outcome in run.outcomes:
+        result = outcome.result
+        if result.status != ToolStatus.ERROR or not result.retryable or result.metrics.get("invalid_tool_arguments_count"):
+            continue
+        spec = get_tool_spec(outcome.call.name)
+        signature = call_signature(outcome.call)
+        if spec and spec.read_only and not spec.once_per_run and run.tool_attempts[signature] == 1:
+            blocked.discard(signature)
+    return blocked
 
 
 def select_fresh_tool_calls(
     run: AgentRun,
-    tool_calls: Sequence[ToolCallLike],
+    tool_calls: Sequence[LLMToolCall],
     *,
     available_tool_names: Collection[str],
     metrics: dict[str, int | str] | None,
-) -> list[ToolCallLike]:
-    """Reject unauthorized, already-executed and repeated channel-context calls with receipts."""
-    fresh: list[ToolCallLike] = []
-    batch_signatures: set[str] = set()
+) -> list[LLMToolCall]:
+    """One receipt for every rejected request, including duplicates within the same batch."""
+    fresh: list[LLMToolCall] = []
+    signatures = _blocked_signatures(run)
+    attempted = run.attempted_tools
     for call in tool_calls:
-        signature = tool_call_signature(call.name, call.arguments)
+        signature = call_signature(call)
+        spec = get_tool_spec(call.name)
         if call.name not in available_tool_names:
             reason, metric = ("Rejected because this tool was not authorized for the current request.",
                               "unauthorized_tool_call_count")
-        elif signature in run.seen_tool_signatures or signature in batch_signatures:
+        elif signature in signatures:
             reason, metric = "Skipped exact duplicate tool call; use the earlier result.", "duplicate_tool_call_count"
-        elif call.name == GET_CHANNEL_CONTEXT_TOOL_NAME and (
-            call.name in run.attempted_tools or any(prior.name == call.name for prior in fresh)
-        ):
-            reason, metric = (
-                "Skipped because channel context is limited to one bounded read per response. "
-                "Use the context already returned or ask one narrow clarification.",
-                "repeated_channel_context_call_count",
-            )
+        elif spec and spec.once_per_run and call.name in attempted:
+            reason = f"Skipped because {call.name} is limited to one call per response. Use the earlier result."
+            metric = ("repeated_channel_context_call_count" if call.name == GET_CHANNEL_CONTEXT_TOOL_NAME
+                      else "duplicate_tool_call_count")
         else:
-            batch_signatures.add(signature)
+            attempted.add(call.name)
+            signatures.add(signature)
             fresh.append(call)
             continue
         append_skipped_tool_result(run, call, reason=reason)
@@ -171,14 +206,10 @@ def select_fresh_tool_calls(
     return fresh
 
 
-def record_executable_tool_calls(run: AgentRun, calls: Sequence[ToolCallLike]) -> None:
-    run.seen_tool_signatures.update(tool_call_signature(call.name, call.arguments) for call in calls)
-
-
 def _append_unresolved(
-    run: AgentRun, calls: Sequence[ToolCallLike], outcomes: Sequence[ToolOutcome], reason: str,
+    run: AgentRun, calls: Sequence[LLMToolCall], outcomes: Sequence[ToolOutcome], reason: str,
 ) -> None:
-    receipted = {outcome.call_id for outcome in outcomes}
+    receipted = {outcome.call.id for outcome in outcomes}
     for call in calls:
         if call.id and call.id not in receipted:
             receipted.add(call.id)

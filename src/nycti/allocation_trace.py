@@ -19,7 +19,7 @@ class AllocationTracer:
         self.baseline = None
         self.started_at: float | None = None
         self.last_report: float | None = None
-        self.timer = None
+        self.timer: asyncio.TimerHandle | None = None
         self.owns_tracing = False
         self.has_traced = False
 
@@ -28,7 +28,7 @@ class AllocationTracer:
         active = tracer is not None and tracer.is_tracing()
         self.has_traced = self.has_traced or active
         result = {"active": active, "owned": self.owns_tracing, "has_traced": self.has_traced}
-        if active:
+        if active and tracer is not None:
             current, peak = tracer.get_traced_memory()
             result.update(traced_current_bytes=current, traced_peak_bytes=peak,
                           tracer_metadata_bytes=tracer.get_tracemalloc_memory())

@@ -1,32 +1,78 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from io import BytesIO
 import logging
 import re
+from typing import TypedDict, TypeVar
 
 import discord
 
 from nycti.discord.progress import DiscordResponseProgress
-from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
+from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER, try_discord_request
 from nycti.formatting import (
     normalize_discord_math,
     normalize_discord_tables,
     split_message_chunks,
 )
-from nycti.table_images import extract_markdown_tables_as_images
+from nycti.table_images import TableImage, extract_markdown_tables_as_images
+from nycti.market_models import MarketReceipt
 from nycti.market_report_images import extract_market_report_images
 
 
 LOGGER = logging.getLogger(__name__)
 DISCORD_USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
+T = TypeVar("T")
+
+
+class _ViewKwargs(TypedDict, total=False):
+    view: discord.ui.View
+
+
+class _AttachmentKwargs(TypedDict, total=False):
+    attachments: list[discord.File]
 
 
 @dataclass(frozen=True, slots=True)
 class DiscordReplyDelivery:
     messages: tuple[discord.Message, ...]
     complete: bool
+
+
+async def _replace_progress(
+    progress: DiscordResponseProgress | None, request: Callable[[], Awaitable[T]],
+) -> T | None:
+    try:
+        completed, result = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(request)
+    except discord.HTTPException:
+        return None  # A fresh reply may still succeed after a failed edit or delete.
+    if completed and progress is not None:
+        progress.mark_resolved()
+    return result
+
+
+async def _render_reply(
+    text: str, reports: tuple[MarketReceipt, ...], *, can_attach: bool,
+) -> tuple[str, list[TableImage]]:
+    images = []
+    if reports and can_attach:
+        try:
+            market = await asyncio.to_thread(extract_market_report_images, text, reports)
+            text, images = market.text, market.images
+        except Exception:
+            LOGGER.warning("Watchlist image rendering failed; retaining text report.", exc_info=True)
+    text = normalize_discord_math(text)
+    if "|" in text and can_attach:
+        try:
+            tables = await asyncio.to_thread(extract_markdown_tables_as_images, text)
+            if tables.images:
+                return tables.text or text, [*images, *tables.images]
+        except Exception:
+            LOGGER.warning("Table image rendering failed; retaining text table.", exc_info=True)
+    return normalize_discord_tables(text), images
 
 
 async def send_message_reply_chunks(
@@ -36,7 +82,7 @@ async def send_message_reply_chunks(
     *,
     progress_message: discord.Message | None = None,
     progress: DiscordResponseProgress | None = None,
-    market_receipts_json: str = "[]",
+    reports: tuple[MarketReceipt, ...] = (),
     view: discord.ui.View | None = None,
 ) -> DiscordReplyDelivery:
     if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
@@ -44,23 +90,11 @@ async def send_message_reply_chunks(
             "Skipping final Discord reply because the outbound rate-limit cooldown is active."
         )
         return DiscordReplyDelivery((), complete=False)
-    market_images = []
     guild_member = getattr(getattr(message, "guild", None), "me", None)
     permissions_for = getattr(message.channel, "permissions_for", None)
     can_attach = not (guild_member is not None and callable(permissions_for)
                       and not permissions_for(guild_member).attach_files)
-    if market_receipts_json != "[]" and can_attach:
-        try:
-            extracted = await asyncio.to_thread(extract_market_report_images, text, market_receipts_json)
-            text, market_images = extracted.text, extracted.images
-        except Exception:
-            # Keep the complete numeric text if image creation is unavailable.
-            LOGGER.warning("Watchlist image rendering failed; retaining text report.", exc_info=True)
-    text = normalize_discord_math(text)
-    table_extraction = extract_markdown_tables_as_images(text)
-    text = table_extraction.text or text
-    if not table_extraction.images:
-        text = normalize_discord_tables(text)
+    text, images = await _render_reply(text, reports, can_attach=can_attach)
     chunks = split_message_chunks(text)
     bot_user_id = getattr(getattr(bot, "user", None), "id", None)
     user_mention_ids = {
@@ -78,63 +112,37 @@ async def send_message_reply_chunks(
         if user_mention_ids
         else discord.AllowedMentions.none()
     )
-    images = [*market_images, *table_extraction.images]
+
     def files() -> list[discord.File]:
         # A failed edit can consume or close its files before the fallback send.
         return [discord.File(BytesIO(image.data), filename=image.filename) for image in images]
 
-    controls = {"view": view} if view is not None else {}
+    controls: _ViewKwargs = {"view": view} if view is not None else {}
     first = (chunks[0] if chunks else text) or None
-    sent_messages = []
+    sent_messages: list[discord.Message] = []
     if progress_message is not None:
         # Fresh replies are required for user pings; edits never notify mentioned users.
-        try:
-            if user_mention_ids:
-                await progress_message.delete()
-            else:
-                sent_messages = [await progress_message.edit(
-                    content=first,
-                    allowed_mentions=allowed_mentions,
-                    **({"attachments": files()} if images else {}),
-                    **controls,
-                )]
-        except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return DiscordReplyDelivery((), complete=False)
+        if user_mention_ids:
+            await _replace_progress(progress, progress_message.delete)
         else:
-            if progress is not None:
-                progress.mark_resolved()
+            attachments: _AttachmentKwargs = {"attachments": files()} if images else {}
+            edit = partial(progress_message.edit, content=first, allowed_mentions=allowed_mentions, **attachments, **controls)
+            edited = await _replace_progress(progress, edit)
+            if edited is not None:
+                sent_messages.append(edited)
     if not sent_messages:
-        try:
-            sent = await message.reply(
-                first,
-                mention_author=False,
-                files=files(),
-                allowed_mentions=allowed_mentions,
-                **controls,
-            )
-        except discord.HTTPException as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return DiscordReplyDelivery((), complete=False)
-            raise
-        sent_messages = [sent]
-    complete = True
-    for chunk in chunks[1:]:
-        if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-            complete = False
-            break
-        try:
-            sent = await message.channel.send(
-                chunk,
-                allowed_mentions=allowed_mentions,
-            )
-        except discord.HTTPException as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                complete = False
-                break
-            raise
+        _, sent = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: message.reply(
+            first, mention_author=False, files=files(), allowed_mentions=allowed_mentions, **controls,
+        ))
+        if sent is None:
+            return DiscordReplyDelivery((), complete=False)
         sent_messages.append(sent)
-    return DiscordReplyDelivery(tuple(sent_messages), complete=complete)
+    for chunk in chunks[1:]:
+        _, sent = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: message.channel.send(chunk, allowed_mentions=allowed_mentions))
+        if sent is None:
+            return DiscordReplyDelivery(tuple(sent_messages), complete=False)
+        sent_messages.append(sent)
+    return DiscordReplyDelivery(tuple(sent_messages), complete=True)
 
 
 async def send_interaction_reply_chunks(
@@ -146,14 +154,11 @@ async def send_interaction_reply_chunks(
     allowed_mentions = discord.AllowedMentions.none()
     # An empty split still sends the raw text once, matching the previous behavior.
     for chunk in split_message_chunks(text) or [text]:
-        if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
+        if not await try_discord_request(
+            lambda: interaction.followup.send(chunk, ephemeral=ephemeral, allowed_mentions=allowed_mentions),
+            circuit_breaker=DISCORD_OUTBOUND_CIRCUIT_BREAKER,
+        ):
             return
-        try:
-            await interaction.followup.send(chunk, ephemeral=ephemeral, allowed_mentions=allowed_mentions)
-        except discord.HTTPException as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return
-            raise
 
 
 async def edit_progress_or_reply(
@@ -163,21 +168,9 @@ async def edit_progress_or_reply(
     *,
     progress: DiscordResponseProgress | None = None,
 ) -> discord.Message | None:
-    if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
-        return None
     if progress_message is not None:
-        try:
-            edited = await progress_message.edit(content=content)
-        except (discord.Forbidden, discord.HTTPException, discord.NotFound) as exc:
-            if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-                return None
-        else:
-            if progress is not None:
-                progress.mark_resolved()
+        edited = await _replace_progress(progress, partial(progress_message.edit, content=content))
+        if edited is not None:
             return edited
-    try:
-        return await source_message.reply(content, mention_author=False)
-    except discord.HTTPException as exc:
-        if DISCORD_OUTBOUND_CIRCUIT_BREAKER.record_exception(exc):
-            return None
-        raise
+    _, sent = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: source_message.reply(content, mention_author=False))
+    return sent

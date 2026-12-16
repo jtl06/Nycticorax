@@ -8,8 +8,7 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     commands = (
         ("ruff", "check", "src", "tests", "scripts"),
-        ("mypy", "src/nycti/chat/run_state.py", "src/nycti/chat/tool_eligibility.py",
-         "src/nycti/llm/provider_policy.py"),
+        ("mypy", "src", "scripts"),
         ("compileall", "-q", "src", "tests", "scripts"),
         ("pytest", "tests/", "-q"),
     )

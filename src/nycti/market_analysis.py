@@ -1,14 +1,13 @@
-"""Bounded, numeric basket analysis using the existing quote and history providers."""
+"""Bounded, numeric basket analysis over typed provider data; never renders tool evidence."""
 from __future__ import annotations
 
-import asyncio
 import calendar
 from datetime import date, datetime, timedelta, timezone
 import math
 from zoneinfo import ZoneInfo
 
-from nycti.chat.tools.history import execute_history
 from nycti.market_data import fetch_quote_inputs, market_batch
+from nycti.market_history import fetch_price_history
 from nycti.market_models import AnalysisRow, MarketAnalysis, finite_number
 
 PERIODS = ("1w", "1mo", "3mo", "6mo", "ytd", "1y")
@@ -63,8 +62,9 @@ def analyze_series(symbol, series, *, view: str, start: date, end: date) -> Anal
         return AnalysisRow(symbol, unavailable="insufficient or invalid daily coverage")
 
 
-async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: str, executor,
+async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: str, primary, yahoo,
                                 now: datetime | None = None) -> MarketAnalysis:
+    """`primary` serves history only; valuation deliberately reads Yahoo snapshots alone."""
     if view not in {"performance", "drawdown", "valuation"} or period not in PERIODS:
         raise ValueError("Unsupported market analysis")
     if not 1 <= len(symbols) <= ANALYSIS_MAX_SYMBOLS:
@@ -73,10 +73,9 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
     today = now.astimezone(ZoneInfo("America/New_York")).date()
     start = period_start(today, period)
 
-    async def one(symbol: str, remaining: float) -> AnalysisRow:
+    async def one(symbol: str, feed_timeout: float) -> AnalysisRow:
         if view == "valuation":
-            inputs = await fetch_quote_inputs(symbol, primary=None,
-                yahoo=executor.yahoo_finance_client, timeout=min(8, remaining))
+            inputs = await fetch_quote_inputs(symbol, primary=None, yahoo=yahoo, timeout=feed_timeout)
             snapshot = inputs.yahoo
             if (snapshot is not None and finite_number(snapshot.market_cap) and snapshot.market_cap > 0
                     and snapshot.currency and snapshot.regular_timestamp
@@ -85,11 +84,10 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
                     timestamp=datetime.fromtimestamp(snapshot.regular_timestamp, timezone.utc).isoformat(),
                     source="Yahoo")
             return AnalysisRow(symbol, unavailable="no recent market cap")
-        async with asyncio.timeout(remaining):
-            result = await execute_history(
-                executor, symbol=symbol, mode="recent", interval="1day", outputsize=400,
-                start_date=(start - timedelta(days=10)).isoformat(), end_date=today.isoformat(),
-            )
+        result = await fetch_price_history(
+            symbol, primary=primary, yahoo=yahoo, mode="recent", interval="1day", outputsize=400,
+            start_date=(start - timedelta(days=10)).isoformat(), end_date=today.isoformat(),
+        )
         if result.series is not None:
             return analyze_series(symbol, result.series, view=view, start=start, end=today)
         return AnalysisRow(symbol, unavailable="history unavailable")

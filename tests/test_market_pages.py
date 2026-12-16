@@ -6,7 +6,7 @@ import unittest
 from nycti.chat.tools.content import url_extract, default_extract_query
 from nycti.chat.tools.market_pages import market_page_info
 from nycti.chat.tools.market_page_data import MarketPageObservation
-from nycti.chat.tools.parsing import UrlExtractToolArguments, parse_extract_url_arguments
+from nycti.chat.tools.parsing import UrlExtractToolArguments
 from nycti.tavily.models import TavilyExtractResponse, TavilyExtractResult
 
 
@@ -55,7 +55,7 @@ class MarketPageTests(unittest.TestCase):
         )
         for arguments, url in cases:
             with self.subTest(arguments=arguments):
-                result = parse_extract_url_arguments(json.dumps(arguments))
+                result = UrlExtractToolArguments.parse(json.dumps(arguments))
                 if url is None:
                     self.assertIsNone(result)
                 else:
@@ -82,7 +82,7 @@ class MarketPageTests(unittest.TestCase):
                 ("stockanalysis", "MU", "Regular close $100; AH $102 at 6:05 PM ET, +2% vs close.",
                  "percentage-change comparison basis", "not a streaming feed"),
             ):
-                payload = parse_extract_url_arguments(json.dumps({"market_source": source, "symbol": symbol}))
+                payload = UrlExtractToolArguments.parse(json.dumps({"market_source": source, "symbol": symbol}))
                 calls = []
 
                 async def extract(**kwargs):

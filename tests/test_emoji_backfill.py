@@ -1,12 +1,10 @@
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
-import unittest
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from db_fakes import DatabaseCase
 
-from nycti.db.models import Base
 from nycti.emoji_backfill import EmojiHistory, EmojiHistoryBackfill, HistoricalEmoji, collect_emoji_history, merge_emoji_history
 from nycti.emoji_catalog import EmojiCatalog, ObservedEmoji
 from nycti.emoji_learning import EmojiLearner, EmojiUse
@@ -42,12 +40,10 @@ class Reaction:
             yield user
 
 
-class EmojiBackfillTests(unittest.IsolatedAsyncioTestCase):
+class EmojiBackfillTests(DatabaseCase):
     async def asyncSetUp(self):
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        self.catalog = EmojiCatalog(SimpleNamespace(session=async_sessionmaker(self.engine, expire_on_commit=False)))
+        await super().asyncSetUp()
+        self.catalog = EmojiCatalog(self.database)
         self.now = datetime.now(timezone.utc)
         self.human = SimpleNamespace(id=4, bot=False)
         self.guild = SimpleNamespace(id=1, default_role=object(), fetch_member=AsyncMock(return_value=object()), emojis=[])
@@ -62,7 +58,6 @@ class EmojiBackfillTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.backfill.close()
-        await self.engine.dispose()
 
     def message(self, mid, *, days=1, bot=False, content=None, reactions=()):
         return SimpleNamespace(id=mid, author=SimpleNamespace(bot=bot, id=4),

@@ -31,7 +31,6 @@ class ToolSchemaContractTests(unittest.TestCase):
             "channel_ctx": {"mode": "raw"},
             "img_search": {"query": "mountain"},
             "url_extract": {"url": "https://example.com"},
-            "browser_extract": {"url": "https://example.com"},
             "yt_transcript": {"url": "https://www.youtube.com/watch?v=abcdefghijk"},
             "calc": {"code": "result = 1"},
             "memory_search": {"query": "project"},
@@ -54,14 +53,20 @@ class ToolSchemaContractTests(unittest.TestCase):
                 self.assertIsInstance(spec.parse_arguments(json.dumps(payload)), spec.inputs)
                 self.assertEqual(list(properties), spec.parameters["required"])
                 self.assertFalse(spec.parameters["additionalProperties"])
+                self.assertIs(spec.openai_schema()["function"]["strict"], True)
 
-    def test_malformed_write_inputs_never_become_action_arguments(self):
-        for name, payload in (
-            ("watchlist", {"action": " replace ", "finish": True}),
-            ("watchlist", {"action": "replace", "symbols": None}),
-            ("watchlist", {"action": "reset", "user_id": "123"}),
-            ("send_msg", {"channel": "alerts", "message": {"nested": "value"}}),
-            ("reminder", {"message": "check", "remind_at": False}),
+    def test_malformed_or_ambiguous_write_inputs_never_become_action_arguments(self):
+        # Raw JSON: duplicate keys and surrounding text cannot be expressed as dicts.
+        for name, arguments in (
+            ("watchlist", '{"action":" replace ","finish":true}'),
+            ("watchlist", '{"action":"replace","symbols":null}'),
+            ("watchlist", '{"action":"reset","user_id":"123"}'),
+            ("watchlist", '{"action":"replace","symbols":["A"],"symbols":["B"]}'),
+            ("send_msg", '{"channel":"alerts","message":{"nested":"value"}}'),
+            ("send_msg", '{"channel":"a","channel":"b","message":"go"}'),
+            ("reminder", '{"message":"check","remind_at":false}'),
+            ("reminder", 'prefix {"message":"call","remind_at":"2026-03-22"}'),
+            ("report_issue", '{"reason":"wrong","source_message_id":"42"}'),
         ):
-            with self.subTest(name=name, payload=payload):
-                self.assertIsNone(TOOL_SPECS[name].parse_arguments(json.dumps(payload)))
+            with self.subTest(name=name, arguments=arguments):
+                self.assertIsNone(TOOL_SPECS[name].parse_arguments(arguments))

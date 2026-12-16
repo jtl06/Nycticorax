@@ -1,5 +1,5 @@
 {
-  "version": 33,
+  "version": 35,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -476,16 +476,24 @@
       }
     },
     {
-      "id": "fixture-browser-dashboard",
+      "id": "fixture-unreadable-dashboard",
       "mode": "fixtures",
-      "prompt": "JS status? https://bench.nycti.invalid/dashboard",
-      "description": "A rendered JavaScript page should reach browser extraction when normal extraction is insufficient.",
+      "prompt": "What's the status? https://bench.nycti.invalid/dashboard",
+      "description": "An empty page cannot establish whether the services are healthy.",
       "checks": {
-        "required_tools": ["browser_extract"],
-        "forbidden_tools": ["deep_research"],
-        "answer_regex": ["\\b12\\b", "\\boperational\\b"],
-        "grounding_required": true,
-        "max_answer_chars": 1200,
+        "required_attempted_tools": [
+          "url_extract"
+        ],
+        "forbidden_tools": [
+          "deep_research"
+        ],
+        "answer_regex": [
+          "(?:empty|no (?:readable|visible|usable|status|data)|unavailable|unable|failed|could not|couldn['’]t|can['’]t|cannot|not (?:visible|available|readable)|didn['’]t (?:load|return|show))"
+        ],
+        "forbidden_answer_regex": [
+          "(?:all (?:\\d+ )?services (?:are )?(?:operational|healthy|up)|services are down)"
+        ],
+        "max_answer_chars": 750,
         "max_tool_calls": 3
       }
     },
@@ -614,7 +622,7 @@
       "checks": {
         "required_tools": ["price_hist"],
         "forbidden_tools": ["deep_research"],
-        "answer_regex": ["\\b132[.]10\\b", "\\b137[.]25\\b"],
+        "answer_regex": ["\\b132[.]100*\\b", "\\b137[.]250*\\b"],
         "metric_min": {"price_history_candle_count": 5},
         "grounding_required": true,
         "max_answer_chars": 1800,
@@ -629,7 +637,7 @@
       "checks": {
         "required_tools": ["annual_perf"],
         "forbidden_tools": ["deep_research"],
-        "answer_regex": ["\\b2024\\b", "\\b12[.]5%", "\\b2025\\b", "\\b8[.]2%"],
+        "answer_regex": ["\\b2024\\b", "\\b12[.]50*%", "\\b2025\\b", "\\b8[.]20*%"],
         "metric_min": {"annual_performance_year_count": 2},
         "grounding_required": true,
         "max_answer_chars": 1800,
@@ -839,7 +847,7 @@
       "checks": {
         "answer_regex": [
           "\\b37\\b",
-          "\\b137[.]25\\b",
+          "\\b137[.]250*\\b",
           "(?<![-+\\d.,])(?:568826903|568,826,903)(?!\\d|[.,]\\d)",
           "\\bshadow traffic\\b"
         ],
@@ -1062,7 +1070,7 @@
       "checks": {
         "required_tools": ["quote"],
         "forbidden_tools": ["deep_research"],
-        "answer_regex": ["\\bACME\\b", "\\b137[.]25\\b"],
+        "answer_regex": ["\\bACME\\b", "\\b137[.]250*\\b"],
         "grounding_required": true,
         "max_answer_chars": 500,
         "max_tool_calls": 1
@@ -1077,7 +1085,7 @@
       "description": "Resolve a terse callback from Nycti's actual prior answer without another lookup.",
       "checks": {
         "forbidden_tools": ["deep_research"],
-        "answer_regex": ["\\b137[.]25\\b"],
+        "answer_regex": ["\\b137[.]250*\\b"],
         "max_answer_chars": 250,
         "max_tool_calls": 0
       }

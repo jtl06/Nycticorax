@@ -22,8 +22,8 @@ import nycti
 
 
 def collector_files(root):
-    # Older revisions split formatting and fetching out of the collector.
-    for stem in ("message_context_formatting", "message_context_source", "message_context"):
+    # Load each revision's pure assembly and I/O code together, dependencies first.
+    for stem in ("context_assembly", "message_context_formatting", "message_context_source", "message_context"):
         path = root / f"{stem}.py"
         if path.is_file() or stem == "message_context":
             yield path
@@ -33,6 +33,8 @@ def load_collector(root, name):
     with patch.dict(sys.modules):
         for path in collector_files(root):
             spec = importlib.util.spec_from_file_location(f"{name}_{path.stem}", path)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"Cannot load collector: {path}")
             module = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = sys.modules[f"nycti.{path.stem}"] = module
             spec.loader.exec_module(module)
@@ -81,8 +83,6 @@ async def benchmark(args, report):
             finally:
                 span["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
 
-        client.http.request = measured_request
-
         async def allowed_channel(channel_id):
             if channel_id != channel.id:
                 raise ValueError("Benchmark refuses reads outside the selected channel")
@@ -92,9 +92,7 @@ async def benchmark(args, report):
         for cache_mode in cases:
             for pair in range(args.repeats):
                 variants = (("baseline", baseline), ("candidate", candidate))
-                if pair % 2:
-                    variants = tuple(reversed(variants))
-                for name, collector_type in variants:
+                for name, collector_type in (reversed(variants) if pair % 2 else variants):
                     cached = list(messages) if cache_mode == "warm" else []
                     bot = SimpleNamespace(cached_messages=cached,
                         get_message=lambda mid: next((m for m in cached if m.id == mid), None),
@@ -109,8 +107,9 @@ async def benchmark(args, report):
                     report["runs"].append(record)
                     started = time.perf_counter()
                     try:
-                        lines, images, image_lines, _ = await collector.build_message_context_with_members(
-                            current, timing_metrics=record["phase_ms"])
+                        with patch.object(client.http, "request", measured_request):
+                            lines, images, image_lines, _ = await collector.build_message_context_with_members(
+                                current, timing_metrics=record["phase_ms"])
                         record["context_lines"] = lines
                         record["image_urls"] = images
                         record["image_context_lines"] = image_lines

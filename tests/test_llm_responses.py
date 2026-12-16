@@ -1,33 +1,25 @@
-import asyncio
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 
+from llm_fakes import install, make_client, respond, run_turn
 from nycti.chat.loop_messages import append_assistant_tool_call_message
-from llm_fakes import FakeTransport
-from nycti.llm.client import OpenAIClient
-from nycti.llm.responses_adapter import (
-    build_responses_request, parse_responses_turn, should_use_responses_api,
-)
+from nycti.llm.responses_adapter import build_responses_request, parse_responses_turn, should_use_responses_api
+
+LUNA = "gpt-5.6-luna"
 
 
-def _settings(**overrides):
-    values = {
-        "openai_api_key": "test-key",
-        "openai_base_url": None,
-        "openai_chat_model": "gpt-5.6-luna",
-        "openai_chat_model_fallbacks": (),
-        "openai_memory_model": "gpt-5.6-luna",
-        "openai_vision_model": "gpt-5.6-luna",
-        "openai_reasoning_effort": "high",
-        "openai_efficiency_reasoning_effort": "minimal",
-        "openai_embedding_api_key": None,
-        "openai_embedding_base_url": None,
-        "openai_fallback_api_key": None,
-        "openai_fallback_base_url": None,
-        "openai_fallback_chat_model": None,
+def _client(*outcomes, **overrides):
+    """A real OpenAI-routed client whose Responses calls play ``outcomes`` in order."""
+    settings = {
+        "openai_chat_model": LUNA, "openai_memory_model": LUNA, "openai_vision_model": LUNA,
+        "openai_reasoning_effort": "high", "openai_efficiency_reasoning_effort": "minimal", **overrides,
     }
-    values.update(overrides)
-    return SimpleNamespace(**values)
+    client = make_client(**settings)
+    return client, install(client.primary, response_create=respond(*outcomes))
+
+
+def _ask(client, messages, *, model=LUNA, temperature=0.7, tools=None):
+    return run_turn(client, messages=messages, model=model, max_tokens=700, temperature=temperature, tools=tools)
 
 
 def _web_tool() -> dict[str, object]:
@@ -42,15 +34,19 @@ def _web_call(call_id="call_1", **extra):
                            arguments='{"query":"latest"}', **extra)
 
 
-def _response(output, *, text="", model="gpt-5.6-luna", tokens=(10, 5, 15)):
-    usage = SimpleNamespace(input_tokens=tokens[0], output_tokens=tokens[1], total_tokens=tokens[2])
-    return SimpleNamespace(model=model, status="completed", error=None, output_text=text,
-                           output=output, usage=usage)
+def _response(output, *, text="", model=LUNA, tokens=(10, 5, 15), plain=False):
+    """A completed Responses result, as SDK-style attributes or, with ``plain``, as a JSON dict."""
+    usage = {"input_tokens": tokens[0], "output_tokens": tokens[1], "total_tokens": tokens[2]}
+    response = {"model": model, "status": "completed", "error": None, "output_text": text,
+                "output": output, "usage": usage}
+    if plain:
+        return response
+    return SimpleNamespace(**{**response, "usage": SimpleNamespace(**usage)})
 
 
 def _replay(output_items, follow_up):
     return build_responses_request(
-        model="gpt-5.6-luna",
+        model=LUNA,
         messages=[
             {"role": "user", "content": "Start."},
             {"role": "assistant", "content": "", "responses_output_items": output_items},
@@ -78,54 +74,35 @@ class ResponsesAdapterTests(unittest.TestCase):
     def test_parallel_tool_round_trip(self) -> None:
         for model, effort in (("gpt-6.1-terra", "high"), ("gpt-6.1-sol", "medium")):
             with self.subTest(model=model, effort=effort):
-                self._parallel_tool_round_trip(model, effort)
+                calls = [{"type": "function_call", "id": f"fc_{i}", "call_id": f"call_{i}", "name": "web",
+                          "arguments": '{"query":"latest"}'} for i in (1, 2)]
+                client, transport = _client(
+                    _response([{"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"}, *calls],
+                              model=model, tokens=(20, 10, 30), plain=True),
+                    _response([], text="Both results checked.", model=model, tokens=(20, 10, 30), plain=True),
+                    openai_chat_model=model, openai_reasoning_effort=effort,
+                )
+                messages = [{"role": "user", "content": "Check both sources."}]
+                first = _ask(client, messages, model=model, tools=[_web_tool()])
+                self.assertEqual(2, len(first.tool_calls))
+                append_assistant_tool_call_message(messages, first)
+                for call in first.tool_calls:
+                    messages.append({"role": "tool", "tool_call_id": call.id,
+                                     "name": call.name, "content": "Verified result"})
+                final = _ask(client, messages, model=model, tools=[_web_tool()])
+                self.assertEqual("Both results checked.", final.text)
 
-    def _parallel_tool_round_trip(self, model, effort):
-        client = OpenAIClient(_settings(openai_chat_model=model, openai_reasoning_effort=effort))
-        calls = []
-
-        async def fake_create(**request_kwargs):
-            calls.append(request_kwargs)
-            self.assertEqual(model, request_kwargs["model"])
-            self.assertEqual({"effort": effort}, request_kwargs["reasoning"])
-            self.assertNotIn("temperature", request_kwargs)
-            return {
-                "model": model, "status": "completed",
-                "output_text": "Both results checked." if len(calls) == 2 else "",
-                "output": [] if len(calls) == 2 else [
-                    {"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"},
-                    *[
-                        {"type": "function_call", "id": f"fc_{i}", "call_id": f"call_{i}",
-                         "name": "web", "arguments": '{"query":"latest"}'}
-                        for i in (1, 2)
-                    ],
-                ],
-                "usage": {"input_tokens": 20, "output_tokens": 10, "total_tokens": 30},
-            }
-
-        client.transport = FakeTransport(response_create=fake_create)
-
-        async def run():
-            messages = [{"role": "user", "content": "Check both sources."}]
-            kwargs = dict(model=model, feature="chat_reply", max_tokens=700,
-                          temperature=0.7, tools=[_web_tool()])
-            first = await client.complete_chat_turn(messages=messages, **kwargs)
-            self.assertEqual(2, len(first.tool_calls))
-            append_assistant_tool_call_message(messages, first)
-            for call in first.tool_calls:
-                messages.append({"role": "tool", "tool_call_id": call.id,
-                                 "name": call.name, "content": "Verified result"})
-            final = await client.complete_chat_turn(messages=messages, **kwargs)
-            self.assertEqual("Both results checked.", final.text)
-
-        asyncio.run(run())
-        self.assertEqual(2, len(calls))
-        self.assertTrue(calls[0]["parallel_tool_calls"])
-        items = calls[1]["input"]
-        self.assertEqual("opaque", next(x for x in items if x.get("type") == "reasoning")["encrypted_content"])
-        self.assertEqual(["call_1", "call_2"], [
-            x["call_id"] for x in items if x.get("type") == "function_call_output"
-        ])
+                self.assertEqual(2, len(transport.requests))
+                for request in transport.requests:
+                    self.assertEqual(model, request["model"])
+                    self.assertEqual({"effort": effort}, request["reasoning"])
+                    self.assertNotIn("temperature", request)
+                self.assertTrue(transport.requests[0]["parallel_tool_calls"])
+                items = transport.requests[1]["input"]
+                self.assertEqual("opaque", next(x for x in items if x.get("type") == "reasoning")["encrypted_content"])
+                self.assertEqual(["call_1", "call_2"], [
+                    x["call_id"] for x in items if x.get("type") == "function_call_output"
+                ])
 
     def test_converts_chat_history_tools_and_images(self) -> None:
         request = _build(
@@ -141,7 +118,7 @@ class ResponsesAdapterTests(unittest.TestCase):
                 }]},
                 {"role": "tool", "tool_call_id": "call_1", "name": "web", "content": "fresh result"},
             ],
-            model="gpt-5.6-luna", max_tokens=700, reasoning_effort="high", tools=[_web_tool()],
+            model=LUNA, max_tokens=700, reasoning_effort="high", tools=[_web_tool()],
         )
 
         self.assertNotIn("instructions", request)
@@ -201,67 +178,43 @@ class ResponsesAdapterTests(unittest.TestCase):
             self.assertNotIn("untrusted orphan", str(items))
 
     def test_client_routes_gpt_56_through_responses_and_parses_tool_call(self) -> None:
-        client = OpenAIClient(_settings())
-        calls: list[dict[str, object]] = []
+        client, transport = _client(_response([_web_call()]))
+        turn = _ask(client, [{"role": "user", "content": "what happened today?"}], tools=[_web_tool()])
 
-        async def fake_create(**request_kwargs):
-            calls.append(request_kwargs)
-            return _response([_web_call()])
-
-        client.transport = FakeTransport(response_create=fake_create)
-        turn = asyncio.run(client.complete_chat_turn(
-            model="gpt-5.6-luna", feature="chat_reply",
-            messages=[{"role": "user", "content": "what happened today?"}],
-            max_tokens=700, temperature=0.7, tools=[_web_tool()],
-        ))
-
-        self.assertEqual(calls[0]["reasoning"], {"effort": "high"})
-        self.assertEqual(turn.finish_reason, "tool_calls")
-        self.assertEqual(turn.tool_calls[0].name, "web")
-        self.assertEqual(turn.usage.total_tokens, 15)
+        self.assertEqual({"effort": "high"}, transport.requests[0]["reasoning"])
+        self.assertEqual("tool_calls", turn.finish_reason)
+        self.assertEqual("web", turn.tool_calls[0].name)
+        self.assertEqual(15, turn.usage.total_tokens)
 
     def test_stateless_tool_turn_replays_encrypted_reasoning_before_function_output(self) -> None:
-        client = OpenAIClient(_settings())
-        calls: list[dict[str, object]] = []
-
-        async def fake_create(**request_kwargs):
-            calls.append(request_kwargs)
-            if len(calls) == 1:
-                return _response([
-                    SimpleNamespace(
-                        id="rs_1", type="reasoning",
-                        summary=[SimpleNamespace(type="summary_text", text="I need fresh data.")],
-                        encrypted_content="encrypted-reasoning-state",
-                    ),
-                    _web_call(id="fc_1", status="completed"),
-                ])
-            return _response([], text="Grounded answer.", tokens=(25, 4, 29))
-
-        client.transport = FakeTransport(response_create=fake_create)
+        client, transport = _client(
+            _response([
+                SimpleNamespace(
+                    id="rs_1", type="reasoning",
+                    summary=[SimpleNamespace(type="summary_text", text="I need fresh data.")],
+                    encrypted_content="encrypted-reasoning-state",
+                ),
+                _web_call(id="fc_1", status="completed"),
+            ]),
+            _response([], text="Grounded answer.", tokens=(25, 4, 29)),
+        )
         messages: list[dict[str, object]] = [{"role": "user", "content": "What happened?"}]
-
-        def turn(temperature):
-            return asyncio.run(client.complete_chat_turn(
-                model="gpt-5.6-luna", feature="chat_reply", messages=messages,
-                max_tokens=700, temperature=temperature, tools=[_web_tool()],
-            ))
-
-        append_assistant_tool_call_message(messages, turn(0.7))
+        append_assistant_tool_call_message(messages, _ask(client, messages, tools=[_web_tool()]))
         messages.append({"role": "tool", "tool_call_id": "call_1", "name": "web", "content": "fresh result"})
-        second_turn = turn(0.4)
+        second_turn = _ask(client, messages, temperature=0.4, tools=[_web_tool()])
 
-        second_input = calls[1]["input"]
-        self.assertEqual(second_input[1]["type"], "reasoning")
-        self.assertEqual(second_input[1]["encrypted_content"], "encrypted-reasoning-state")
-        self.assertEqual(second_input[2]["type"], "function_call")
-        self.assertEqual(second_input[3]["type"], "function_call_output")
-        self.assertEqual(second_input[3]["call_id"], "call_1")
-        self.assertEqual(second_turn.text, "Grounded answer.")
+        second_input = transport.requests[1]["input"]
+        self.assertEqual("reasoning", second_input[1]["type"])
+        self.assertEqual("encrypted-reasoning-state", second_input[1]["encrypted_content"])
+        self.assertEqual("function_call", second_input[2]["type"])
+        self.assertEqual("function_call_output", second_input[3]["type"])
+        self.assertEqual("call_1", second_input[3]["call_id"])
+        self.assertEqual("Grounded answer.", second_turn.text)
 
     def test_parses_refusal_incomplete_details_reasoning_and_cached_tokens(self) -> None:
         data = parse_responses_turn(
             SimpleNamespace(
-                model="gpt-5.6-luna", status="incomplete", error=None,
+                model=LUNA, status="incomplete", error=None,
                 incomplete_details={"reason": "content_filter"}, output_text="",
                 output=[
                     {"id": "rs_1", "type": "reasoning",
@@ -276,7 +229,7 @@ class ResponsesAdapterTests(unittest.TestCase):
                     "output_tokens_details": {"reasoning_tokens": 8},
                 },
             ),
-            requested_model="gpt-5.6-luna",
+            requested_model=LUNA,
         )
 
         self.assertEqual(data.text, "I can’t help with that.")
@@ -288,28 +241,18 @@ class ResponsesAdapterTests(unittest.TestCase):
         self.assertEqual(data.reasoning_tokens, 8)
 
     def test_api_level_failure_is_recorded_as_error_then_fails_over(self) -> None:
-        client = OpenAIClient(_settings(openai_chat_model_fallbacks=("gpt-5.6-luna-backup",)))
-        calls: list[dict[str, object]] = []
+        client, transport = _client(
+            SimpleNamespace(model=LUNA, status="failed", output=[],
+                            error=SimpleNamespace(code="server_error", message="Server error.")),
+            _response([], text="Recovered.", model="gpt-5.6-luna-backup", tokens=(4, 2, 6)),
+            openai_chat_model_fallbacks=("gpt-5.6-luna-backup",),
+        )
+        turn = _ask(client, [{"role": "user", "content": "hello"}])
 
-        async def fake_create(**request_kwargs):
-            calls.append(request_kwargs)
-            if len(calls) == 1:
-                return SimpleNamespace(
-                    model="gpt-5.6-luna", status="failed",
-                    error=SimpleNamespace(code="server_error", message="Server error."), output=[],
-                )
-            return _response([], text="Recovered.", model="gpt-5.6-luna-backup", tokens=(4, 2, 6))
-
-        client.transport = FakeTransport(response_create=fake_create)
-        turn = asyncio.run(client.complete_chat_turn(
-            model="gpt-5.6-luna", feature="chat_reply",
-            messages=[{"role": "user", "content": "hello"}], max_tokens=700, temperature=0.7,
-        ))
-
-        self.assertEqual([call["model"] for call in calls], ["gpt-5.6-luna", "gpt-5.6-luna-backup"])
-        self.assertEqual([attempt.status for attempt in turn.provider_attempts], ["error", "ok"])
+        self.assertEqual([LUNA, "gpt-5.6-luna-backup"], transport.models())
+        self.assertEqual(["error", "ok"], [attempt.status for attempt in turn.provider_attempts])
         self.assertIn("server_error", turn.provider_attempts[0].error)
-        self.assertEqual(turn.text, "Recovered.")
+        self.assertEqual("Recovered.", turn.text)
 
 
 if __name__ == "__main__":

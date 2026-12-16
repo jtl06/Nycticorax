@@ -1,37 +1,27 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from nycti.chat.deep_research import (
-    WebResearchService,
-    DeepResearchConfig,
-    DeepResearchExtractCall,
-    DeepResearchModelCall,
-    DeepResearchResult,
-    DeepResearchSearchCall,
-)
+from research_fakes import QUESTION, FakeLLM, FakeTavily, make_service, usage
+from tool_fakes import ScriptedModel, TelemetrySink, chat_turn, offline_executor, tool_outcome
 from nycti.chat.deep_research_integration import build_web_research_service
 from nycti.chat.evidence import build_evidence_ledger
+from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import EvidenceMode, ToolOutcome, ToolStatus
+from nycti.chat.run_state import EvidenceMode, RequestScope, ToolStatus
+from nycti.chat.tool_runner import ToolRunner
+from nycti.market_research import MarketResult
 from nycti.llm.tool_calls import LLMToolCall
-from nycti.llm.types import LLMChatTurn, LLMResult, LLMUsage
-from nycti.tavily.models import (
-    TavilyExtractResponse,
-    TavilyExtractResult,
-    TavilySearchResponse,
-    TavilySearchResult,
-)
+
+ALPHA_SOURCE = "https://agency.gov/reports/official-alpha-report"
 
 
 class CompositeDeepResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def test_builder_prefers_configured_fallback_provider_for_research(self) -> None:
-        fallback = SimpleNamespace(
-            settings=SimpleNamespace(openai_chat_model="deepseek-ai/DeepSeek-V4-Pro")
-        )
+        fallback = SimpleNamespace(settings=SimpleNamespace(openai_chat_model="deepseek-ai/DeepSeek-V4-Pro"))
         primary = SimpleNamespace(fallback_client=fallback)
         settings = SimpleNamespace(openai_memory_model="primary-efficiency-model")
         tavily = SimpleNamespace(api_key="test-key")
@@ -42,563 +32,144 @@ class CompositeDeepResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tavily,  # type: ignore[arg-type]
         )
 
-        self.assertIsNotNone(service)
         assert service is not None
         self.assertIs(service.llm_client, fallback)
         self.assertEqual("deepseek-ai/DeepSeek-V4-Pro", service.config.economy_model)
 
-    async def test_economy_model_plans_and_reduces_parallel_search_evidence(self) -> None:
-        queries = (
-            "NVIDIA latest earnings official release",
-            "AMD latest earnings official release",
-            "NVIDIA AMD guidance comparison",
-        )
-        llm = _EconomyLLM(queries=queries)
-        tavily = _ConcurrentTavilyClient()
-        service = _service(llm, tavily)
-
-        result = await service.research(
-            "Compare NVIDIA and AMD's latest earnings and guidance with primary sources."
-        )
-
-        self.assertEqual(queries, result.queries)
-        self.assertGreaterEqual(tavily.max_active_searches, 2)
-        self.assertEqual(set(queries), set(tavily.searches))
-        self.assertTrue(result.has_evidence)
-        self.assertEqual("ok", result.status)
-        self.assertTrue(result.outcomes)
-        self.assertTrue(all(outcome.status == ToolStatus.OK for outcome in result.outcomes))
-        self.assertTrue(all(outcome.provenance for outcome in result.outcomes))
-
-        self.assertEqual({"economy-model"}, {str(call["model"]) for call in llm.calls})
-        self.assertEqual({"economy-model"}, {call.model for call in result.model_calls})
-        self.assertEqual(1, sum(call.stage == "planning" for call in result.model_calls))
-        self.assertEqual(len(queries), sum(call.stage == "reduction" for call in result.model_calls))
-        self.assertTrue(all(call.usage is not None for call in result.model_calls))
-        self.assertEqual(len(result.model_calls), len(result.usages))
-        self.assertNotIn("strong-model", {str(call["model"]) for call in llm.calls})
-
     async def test_provenance_survives_reduction_and_supports_citation_contract(self) -> None:
-        llm = _EconomyLLM(queries=("official alpha report", "official beta report"))
-        tavily = _ConcurrentTavilyClient()
+        tavily = FakeTavily()
 
-        result = await _service(llm, tavily).research("Compare alpha and beta rigorously.")
+        result = await make_service(FakeLLM(("official alpha report", "official beta report")), tavily).research(
+            QUESTION
+        )
         ledger = build_evidence_ledger(result.outcomes)
 
-        observed_urls = {
-            search_result.url
-            for response in tavily.responses.values()
-            for search_result in response.results
-        }
+        observed_urls = {item.url for response in tavily.responses.values() for item in response.results}
         self.assertTrue(ledger.researched)
         self.assertTrue(set(ledger.provenance_urls).issubset(observed_urls))
-        cited = ledger.audit_answer(
-            f"The evidence supports the comparison. [{ledger.evidence_ids[0]}]"
-        )
-        invented = ledger.audit_answer(
-            "The evidence supports the comparison: https://invented.example/report"
-        )
+        cited = ledger.audit_answer(f"The evidence supports the comparison. [{ledger.evidence_ids[0]}]")
+        invented = ledger.audit_answer("The evidence supports the comparison: https://invented.example/report")
         self.assertTrue(cited.valid)
         self.assertFalse(invented.valid)
-        self.assertEqual(
-            ("https://invented.example/report",),
-            invented.unprovenanced_urls,
-        )
-
-    async def test_partial_search_failure_keeps_successful_evidence(self) -> None:
-        queries = ("working source", "broken source", "another working source")
-        llm = _EconomyLLM(queries=queries)
-        tavily = _ConcurrentTavilyClient(failing_queries={"broken source"})
-
-        result = await _service(llm, tavily).research("Research a disputed claim.")
-
-        self.assertEqual("partial", result.status)
-        self.assertTrue(result.has_evidence)
-        self.assertEqual(2, sum(call.status == "ok" for call in result.search_calls))
-        self.assertEqual(1, sum(call.status == "error" for call in result.search_calls))
-        self.assertTrue(any(outcome.status == ToolStatus.OK for outcome in result.outcomes))
-        self.assertGreaterEqual(int(result.metrics["deep_research_search_failure_count"]), 1)
-
-    async def test_search_timeout_is_bounded_and_reported_as_partial(self) -> None:
-        queries = ("fast source one", "slow source", "fast source two")
-        llm = _EconomyLLM(queries=queries)
-        tavily = _ConcurrentTavilyClient(slow_queries={"slow source"})
-        service = _service(
-            llm,
-            tavily,
-            search_timeout_seconds=0.01,
-            overall_timeout_seconds=1.0,
-        )
-
-        result = await service.research("Research this with a bounded deadline.")
-
-        self.assertEqual("partial", result.status)
-        self.assertTrue(result.has_evidence)
-        slow_call = next(call for call in result.search_calls if call.query == "slow source")
-        self.assertEqual("timeout", slow_call.status)
-        self.assertLess(slow_call.latency_ms, 250)
-
-    async def test_invalid_plan_uses_bounded_deterministic_query_fallback(self) -> None:
-        llm = _EconomyLLM(queries=(), planning_text="not valid JSON")
-        tavily = _ConcurrentTavilyClient()
-
-        result = await _service(llm, tavily).research(
-            "Compare the latest quarterly performance of Alpha and Beta."
-        )
-
-        self.assertTrue(result.used_fallback)
-        self.assertGreaterEqual(len(result.queries), 2)
-        self.assertLessEqual(len(result.queries), 4)
-        self.assertEqual(len(result.queries), len(set(result.queries)))
-        self.assertTrue(all(query.strip() for query in result.queries))
-        self.assertEqual("economy-model", llm.calls[0]["model"])
-
-    async def test_all_search_failures_skip_reduction_and_return_no_evidence(self) -> None:
-        queries = ("broken source one", "broken source two")
-        llm = _EconomyLLM(queries=queries)
-        tavily = _ConcurrentTavilyClient(failing_queries=set(queries))
-
-        result = await _service(llm, tavily).research("Research unavailable evidence.")
-
-        self.assertFalse(result.has_evidence)
-        self.assertIn(result.status, {"empty", "error"})
-        self.assertFalse(any(call.stage == "reduction" for call in result.model_calls))
-        self.assertFalse(result.usages[1:])
-        self.assertTrue(all(outcome.status != ToolStatus.OK for outcome in result.outcomes))
+        self.assertEqual(("https://invented.example/report",), invented.unprovenanced_urls)
 
 
 class CompositeResearchOrchestratorTests(unittest.IsolatedAsyncioTestCase):
     async def test_model_calls_deep_research_then_strong_model_synthesizes(self) -> None:
-        research_result = _successful_research_result()
-        outcome = research_result.outcomes[0]
-        outcome.usage_records = tuple(research_result.usages)
-        evidence_id = build_evidence_ledger([outcome]).evidence_ids[0]
-        orchestrator, foreground, normal_tools = _orchestrator(
-            [
-                (
-                    "",
-                    [
-                        LLMToolCall(
-                            id=outcome.call_id,
-                            name="deep_research",
-                            arguments=(
-                                '{"question":"Compare Alpha and Beta","focus":null,'
-                                '"urls":null,"symbols":null,"youtube_urls":null,'
-                                '"calculations":null}'
-                            ),
-                        )
-                    ],
-                ),
-                (f"The primary evidence supports the comparison. [{evidence_id}]", []),
-            ],
-            normal_outcomes=[outcome],
-        )
+        evidence_id = build_evidence_ledger([
+            tool_outcome("reference", "deep_research", "{}", ToolStatus.OK, "Expected source", provenance=(ALPHA_SOURCE,)),
+        ]).evidence_ids[0]
+        orchestrator, foreground, economy = _orchestrator([
+            ("", [LLMToolCall("research", "deep_research", '{"question":"Compare Alpha and Beta","focus":null}')]),
+            (f"The primary evidence supports the comparison. [{evidence_id}]", []),
+        ])
         metrics: dict[str, int | str] = {}
-
-        answer, _ = await _run_orchestrator(
-            orchestrator,
-            request_text=(
-                 "deep: Compare the latest Alpha and Beta reports "
-                "with sources."
-            ),
-            metrics=metrics,
+        answer = await _run_orchestrator(
+            orchestrator, request_text="deep: Compare the latest Alpha and Beta reports with sources.", metrics=metrics,
         )
 
-        self.assertEqual(1, len(normal_tools.calls))
-        self.assertEqual("deep_research", normal_tools.calls[0].name)
+        self.assertEqual(["deep_research_plan", "deep_research_reduce"], [c["feature"] for c in economy.calls])
+        self.assertEqual(1, metrics["agent_deep_research_call_count"])
         self.assertEqual(2, len(foreground.calls))
         self.assertEqual("strong-model", foreground.calls[0]["model"])
         self.assertEqual("chat_reply", foreground.calls[0]["feature"])
-        first_tool_names = {
-            tool["function"]["name"]
-            for tool in foreground.calls[0]["tools"]
-        }
-        self.assertIn("deep_research", first_tool_names)
-        self.assertIn("quote", first_tool_names)
-        self.assertIn("yt_transcript", first_tool_names)
+        first_tool_names = {tool["function"]["name"] for tool in foreground.calls[0]["tools"]}
+        self.assertTrue({"deep_research", "quote", "yt_transcript"} <= first_tool_names)
         self.assertEqual(1, metrics["tool_call_count"])
         self.assertEqual(1, metrics["agent_tool_call_count"])
         self.assertEqual(60, metrics["agent_total_tokens"])
         self.assertIn(evidence_id, answer)
         self.assertIn("Sources:", answer)
-        self.assertIn("https://agency.gov/reports/alpha", answer)
+        self.assertIn(ALPHA_SOURCE, answer)
+
+    async def test_cancellation_queues_only_completed_model_calls_once(self):
+        started = asyncio.Event()
+
+        async def stall(*args, **kwargs):
+            started.set()
+            await asyncio.Future()
+
+        chat, _, _ = _orchestrator([
+            ("", [LLMToolCall("research", "deep_research", '{"question":"Compare Alpha and Beta"}')]),
+        ])
+        chat.telemetry_writer = sink = TelemetrySink()
+        with patch.object(FakeTavily, "search", stall):
+            task = asyncio.create_task(_run_orchestrator(chat, request_text="deep: Compare Alpha and Beta."))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        run, = sink.runs
+        self.assertEqual("cancelled", run.stop_reason)
+        self.assertEqual(["chat_reply", "deep_research_plan"], [u.feature for u in run.usage_records])
+        self.assertEqual(1, run.tool_calls)
 
     async def test_deep_research_is_never_forced_before_model_routing(self) -> None:
-        orchestrator, foreground, normal_tools = _orchestrator(
-            [("Direct answer without research.", [])],
-        )
+        orchestrator, foreground, economy = _orchestrator([("Direct answer without research.", [])])
 
-        answer, _ = await _run_orchestrator(
-            orchestrator,
-            request_text="Do rigorous research on the latest result with sources.",
+        answer = await _run_orchestrator(
+            orchestrator, request_text="Do rigorous research on the latest result with sources.",
         )
 
         self.assertEqual("Direct answer without research.", answer)
-        self.assertEqual([], normal_tools.calls)
+        self.assertEqual([], economy.calls)
         self.assertTrue(foreground.calls[0]["tools"])
 
     async def test_model_can_combine_deep_research_and_specialized_tools(self) -> None:
-        deep = _successful_research_result().outcomes[0]
-        quote = ToolOutcome(
-            call_id="quote-1",
-            tool_name="quote",
-            arguments='{"symbols":["ALPHA"]}',
-            status=ToolStatus.OK,
-            content="Twelve Data market quote for: Alpha (ALPHA)\nLast price: 10.0000",
-        )
-        orchestrator, _, tools = _orchestrator(
-            [
-                (
-                    "",
-                    [
-                        LLMToolCall(
-                            id=deep.call_id,
-                            name="deep_research",
-                            arguments='{"question":"Alpha","focus":null,"urls":null,"symbols":null,"youtube_urls":null,"calculations":null}',
-                        ),
-                        LLMToolCall(
-                            id=quote.call_id,
-                            name="quote",
-                            arguments=quote.arguments,
-                        ),
-                    ],
-                ),
-                ("Combined answer [E1].", []),
-            ],
-            normal_outcomes=[deep, quote],
-        )
-
-        await _run_orchestrator(
-            orchestrator,
-            request_text="Research Alpha rigorously and include its live quote.",
-        )
-
-        self.assertEqual({"deep_research", "quote"}, {call.name for call in tools.calls})
-
-
-class _EconomyLLM:
-    def __init__(
-        self,
-        *,
-        queries: tuple[str, ...],
-        planning_text: str | None = None,
-    ) -> None:
-        self.queries = queries
-        self.planning_text = planning_text
-        self.calls: list[dict[str, object]] = []
-
-    async def complete_chat(self, **kwargs: object) -> LLMResult:
-        self.calls.append(dict(kwargs))
-        feature = str(kwargs["feature"])
-        if "plan" in feature:
-            text = self.planning_text or json.dumps({"queries": list(self.queries)})
-        else:
-            text = json.dumps(
-                {
-                    "summary": "Condensed evidence from the observed source [S1].",
-                    "source_ids": ["S1"],
-                }
+        orchestrator, _, _ = _orchestrator([
+            ("", [
+                LLMToolCall("research", "deep_research", '{"question":"Alpha","focus":null}'),
+                LLMToolCall("quote-1", "quote", '{"symbols":["ALPHA"]}'),
+            ]),
+            (f"Combined answer {ALPHA_SOURCE}", []),
+        ])
+        metrics: dict[str, int | str] = {}
+        quote = MarketResult("Twelve Data market quote for: Alpha (ALPHA)\nLast price: 10.0000")
+        with patch("nycti.chat.tools.market.quote_results", return_value=[quote]) as fetch:
+            await _run_orchestrator(
+                orchestrator, request_text="Research Alpha rigorously and include its live quote.", metrics=metrics,
             )
-        return LLMResult(
-            text=text,
-            usage=LLMUsage(
-                feature=feature,
-                model=str(kwargs["model"]),
-                prompt_tokens=10,
-                completion_tokens=5,
-                total_tokens=15,
-                estimated_cost_usd=0.00001,
-            ),
-        )
-
-
-class _ConcurrentTavilyClient:
-    def __init__(
-        self,
-        *,
-        failing_queries: set[str] | None = None,
-        slow_queries: set[str] | None = None,
-    ) -> None:
-        self.failing_queries = failing_queries or set()
-        self.slow_queries = slow_queries or set()
-        self.searches: list[str] = []
-        self.extracts: list[str] = []
-        self.responses: dict[str, TavilySearchResponse] = {}
-        self.active_searches = 0
-        self.max_active_searches = 0
-
-    async def search(
-        self,
-        query: str,
-        *,
-        max_results: int = 5,
-        **_kwargs: object,
-    ) -> TavilySearchResponse:
-        self.searches.append(query)
-        self.active_searches += 1
-        self.max_active_searches = max(self.max_active_searches, self.active_searches)
-        try:
-            if query in self.slow_queries:
-                await asyncio.sleep(0.1)
-            else:
-                await asyncio.sleep(0.005)
-            if query in self.failing_queries:
-                raise RuntimeError(f"search failed for {query}")
-            slug = str(len(self.responses) + 1)
-            response = TavilySearchResponse(
-                query=query,
-                results=[
-                    TavilySearchResult(
-                        title=f"Official source for {query}",
-                        url=f"https://official.example/{slug}",
-                        content=f"Search evidence about {query}.",
-                        score=0.95,
-                    ),
-                    TavilySearchResult(
-                        title=f"Secondary source for {query}",
-                        url=f"https://secondary.example/{slug}",
-                        content=f"Corroborating evidence about {query}.",
-                        score=0.80,
-                    ),
-                ][:max_results],
-            )
-            self.responses[query] = response
-            return response
-        finally:
-            self.active_searches -= 1
-
-    async def extract(
-        self,
-        url: str,
-        *,
-        query: str | None = None,
-        **_kwargs: object,
-    ) -> TavilyExtractResponse:
-        self.extracts.append(url)
-        await asyncio.sleep(0)
-        return TavilyExtractResponse(
-            url=url,
-            query=query,
-            results=[
-                TavilyExtractResult(
-                    url=url,
-                    title="Official report",
-                    raw_content=f"Extracted primary evidence for {query or url}.",
-                )
-            ],
-        )
-
-
-def _service(
-    llm: _EconomyLLM,
-    tavily: _ConcurrentTavilyClient,
-    **config_overrides: object,
-) -> WebResearchService:
-    config_values: dict[str, object] = {
-        "economy_model": "economy-model",
-        "model_timeout_seconds": 1.0,
-        "search_timeout_seconds": 1.0,
-        "extract_timeout_seconds": 1.0,
-        "overall_timeout_seconds": 2.0,
-    }
-    config_values.update(config_overrides)
-    return WebResearchService(
-        llm_client=llm,
-        tavily_client=tavily,
-        config=DeepResearchConfig(**config_values),
-    )
-
-
-class _StaticResearchService:
-    def __init__(self, result: DeepResearchResult) -> None:
-        self.result = result
-        self.calls: list[tuple[str, float | None]] = []
-
-    async def research(
-        self,
-        question: str,
-        *,
-        timeout_seconds: float | None = None,
-    ) -> DeepResearchResult:
-        self.calls.append((question, timeout_seconds))
-        return self.result
-
-
-class _ForegroundLLM:
-    def __init__(
-        self,
-        responses: list[tuple[str, list[LLMToolCall]]],
-    ) -> None:
-        self.responses = list(responses)
-        self.calls: list[dict[str, object]] = []
-        self.provider_capabilities = SimpleNamespace(name="test")
-
-    async def complete_chat_turn(self, **kwargs: object) -> LLMChatTurn:
-        self.calls.append(dict(kwargs))
-        if not self.responses:
-            raise AssertionError("Unexpected extra foreground model call")
-        text, tool_calls = self.responses.pop(0)
-        return LLMChatTurn(
-            text=text,
-            raw_text=text,
-            usage=_usage(
-                feature=str(kwargs["feature"]),
-                model=str(kwargs["model"]),
-            ),
-            tool_calls=tool_calls,
-            reasoning_content="",
-            finish_reason="stop",
-        )
-
-
-class _RecordingToolRunner:
-    def __init__(self, outcomes: list[ToolOutcome] | None = None) -> None:
-        self.outcomes = outcomes or []
-        self.calls: list[LLMToolCall] = []
-
-    async def run(
-        self,
-        tool_calls: list[LLMToolCall],
-        **_kwargs: object,
-    ) -> list[ToolOutcome]:
-        self.calls.extend(tool_calls)
-        return self.outcomes
+        fetch.assert_awaited_once()
+        self.assertEqual(2, metrics["tool_call_count"])
+        self.assertEqual(1, metrics["stock_quote_success_symbol_count"])
+        self.assertEqual(1, metrics["deep_research_tool_count"])
 
 
 def _orchestrator(
     responses: list[tuple[str, list[LLMToolCall]]],
-    *,
-    normal_outcomes: list[ToolOutcome] | None = None,
-) -> tuple[ChatOrchestrator, _ForegroundLLM, _RecordingToolRunner]:
-    foreground = _ForegroundLLM(responses)
-    normal_tools = _RecordingToolRunner(normal_outcomes)
+) -> tuple[ChatOrchestrator, ScriptedModel, FakeLLM]:
+    turns = [chat_turn(text, *calls) for text, calls in responses]
+    for turn in turns:
+        turn.usage = usage("chat_reply", "strong-model")
+    foreground = ScriptedModel(*turns)
+    economy = FakeLLM(("official Alpha report", "independent Beta report"))
+    tavily = FakeTavily(failing={"independent Beta report"})
+    tools = ToolRunner(offline_executor(
+        deep_research_service=make_service(economy, tavily), tavily_client=tavily,
+        youtube_client=SimpleNamespace(enabled=True),
+    ))
     orchestrator = ChatOrchestrator(
         settings=SimpleNamespace(max_completion_tokens=700, openai_quick_model=None,
                                  openai_deep_model="strong-model", openai_reasoning_effort=None),
-        llm_client=foreground, tool_runner=normal_tools,
+        llm_client=foreground, tool_runner=tools,
     )
-    return orchestrator, foreground, normal_tools
+    return orchestrator, foreground, economy
 
 
 async def _run_orchestrator(
-    orchestrator: ChatOrchestrator,
-    *,
-    request_text: str,
-    metrics: dict[str, int | str] | None = None,
-    depth_override: str | None = None,
-    tool_runner: _RecordingToolRunner | None = None,
-) -> tuple[str, list[str]]:
-    reply, reasoning = await orchestrator.run_chat_with_tools(
-        chat_model="default-model",
-        messages=[{"role": "user", "content": request_text}],
-        guild_id=None,
-        channel_id=None,
-        user_id=1,
-        source_message_id=None,
-        request_text=request_text,
-        metrics=metrics,
-        tool_runner=tool_runner,
-        depth_override=depth_override,
-        evidence_mode=EvidenceMode.CITED,
+    orchestrator: ChatOrchestrator, *, request_text: str, metrics: dict[str, int | str] | None = None,
+) -> str:
+    reply, _ = await orchestrator.run(
+        Conversation(
+            chat_model="default-model",
+            messages=[{"role": "user", "content": request_text}],
+            scope=RequestScope(user_id=1),
+            request_text=request_text,
+            depth_override=None,
+            evidence_mode=EvidenceMode.CITED,
+        ), metrics=metrics,
     )
-    return reply.text, reasoning
-
-
-def _successful_research_result() -> DeepResearchResult:
-    planning_usage = _usage(feature="deep_research_plan", model="economy-model")
-    reduction_usage = _usage(feature="deep_research_reduce", model="economy-model")
-    outcome = ToolOutcome(
-        call_id="deep-research-1",
-        tool_name="deep_research",
-        arguments='{"query":"official Alpha report"}',
-        status=ToolStatus.OK,
-        content="The official Alpha report supports the result.",
-        provenance=("https://agency.gov/reports/alpha",),
-    )
-    return DeepResearchResult(
-        question="Compare Alpha and Beta",
-        queries=("official Alpha report", "independent Beta report"),
-        outcomes=(outcome,),
-        model_calls=(
-            DeepResearchModelCall(
-                stage="planning",
-                feature="deep_research_plan",
-                model="economy-model",
-                status="ok",
-                latency_ms=1,
-                usage=planning_usage,
-            ),
-            DeepResearchModelCall(
-                stage="reduction",
-                feature="deep_research_reduce",
-                model="economy-model",
-                status="ok",
-                latency_ms=1,
-                usage=reduction_usage,
-                query="official Alpha report",
-            ),
-        ),
-        search_calls=(
-            DeepResearchSearchCall("official Alpha report", "ok", 2, 1),
-            DeepResearchSearchCall("independent Beta report", "empty", 2, 0),
-        ),
-        extract_calls=(
-            DeepResearchExtractCall(
-                source_url="https://agency.gov/reports/alpha",
-                status="ok",
-                latency_ms=2,
-                content_chars=50,
-                used_snippet_fallback=False,
-            ),
-        ),
-        used_fallback=False,
-    )
-
-
-def _failed_research_result() -> DeepResearchResult:
-    planning_usage = _usage(feature="deep_research_plan", model="economy-model")
-    queries = ("official result", "independent result")
-    return DeepResearchResult(
-        question="Research the result",
-        queries=queries,
-        outcomes=tuple(
-            ToolOutcome(
-                call_id=f"deep-research-{index}",
-                tool_name="deep_research",
-                arguments=json.dumps({"query": query}),
-                status=ToolStatus.ERROR,
-                content=f"Search failed for {query}.",
-            )
-            for index, query in enumerate(queries, start=1)
-        ),
-        model_calls=(
-            DeepResearchModelCall(
-                stage="planning",
-                feature="deep_research_plan",
-                model="economy-model",
-                status="ok",
-                latency_ms=1,
-                usage=planning_usage,
-            ),
-        ),
-        search_calls=tuple(
-            DeepResearchSearchCall(query, "error", 2, 0, "RuntimeError")
-            for query in queries
-        ),
-        extract_calls=(),
-        used_fallback=True,
-    )
-
-
-def _usage(*, feature: str, model: str) -> LLMUsage:
-    return LLMUsage(
-        feature=feature,
-        model=model,
-        prompt_tokens=10,
-        completion_tokens=5,
-        total_tokens=15,
-        estimated_cost_usd=0.00001,
-    )
+    return reply.text
 
 
 if __name__ == "__main__":

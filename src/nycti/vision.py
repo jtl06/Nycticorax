@@ -18,7 +18,7 @@ from nycti.formatting import (
     build_multimodal_user_content,
     model_requires_data_uri_image_input,
 )
-from nycti.llm.client import LLMUsage, OpenAIClient
+from nycti.llm.types import LLMUsage, TextModel
 from nycti.timing import elapsed_ms
 
 LOGGER = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ class VisionContextService:
     def __init__(
         self,
         settings: Settings,
-        llm_client: OpenAIClient,
+        llm_client: TextModel,
         *,
         download_image_as_data_uri: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
@@ -144,23 +144,13 @@ class VisionContextService:
             return_exceptions=True,
         )
         prepared: list[str] = []
-        for image_url, result in zip(image_urls, converted):
-            if isinstance(result, Exception):
-                LOGGER.warning(
-                    "Failed to convert image URL to data URI for model %s: %s (%s)",
-                    model,
-                    image_url,
-                    result,
-                )
-                continue
-            if not result:
-                LOGGER.warning(
-                    "Failed to convert image URL to data URI for model %s: %s",
-                    model,
-                    image_url,
-                )
-                continue
-            prepared.append(result)
+        for result in converted:
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+            if isinstance(result, str) and result:
+                prepared.append(result)
+            else:
+                LOGGER.warning("Image conversion failed for model %s (%s).", model, type(result).__name__)
         return prepared
 
 

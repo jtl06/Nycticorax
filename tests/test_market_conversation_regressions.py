@@ -5,14 +5,17 @@ import unittest
 
 from nycti.agent import Agent
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentPermissions, AgentRun
+from nycti.chat.run_state import RequestScope, AgentRun
 from nycti.chat.loop_messages import append_tool_outcomes
 from nycti.config import Settings
-from nycti.live_benchmark_discord import execute_benchmark_case
-from nycti.bot_support import benchmark_actor_id
-from nycti.live_benchmarks import (
-    LiveBenchmarkExecution, build_live_benchmark_fixture_tool_runner,
-    evaluate_live_benchmark, load_live_benchmark_manifest, run_live_benchmark_suite,
+from nycti_benchmarks.discord_context import execute_benchmark_case
+from nycti.replay import benchmark_actor_id
+from nycti_benchmarks.contracts import LiveBenchmarkExecution
+from nycti_benchmarks.fixtures import build_live_benchmark_fixture_tool_runner
+from nycti_benchmarks.suite import (
+    evaluate_live_benchmark,
+    load_live_benchmark_manifest,
+    run_live_benchmark_suite,
 )
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage
@@ -85,22 +88,24 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
             runner = build_live_benchmark_fixture_tool_runner(market_watchlist_symbols=symbols)
             outcomes = await runner.run([LLMToolCall(id="report", name="market_report",
                 arguments='{"symbols":null,"view":null,"period":null,"finish":true}')],
-                guild_id=None, channel_id=None, user_id=1, source_message_id=None,
-                permissions=AgentPermissions(),
-                run_id="fixture", step_index=1)
+                scope=RequestScope(user_id=1),
+                )
             metrics = {"server_rendered_reply_count": 1, "agent_stop_reason": "final_text",
                        "reply_generation_ms": 0, "agent_model_turn_count": 1, "agent_total_tokens": 0}
-            append_tool_outcomes(AgentRun(messages=[], metrics=metrics), outcomes)
+            run = AgentRun(messages=[], metrics=metrics)
+            append_tool_outcomes(run, outcomes)
+            run.final_status = "success"
+            run.finish(outcomes[0].result.direct_reply)
             metrics["routing_called_tools"] = "market_report"
             metrics["routing_successful_tools"] = "market_report"
-            result = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].direct_reply, metrics=metrics))
+            result = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].result.direct_reply, metrics=metrics))
             self.assertEqual("pass", result.status, result.failed_checks)
-            failed = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].direct_reply,
+            failed = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].result.direct_reply,
                 metrics=metrics | {"routing_successful_tools": "(none)"}, successful_tools=()))
             self.assertNotEqual("pass", failed.status)
 
     def test_reply_targets_and_actor_labels_are_validated(self):
-        from nycti.live_benchmarks import parse_live_benchmark_manifest
+        from nycti_benchmarks.manifest import parse_live_benchmark_manifest
         for extra in ({"scenario_reply_turn": 1},
                       {"discord": {"requester": "Nycti"}},
                       {"discord": {"requester": "not a valid actor"}}):

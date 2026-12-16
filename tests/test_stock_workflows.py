@@ -10,10 +10,14 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from tool_fakes import ScriptedModel, chat_turn
 
 from nycti.chat.orchestrator_support import looks_structurally_incomplete_answer, should_continue_answer
+from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.run_state import AgentPermissions, ToolStatus
+from nycti.chat.run_state import RequestScope, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.stock_workflows import parse_market_report, parse_watchlist
@@ -105,9 +109,13 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
             before = len(self.quotes.calls)
             metrics = {}
-            reply, _ = await orchestrator.run_chat_with_tools(chat_model="fixture", messages=messages,
-                guild_id=9, channel_id=10, user_id=1, source_message_id=100 + index,
-                request_text=prompt, metrics=metrics)
+            reply, _ = await orchestrator.run(
+                Conversation(
+                    chat_model="fixture", messages=messages,
+                    scope=RequestScope(user_id=1, guild_id=9, channel_id=10, source_message_id=100 + index),
+                    request_text=prompt,
+                ), metrics=metrics,
+            )
             answer = reply.text
             self.assertEqual(expected, self.quotes.calls[before:])
             self.assertEqual(1, llm.complete_chat_turn.await_count)
@@ -135,7 +143,6 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await self.call("watchlist", {"action": "replace", "symbols": ["SPY"]})
 
     async def test_analysis_views_use_history_recovery_and_typed_receipts(self):
-        from nycti.market_receipts import RECEIPT_KEY
         from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
         from nycti.twelvedata.models import TwelveDataRateLimitError
         from nycti.market_analysis import period_start
@@ -160,11 +167,10 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                                      "period": "1mo", "finish": True})
             self.assertTrue(result.terminal)
             self.assertEqual(1, result.metrics["market_report_success_count"])
-            receipt = json.loads(str(result.metrics[RECEIPT_KEY]))
-            self.assertEqual(view, receipt["view"])
-            self.assertEqual("text", receipt["display"])
-            self.assertAlmostEqual(percent, receipt["rows"][0]["percent"])
-            self.assertIsNone(receipt["rows"][1]["percent"])
+            self.assertEqual(view, result.report.report.view)
+            self.assertEqual("text", result.report.display)
+            self.assertAlmostEqual(percent, result.report.report.rows[0].percent)
+            self.assertIsNone(result.report.report.rows[1].percent)
             self.assertIn("FAIL: unavailable", result.direct_reply)
             self.assertNotIn("all-time", result.direct_reply)
         self.assertEqual(4, alternate.await_count)
@@ -174,13 +180,12 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         from datetime import timedelta
         from nycti.feedback import ResponseDiagnosticCache
         from nycti.feedback_store import ResponseDiagnosticSnapshot, persist_response_diagnostic_snapshot
-        from nycti.market_receipts import RECEIPT_KEY, RECEIPTS_KEY, merge_report_receipt, visible_report_context
+        from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts, visible_report_context
 
         result = await self.call("market_report", {"symbols": ["NVDA", "AMD"], "session": "latest", "finish": True})
         self.assertTrue(result.terminal)
         self.assertIn("NVDA", result.direct_reply)
-        metrics = {}
-        merge_report_receipt(metrics, str(result.metrics[RECEIPT_KEY]))
+        metrics = {RECEIPTS_KEY: serialize_receipts((result.report,))}
         now = datetime.now(timezone.utc)
         snapshot = ResponseDiagnosticSnapshot(
             captured_at=now, guild_id=9, channel_id=10, source_message_id=100,
@@ -213,12 +218,12 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.quotes.calls[before:], ["NVDA", "AMD"])
 
     async def test_real_report_keeps_unavailable_rows_and_separate_receipts(self):
-        from nycti.market_receipts import RECEIPT_KEY, RECEIPTS_KEY, merge_report_receipt
-        metrics = {}
+        from nycti.market_receipts import serialize_receipts
+        reports = []
         for symbols in (["NVDA", "FAIL"], ["MU"]):
             result = await self.call("market_report", {"symbols": symbols, "finish": True})
-            merge_report_receipt(metrics, str(result.metrics[RECEIPT_KEY]))
-        receipts = json.loads(str(metrics[RECEIPTS_KEY]))
+            reports.append(result.report)
+        receipts = json.loads(serialize_receipts(tuple(reports)))
         self.assertEqual(receipts[0]["requested_symbols"], ["NVDA", "FAIL"])
         self.assertIsNone(receipts[0]["rows"][1]["price"])
         self.assertEqual(receipts[1]["requested_symbols"], ["MU"])
@@ -245,10 +250,13 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             for mode in ("overnight", "latest")]
         llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=turns))
         orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
-        reply, _ = await orchestrator.run_chat_with_tools(
-            chat_model="fixture", messages=[{"role": "user", "content": "Update those again"}],
-            guild_id=9, channel_id=10, user_id=2, source_message_id=100,
-            request_text="Update those again", metrics={})
+        reply, _ = await orchestrator.run(
+            Conversation(
+                chat_model="fixture", messages=[{"role": "user", "content": "Update those again"}],
+                scope=RequestScope(user_id=2, guild_id=9, channel_id=10, source_message_id=100),
+                request_text="Update those again",
+            ), metrics={},
+        )
         answer = reply.text
         self.assertEqual(2, llm.complete_chat_turn.await_count)
         self.assertIn("NVDA", answer)
@@ -281,8 +289,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, tool, payload, *, user_id=1):
         return await self.executor.execute(tool_name=tool, arguments=json.dumps(payload),
-                                           guild_id=9, channel_id=10, source_message_id=100,
-                                           user_id=user_id, run_id="test")
+                                           scope=RequestScope(guild_id=9, channel_id=10, source_message_id=100, user_id=user_id))
 
     async def test_update_then_market_update_quotes_all_17_and_persists_after_restart(self):
         saved = await self.call("watchlist", {"action": "replace", "symbols": [*SYMBOLS, "AMD"]})
@@ -356,11 +363,10 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         calls = [SimpleNamespace(id="report", name="market_report", arguments="{}"),
                  SimpleNamespace(id="save", name="watchlist", arguments=json.dumps({"action": "replace", "symbols": list(SYMBOLS)}))]
         outcomes = await ToolRunner(self.executor).run(
-            calls, guild_id=9, channel_id=10, user_id=1, source_message_id=100,
-            permissions=AgentPermissions(), run_id="test", step_index=1,
+            calls, scope=RequestScope(user_id=1, guild_id=9, channel_id=10, source_message_id=100),
         )
-        self.assertEqual(17, outcomes[0].metrics["market_report_success_count"])
-        self.assertTrue(all(outcome.direct_reply for outcome in outcomes))
+        self.assertEqual(17, outcomes[0].result.metrics["market_report_success_count"])
+        self.assertTrue(all(outcome.result.direct_reply for outcome in outcomes))
 
     async def test_concurrent_adds_do_not_lose_symbols(self):
         await asyncio.gather(*(self.call("watchlist", {"action": "add", "symbols": [symbol]})
@@ -379,10 +385,12 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             llm = SimpleNamespace(complete_chat_turn=AsyncMock(return_value=turn))
             orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
             metrics = {}
-            reply, _ = await orchestrator.run_chat_with_tools(
-                chat_model="fixture", messages=[{"role": "user", "content": prompt}],
-                guild_id=9, channel_id=10, user_id=1, source_message_id=100,
-                request_text=prompt, metrics=metrics,
+            reply, _ = await orchestrator.run(
+                Conversation(
+                    chat_model="fixture", messages=[{"role": "user", "content": prompt}],
+                    scope=RequestScope(user_id=1, guild_id=9, channel_id=10, source_message_id=100),
+                    request_text=prompt,
+                ), metrics=metrics,
             )
             answer = reply.text
             self.assertEqual(1, llm.complete_chat_turn.await_count)
@@ -390,37 +398,107 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             for symbol in SYMBOLS:
                 self.assertIn(symbol, answer)
 
+    async def test_cancel_during_commit_settles_only_the_inflight_watchlist_edit(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        commit = AsyncSession.commit
+
+        async def delayed_commit(session):
+            started.set()
+            await release.wait()
+            await commit(session)
+
+        scope = RequestScope(user_id=1, guild_id=9, channel_id=10)
+        with patch.object(AsyncSession, "commit", delayed_commit):
+            task = asyncio.create_task(ToolRunner(self.executor).run([
+                LLMToolCall("first", "watchlist", '{"action":"replace","symbols":["AMD"]}'),
+                LLMToolCall("second", "watchlist", '{"action":"add","symbols":["MU"]}'),
+                LLMToolCall("report", "market_report", "{}"),
+            ], scope=scope))
+            await asyncio.wait_for(started.wait(), timeout=1)
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(scope.writes.interrupted("Stopped."), "Stopped.\nSaved your watchlist: AMD.")
+        self.assertEqual((await self.call("watchlist", {"action": "get"})).content, "Your watchlist: AMD.")
+        self.assertEqual(self.quotes.calls, [])
+
+    async def test_unverified_commit_stops_edits_and_reports_without_guessing_or_retrying(self):
+        turn = LLMChatTurn(text="", raw_text="", reasoning_content="", finish_reason="tool_calls",
+            usage=LLMUsage("chat_reply", "fixture", 1, 1, 2, 0), tool_calls=[
+                LLMToolCall("report", "market_report", '{"symbols":[],"finish":true}'),
+                LLMToolCall("first", "watchlist", '{"action":"replace","symbols":["AMD"]}'),
+                LLMToolCall("second", "watchlist", '{"action":"add","symbols":["MU"]}'),
+            ])
+        llm = SimpleNamespace(complete_chat_turn=AsyncMock(return_value=turn))
+        chat = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
+        with patch.object(AsyncSession, "commit", side_effect=RuntimeError("private database error")) as commit:
+            reply, _ = await chat.run(Conversation(
+                chat_model="fixture", messages=[], scope=RequestScope(user_id=1, guild_id=9, channel_id=10),
+                request_text="Change my watchlist and quote it.",
+            ))
+        self.assertIn("couldn't verify", reply.text)
+        self.assertNotIn("Saved", reply.text)
+        self.assertNotIn("private database error", reply.text)
+        self.assertEqual(reply.status, "failed")
+        self.assertFalse(reply.reports or self.quotes.calls)
+        commit.assert_awaited_once()
+        llm.complete_chat_turn.assert_awaited_once()
+
     async def test_failed_edit_blocks_same_batch_report_of_old_list(self):
         calls = [SimpleNamespace(id="save", name="watchlist", arguments='{"action":"add","symbols":["NVDA"]}'),
                  SimpleNamespace(id="report", name="market_report", arguments="{}")]
         outcomes = await ToolRunner(self.executor).run(
-            calls, guild_id=9, channel_id=10, user_id=3, source_message_id=100,
-            permissions=AgentPermissions(), run_id="test", step_index=1,
+            calls, scope=RequestScope(user_id=3, guild_id=9, channel_id=10, source_message_id=100),
         )
-        self.assertTrue(all(outcome.status == ToolStatus.ERROR for outcome in outcomes))
+        self.assertTrue(all(outcome.result.status == ToolStatus.ERROR for outcome in outcomes))
         self.assertEqual([], self.quotes.calls)
 
-    async def test_save_and_quote_continues_after_receipt_and_delivers_exact_report(self):
-        turns = []
-        for tool, payload in (
-            ("watchlist", {"action": "replace", "symbols": list(SYMBOLS), "finish": False}),
-            ("market_report", {"symbols": [], "session": "regular", "finish": True}),
-        ):
-            turns.append(LLMChatTurn(text="", raw_text="", reasoning_content="", finish_reason="tool_calls",
-                usage=LLMUsage("chat_reply", "fixture", 10, 10, 20, 0),
-                tool_calls=[LLMToolCall(id=tool, name=tool, arguments=json.dumps(payload))]))
-        llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=turns))
-        orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
-        reply, _ = await orchestrator.run_chat_with_tools(
-            chat_model="fixture", messages=[{"role": "user", "content": "Save this list and quote it."}],
-            guild_id=9, channel_id=10, user_id=1, source_message_id=100,
-            request_text="Save this list and quote it.", metrics={},
+    async def test_report_delivery_is_independent_of_diagnostics_and_matches_saved_buttons(self):
+        from nycti.discord.reply_controls import reply_actions, snapshot_actions
+        from nycti.market_report_images import extract_market_report_images
+        from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts
+
+        turn = LLMChatTurn(
+            text="", raw_text="", reasoning_content="", finish_reason="tool_calls",
+            usage=LLMUsage("chat_reply", "fixture", 1, 1, 2, 0),
+            tool_calls=[LLMToolCall("report", "market_report", '{"symbols":["AAA","BBB"],"finish":true}')],
         )
-        answer = reply.text
-        self.assertEqual(2, llm.complete_chat_turn.await_count)
-        self.assertIn("Saved your watchlist", answer)
-        self.assertEqual(set(SYMBOLS), set(self.quotes.calls))
-        self.assertEqual(17, len([line for line in answer.splitlines() if line.startswith("- ")]))
+        chat = ChatOrchestrator(
+            settings=self.settings, llm_client=SimpleNamespace(complete_chat_turn=AsyncMock(return_value=turn)),
+            tool_runner=ToolRunner(self.executor),
+        )
+        reply, _ = await chat.run(Conversation(
+            chat_model="fixture", messages=[], scope=RequestScope(user_id=1, guild_id=9, channel_id=10),
+            request_text="Quote AAA and BBB",
+        ))
+        self.assertIsNone(reply.metrics)
+        self.assertEqual(reply.reports[0].symbols, ("AAA", "BBB"))
+        self.assertEqual(len(extract_market_report_images(reply.text, reply.reports).images), 1)
+        actions = reply_actions(reply)
+        self.assertEqual(list(actions), ["refresh", "performance", "drawdown"])
+        snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: serialize_receipts(reply.reports)})
+        self.assertEqual(actions, snapshot_actions(snapshot))
+
+    async def test_save_and_quote_continues_after_receipt_and_delivers_exact_report(self):
+        save = LLMToolCall("save", "watchlist", json.dumps({
+            "action": "replace", "symbols": SYMBOLS, "finish": False,
+        }))
+        report = LLMToolCall("report", "market_report", '{"symbols":[],"session":"regular","finish":true}')
+        for turns in ((chat_turn("", save), chat_turn("", report)), (chat_turn("", report, save),)):
+            with self.subTest(turns=len(turns)):
+                self.quotes.calls.clear()
+                llm = ScriptedModel(*turns)
+                orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
+                reply, _ = await orchestrator.run(Conversation(
+                    chat_model="fixture", messages=[{"role": "user", "content": "Save this list and quote it."}],
+                    scope=RequestScope(user_id=1, guild_id=9, channel_id=10, source_message_id=100),
+                    request_text="Save this list and quote it.",
+                ), metrics={})
+                self.assertEqual(len(turns), len(llm.calls))
+                self.assertEqual(1, reply.text.count("Saved your watchlist"))
+                self.assertCountEqual(SYMBOLS, self.quotes.calls)
+                self.assertEqual(17, sum(line.startswith("- ") for line in reply.text.splitlines()))
 
     async def test_existing_database_migration_is_idempotent_and_preserves_settings(self):
         async with self.database.engine.begin() as connection:

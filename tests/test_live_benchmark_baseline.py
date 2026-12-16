@@ -3,11 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import unittest
 
-from nycti.live_benchmark_baseline import (
+from nycti_benchmarks.baseline import (
     build_live_benchmark_baseline,
     compare_live_benchmark_baseline,
 )
-from nycti.live_benchmarks import (
+from nycti_benchmarks.contracts import (
     LiveBenchmarkAttempt,
     LiveBenchmarkCheckResult,
     LiveBenchmarkEvaluation,
@@ -15,9 +15,8 @@ from nycti.live_benchmarks import (
     LiveBenchmarkMode,
     LiveBenchmarkStatus,
     LiveBenchmarkSuiteResult,
-    aggregate_live_benchmark_suite,
-    load_live_benchmark_manifest,
 )
+from nycti_benchmarks.suite import aggregate_live_benchmark_suite, load_live_benchmark_manifest
 
 
 class LiveBenchmarkAggregateTests(unittest.TestCase):

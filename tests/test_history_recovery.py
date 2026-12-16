@@ -6,21 +6,23 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from nycti.chat.run_state import AgentPermissions, AgentRun, ToolOutcome, ToolStatus
-from nycti.chat.loop_messages import fallback_text
-from tool_fakes import offline_executor
-from nycti.chat.tools.market import single_quote
-from nycti.chat.tools.parsing import parse_price_history_arguments
-from nycti.chat.tools.history import HistoryResult
-from nycti.chat.orchestrator_support import looks_like_raw_tool_dump
+from nycti.chat.run_state import RequestScope, AgentRun, ToolStatus
+from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
+from tool_fakes import tool_outcome, offline_executor
+from nycti.chat.tools.parsing import PriceHistoryToolArguments
+from nycti.chat.tools.history import execute_history
+from tool_fakes import ScriptedTools
+from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_state import AgentBudget
 from nycti.config import Settings
 from nycti.llm.types import LLMChatTurn, LLMUsage
 from nycti.twelvedata.client import TwelveDataClient
-from nycti.twelvedata.models import TwelveDataHTTPError, TwelveDataRateLimitError
+from nycti.twelvedata.formatting import format_price_history_message
+from nycti.twelvedata.models import (
+    TwelveDataHTTPError, TwelveDataRateLimitError, TwelveDataTimeSeries, TwelveDataTimeSeriesPoint,
+)
 from nycti.yahoo.client import YahooFinanceClient, YahooFinanceDataError
-from nycti.yahoo.models import YahooMarketSnapshot
 from nycti.chat.tools.market_page_data import MarketPageObservation
 
 
@@ -42,14 +44,13 @@ def executor(primary, alternate):
 
 async def execute(tool, arguments):
     return await tool.execute(tool_name="price_hist", arguments=json.dumps(arguments),
-        guild_id=1, channel_id=2, user_id=3, source_message_id=4,
-        permissions=AgentPermissions(), run_id="history-regression", step_index=1)
+        scope=RequestScope(guild_id=1, channel_id=2, user_id=3, source_message_id=4))
 
 
 class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_market_buttons_recover_one_month_after_rate_limit_using_real_yahoo_parser(self):
         from nycti.chat.tool_runner import ToolRunner
-        from nycti.discord.reply_controls import _follow_up
+        from nycti.discord.reply_controls import _follow_up, snapshot_actions
         from nycti.market_receipts import RECEIPTS_KEY
 
         def fetch(url):
@@ -61,13 +62,13 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=TwelveDataRateLimitError("quota")))
         alternate = YahooFinanceClient(fetch_json=fetch, now=lambda: NOW)
         runner = ToolRunner(executor(primary, alternate))
-        bot = SimpleNamespace(agent=SimpleNamespace(tools=runner))
+        bot = SimpleNamespace(database=None, agent=SimpleNamespace(tools=runner))
         interaction = SimpleNamespace(id=9, guild_id=1, channel_id=2, user=SimpleNamespace(id=5))
         snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: json.dumps([{"requested_symbols": ["AAA", "BBB"]}])})
         with patch("nycti.market_analysis.datetime", wraps=datetime) as clock:
             clock.now.return_value = NOW
             for action, expected in (("performance", "-8.91%"), ("drawdown", "-23.33%")):
-                report = await _follow_up(bot, interaction, snapshot, action)
+                report = await _follow_up(bot, interaction, snapshot, action, snapshot_actions(snapshot)[action])
                 for symbol in ("AAA", "BBB"):
                     self.assertIn(f"{symbol}: {expected}", report)
 
@@ -106,20 +107,20 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         tool.market_page_client.get.assert_not_awaited()
 
     async def test_slow_symbol_does_not_discard_completed_batch_results(self):
-        tool = executor(TwelveDataClient(None), None)
         cancelled = []
 
-        async def one(runtime, *, symbol, **kwargs):
+        async def one(symbol, **kwargs):
             if symbol == "SLOW":
                 try:
                     await asyncio.Event().wait()
                 finally:
                     cancelled.append(symbol)
-            return HistoryResult(f"Yahoo Finance price history for: {symbol} ({symbol})\n2026-10-23: close 100", "yahoo")
+            return TwelveDataTimeSeries(symbol, symbol, None, None, "USD", "1day", [
+                TwelveDataTimeSeriesPoint("2026-10-23", close=100),
+            ], provider="Yahoo Finance")
 
-        with patch("nycti.chat.tools.market.execute_history", one), patch(
-            "nycti.chat.tools.market.HISTORY_BATCH_TIMEOUT_SECONDS", 0.01
-        ):
+        tool = executor(TwelveDataClient(None), SimpleNamespace(get_price_history=one))
+        with patch("nycti.chat.tools.market.HISTORY_BATCH_TIMEOUT_SECONDS", 0.05):
             result = await execute(tool, {"symbols": ["AAA", "SLOW", "BBB"]})
         self.assertEqual("partial", result.metrics["price_history_status"])
         self.assertEqual(2, result.metrics["price_history_success_symbol_count"])
@@ -127,18 +128,6 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("(AAA)", result.content)
         self.assertIn("(BBB)", result.content)
         self.assertEqual(["SLOW"], cancelled)
-
-    async def test_market_cap_survives_primary_quote_failure(self):
-        snapshot = YahooMarketSnapshot(symbol="AAA", currency="USD", market_state="REGULAR",
-            regular_price=100, regular_timestamp=int(NOW.timestamp()), market_cap=1e12,
-            shares_outstanding=1e10, timezone_name="America/New_York")
-        yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot))
-        tool = executor(TwelveDataClient(None), yahoo)
-        text = (await single_quote(tool, symbol="AAA")).content
-        self.assertIn("current-session fallback", text)
-        self.assertIn("Market cap (regular-price basis): USD 1.0000T", text)
-        self.assertIn("Shares outstanding:", text)
-        yahoo.get_market_snapshot.assert_awaited_once()
 
     async def test_bad_symbol_does_not_activate_provider_cooldown(self):
         calls = []
@@ -162,16 +151,18 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             client = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=[
                 LLMChatTurn("", "", usage, [call], "", "tool_calls"), final,
             ]))
-            tools = SimpleNamespace(run=AsyncMock(return_value=[
-                ToolOutcome(call.id, call.name, call.arguments, ToolStatus.OK, raw),
+            tools = SimpleNamespace(available_tool_names=ScriptedTools().available_tool_names, run=AsyncMock(return_value=[
+                tool_outcome(call.id, call.name, call.arguments, ToolStatus.OK, raw),
             ]))
             engine = ChatOrchestrator(
                 settings=Settings("test", "test", "sqlite:///:memory:"), llm_client=client,
                 tool_runner=tools, agent_budget=AgentBudget(max_model_turns=1),
             )
-            reply, _ = await engine.run_chat_with_tools(
-                chat_model="fixture", messages=[], request_text="find the top 10 market cap stonk now",
-                guild_id=None, channel_id=None, user_id=1, source_message_id=None, metrics={},
+            reply, _ = await engine.run(
+                Conversation(
+                    chat_model="fixture", messages=[], request_text="find the top 10 market cap stonk now",
+                    scope=RequestScope(user_id=1),
+                ), metrics={},
             )
             self.assertLess(len(reply.text), 150)
             self.assertNotIn("Instrument:", reply.text)
@@ -283,20 +274,42 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("`AAA` unavailable", result.content)
         self.assertIn("`BBB` unavailable", result.content)
 
+    async def test_tool_adapter_renders_typed_fetch_with_unchanged_text(self):
+        series = TwelveDataTimeSeries("AAA", None, None, None, "USD", "1day", [
+            TwelveDataTimeSeriesPoint("2026-10-23", open=100, high=105, low=98, close=101)])
+        primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=TwelveDataRateLimitError("quota")))
+        options = dict(symbol="aaa", mode="recent", interval="1day", outputsize=30, start_date=None, end_date=None)
+        tool = executor(primary, SimpleNamespace(get_price_history=AsyncMock(return_value=series)))
+        recovered = await execute_history(tool, **options)
+        self.assertEqual("yahoo", recovered.provider)
+        self.assertEqual(format_price_history_message(series)
+                         + "\nRecovery: primary provider unavailable; used Yahoo history.", recovered.content)
+
+        tool = executor(primary, None)
+        failed = await execute_history(tool, **dict(options, mode="extrema"))
+        self.assertFalse(failed.success)
+        self.assertEqual("Price history for `AAA` unavailable. Primary: quota. "
+                         "Alternate: Yahoo history is not configured.", failed.content)
+        # Unbounded extrema may still consult the reported-peak page; bounded/recent requests never do.
+        tool.market_page_client.get.assert_awaited_once()
+        tool.market_page_client.get.reset_mock()
+        await execute_history(tool, **options)
+        tool.market_page_client.get.assert_not_awaited()
+
 
 class HistoryContractTests(unittest.TestCase):
     def test_batch_is_bounded_and_single_symbol_is_compatible(self):
-        self.assertEqual(("AAA",), parse_price_history_arguments('{"symbol":"aaa"}').symbols)
-        self.assertEqual(("AAA", "BBB"), parse_price_history_arguments('{"symbols":["aaa","BBB","AAA"]}').symbols)
-        self.assertIsNone(parse_price_history_arguments(json.dumps({"symbols": [f"T{i}" for i in range(21)]})))
+        self.assertEqual(("AAA",), PriceHistoryToolArguments.parse('{"symbol":"aaa"}').symbols)
+        self.assertEqual(("AAA", "BBB"), PriceHistoryToolArguments.parse('{"symbols":["aaa","BBB","AAA"]}').symbols)
+        self.assertIsNone(PriceHistoryToolArguments.parse(json.dumps({"symbols": [f"T{i}" for i in range(21)]})))
         for payload in ({"symbols": [True]}, {"symbols": "AAA"}, {"symbol": "AAA", "symbols": ["BBB"]}):
-            self.assertIsNone(parse_price_history_arguments(json.dumps(payload)))
+            self.assertIsNone(PriceHistoryToolArguments.parse(json.dumps(payload)))
 
     def test_top_ten_request_never_receives_raw_market_fallback(self):
         raw = ("Twelve Data market quote for: Apple Inc. (AAPL)\nInstrument: NASDAQ\nLast price: USD 352.64\n\n"
                "Yahoo Finance public-company valuation for: AAPL | NasdaqGS\nMarket cap (regular-price basis): USD 5.1238T")
         run = AgentRun(messages=[], request_text="find the top 10 market cap stonk now")
-        run.outcomes.append(ToolOutcome(call_id="q", tool_name="quote", arguments='{}',
+        run.outcomes.append(tool_outcome(call_id="q", tool_name="quote", arguments='{}',
                                        status=ToolStatus.OK, content=raw))
         answer = fallback_text(run)
         self.assertLess(len(answer), 150)

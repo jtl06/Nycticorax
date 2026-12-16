@@ -4,13 +4,12 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from db_fakes import DatabaseCase
 
 from nycti.chat.action_confirmation import (
     ActionConfirmationError, ActionConfirmationStore, ActionKind, EmojiImportAction,
 )
 from nycti.chat.tools.actions import ActionService
-from nycti.db.models import Base
 from nycti.discord.emoji_import import execute_emoji_import, fetch_emoji_image
 from nycti.discord.emojis import manage_emoji
 from nycti.emoji_catalog import EmojiCatalog, MAX_OBSERVED, ObservedEmoji
@@ -54,17 +53,11 @@ class EmojiRenderingTests(unittest.TestCase):
         ))
 
 
-class EmojiCatalogTests(unittest.IsolatedAsyncioTestCase):
+class EmojiCatalogTests(DatabaseCase):
     async def asyncSetUp(self):
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.database = SimpleNamespace(session=async_sessionmaker(self.engine, expire_on_commit=False))
+        await super().asyncSetUp()
         self.catalog = EmojiCatalog(self.database)
         self.guild = SimpleNamespace(id=1, emojis=[Emoji(123, "javsigh"), Emoji(456, "nod", True)])
-
-    async def asyncTearDown(self):
-        await self.engine.dispose()
 
     async def test_observation_is_metadata_only_deduplicated_and_persistent(self):
         await self.catalog.observe(1, "private chatter <:oldname:123>")

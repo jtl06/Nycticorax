@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from nycti.formatting import IMAGE_ANALYSIS_UNAVAILABLE, NO_IMAGE_ANALYSIS
 
-from nycti.llm.client import LLMResult, LLMUsage
+from nycti.llm.types import LLMResult, LLMUsage
 from nycti.vision import VisionContextService
 
 CLARIFAI_MODEL = "https://clarifai.com/gcp/generate/models/gemini-3-flash-preview"

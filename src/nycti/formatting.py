@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-import json
 import re
-from typing import TYPE_CHECKING, Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from nycti.timing import CONTEXT_PROFILE_TIMING_PARTS
@@ -394,21 +393,6 @@ def format_reminder_list(reminders: Iterable[Reminder], *, timezone_name: str, i
 def format_channel_alias_list(aliases: Iterable[ChannelAlias]) -> str:
     rendered = [f"`{alias.alias}` -> <#{alias.channel_id}> (`{alias.channel_id}`)" for alias in aliases]
     return "\n".join(rendered) if rendered else "No channel aliases configured yet."
-
-
-def parse_json_object_payload(text: str) -> dict[str, Any] | None:
-    cleaned = text.strip()
-    if not cleaned:
-        return None
-    try:
-        payload = json.loads(cleaned)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        try:
-            payload = json.loads(match.group(0)) if match else None
-        except json.JSONDecodeError:
-            return None
-    return payload if isinstance(payload, dict) else None
 
 
 def _render_discord_table_block(lines: list[str]) -> str:

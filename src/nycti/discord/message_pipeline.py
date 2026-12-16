@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
@@ -10,11 +11,10 @@ from typing import Any
 import discord
 
 from nycti.agent import AgentRequest
-from nycti.bot_support import select_human_mentioned_user_ids
 from nycti.diagnostics import is_plsfix_request
 from nycti.discord.common import is_configured_guild
 from nycti.discord.invocation import InvocationReason
-from nycti.chat.run_state import AgentReply, StopReason
+from nycti.chat.run_state import AgentReply, StopReason, WriteReceipts
 from nycti.request_control import RequestBusy, RequestCancelled
 from nycti.discord.progress import DiscordResponseProgress, _send_typing_while_pending, _try_send_typing_once
 from nycti.discord.reply_delivery import DiscordReplyDelivery, edit_progress_or_reply, send_message_reply_chunks
@@ -34,13 +34,32 @@ from nycti.formatting import append_debug_block, format_latency_debug_block
 from nycti.message_context import clean_trigger_content
 from nycti.progress import ResponseProgressPhase
 from nycti.timing import elapsed_ms
-from nycti.market_receipts import RECEIPTS_KEY
 from nycti.usage import record_message_debug_stats
 
 
 LOGGER = logging.getLogger(__name__)
 FALLBACK_PROMPT = "Reply naturally to the conversation above."
 FAILED_REPLY = "I couldn't finish that request. Try again in a moment."
+
+
+def select_human_mentioned_user_ids(
+    mentions: Iterable[object],
+    *,
+    bot_user_id: int,
+) -> list[int]:
+    selected: list[int] = []
+    for mentioned_user in mentions:
+        user_id = getattr(mentioned_user, "id", None)
+        if (
+            not isinstance(user_id, int)
+            or isinstance(user_id, bool)
+            or user_id == bot_user_id
+            or bool(getattr(mentioned_user, "bot", False))
+            or user_id in selected
+        ):
+            continue
+        selected.append(user_id)
+    return selected
 
 
 async def handle_discord_message(bot: Any, message: discord.Message) -> None:
@@ -59,10 +78,18 @@ class DiscordTurn:
     prompt: str
     started: float
     progress: DiscordResponseProgress | None = field(init=False, default=None)
+    writes: WriteReceipts = field(init=False, default_factory=WriteReceipts)
     context_lines: list[str] = field(init=False, default_factory=list)
     image_context_lines: list[str] = field(init=False, default_factory=list)
     context_metrics: dict[str, int] = field(init=False, default_factory=dict)
     context_fetch_ms: int = field(init=False, default=0)
+
+    @property
+    def guild_id(self) -> int:
+        guild = self.message.guild
+        if guild is None:
+            raise RuntimeError("Discord turns are admitted only for guild messages.")
+        return guild.id
 
     async def run(self) -> None:
         message = self.message
@@ -82,7 +109,7 @@ class DiscordTurn:
         except RequestCancelled:
             await edit_progress_or_reply(
                 message, await self.progress.claim() if self.progress else None,
-                "Cancelled your active request.", progress=self.progress,
+                self.writes.interrupted("Cancelled your active request."), progress=self.progress,
             )
         finally:
             if self.progress is not None:
@@ -107,7 +134,8 @@ class DiscordTurn:
             await send_reply_generation_error_debug(
                 bot, channel_id=bot.settings.error_debug_channel_id, message=message, exc=exc,
             )
-            return AgentReply(FAILED_REPLY, {"agent_final_status": "failed"}, StopReason.PROVIDER_ERROR, "failed")
+            return AgentReply(self.writes.interrupted(FAILED_REPLY), {"agent_final_status": "failed"},
+                              StopReason.PROVIDER_ERROR, "failed")
         finally:
             done.set()
             typing.cancel()
@@ -122,14 +150,14 @@ class DiscordTurn:
             )
         )
         member_started = time.perf_counter()
-        await bot._remember_member_objects(guild_id=message.guild.id, members=members)
+        await bot._remember_member_objects(guild_id=self.guild_id, members=members)
         self.context_metrics["ctx_member_write_ms"] = elapsed_ms(member_started)
         self.context_fetch_ms = elapsed_ms(started)
         if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
             return None
         user_id = message.author.id
         return AgentRequest(
-            guild_id=message.guild.id,
+            guild_id=self.guild_id,
             channel_id=message.channel.id,
             user_id=user_id,
             user_name=message.author.display_name,
@@ -141,6 +169,7 @@ class DiscordTurn:
             image_context_lines=self.image_context_lines,
             source_message_id=message.id,
             request_started_at=self.started,
+            writes=self.writes,
             depth_override=bot._depth_preferences.get(user_id),
             collect_memory_debug=user_id in bot._memory_debug_enabled_users,
             show_think_enabled=user_id in bot._thinking_enabled_users,
@@ -166,11 +195,11 @@ class DiscordTurn:
             bot._render_discord_emojis(reply, message.guild),
             progress_message=await progress.claim(),
             progress=progress,
-            market_receipts_json=str(metrics.get(RECEIPTS_KEY, "[]")) if metrics else "[]",
-            view=reply_view(reply_actions(metrics or {}, answer)),
+            reports=response.reports,
+            view=reply_view(reply_actions(response)),
         )
         ids = {
-            "guild_id": message.guild.id,
+            "guild_id": self.guild_id,
             "channel_id": message.channel.id,
             "user_id": user_id,
             "source_message_id": message.id,
@@ -197,7 +226,7 @@ class DiscordTurn:
             correction_context=response.correction_context,
         )
         learner = bot._background_procedure_learner
-        queued = learner is not None and learner.schedule_from_metrics(**ids, request_text=self.prompt, metrics=metrics)
+        queued = learner is not None and learner.schedule_from_reply(**ids, request_text=self.prompt, reply=response)
         if metrics is not None:
             metrics["procedure_learning_queued"] = int(queued)
 

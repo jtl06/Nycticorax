@@ -57,11 +57,13 @@ class MarketPageClient:
         return value
 
     async def get(self, url: str) -> MarketPageObservation:
-        if market_page_info(url) is None or urlsplit(url).query or urlsplit(url).fragment:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if market_page_info(url) is None or parts.query or parts.fragment or host is None:
             raise MarketPageDataError("Unsupported direct market URL")
 
         async def load():
-            policy = await self._policy(urlsplit(url).hostname)
+            policy = await self._policy(host)
             if not policy.can_fetch(USER_AGENT, url):
                 raise MarketPageDataError("Direct market lookup disallowed by robots policy")
             async with self._semaphore:

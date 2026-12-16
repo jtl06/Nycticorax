@@ -1,33 +1,15 @@
 from __future__ import annotations
 
-import json
 import re
 from typing import TYPE_CHECKING
 
-from nycti.chat.run_state import AnswerProfile
-from nycti.chat.tools.schemas import (
-    ANNUAL_PERFORMANCE_TOOL_NAME,
-    BROWSER_EXTRACT_TOOL_NAME,
-    CREATE_REMINDER_TOOL_NAME,
-    EXTRACT_URL_TOOL_NAME,
-    GET_CHANNEL_CONTEXT_TOOL_NAME,
-    MEMORY_SEARCH_TOOL_NAME,
-    PRICE_HISTORY_TOOL_NAME,
-    REPORT_RESPONSE_ISSUE_TOOL_NAME,
-    SEND_CHANNEL_MESSAGE_TOOL_NAME,
-    STOCK_QUOTE_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME,
-)
+from nycti.chat.tools.schemas import STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from nycti.formatting import extract_think_content
 
 if TYPE_CHECKING:
-    from nycti.llm.client import LLMChatTurn
+    from nycti.llm.types import LLMChatTurn
 
 LENGTH_CONTINUATION_TOKEN_MARGIN = 0.92
-ACTION_TOOL_NAMES = {
-    CREATE_REMINDER_TOOL_NAME,
-    SEND_CHANNEL_MESSAGE_TOOL_NAME,
-}
 CURRENT_PRICE_REQUEST_RE = re.compile(
     r"\b(?:current\s+price|price\s+of|trading\s+at|last\s+traded|stock\s+(?:doing|price)|"
     r"(?:stock|shares?)\s+(?:now|today)|"
@@ -74,173 +56,6 @@ def collect_reasoning(turn: LLMChatTurn) -> list[str]:
         parts.append(turn.reasoning_content)
     parts.extend(extract_think_content(turn.raw_text))
     return parts
-
-
-def format_available_tool_guidance(
-    *,
-    available_tool_names: set[str],
-    answer_profile: AnswerProfile | None = None,
-    promoted_tool_names: tuple[str, ...] = (),
-    market_watchlist_symbols: tuple[str, ...] = (),
-    required_quote_symbols: tuple[str, ...] = (),
-) -> str:
-    names = ", ".join(sorted(available_tool_names)) if available_tool_names else "(none)"
-    promoted = [name for name in promoted_tool_names if name in available_tool_names]
-    market_tools = {STOCK_QUOTE_TOOL_NAME, PRICE_HISTORY_TOOL_NAME, ANNUAL_PERFORMANCE_TOOL_NAME}
-    market_guidance = bool(market_watchlist_symbols or required_quote_symbols or market_tools.intersection(promoted))
-    web_guidance = WEB_SEARCH_TOOL_NAME in promoted or market_guidance
-    url_guidance = EXTRACT_URL_TOOL_NAME in promoted
-    lines = [
-        "Available tools this turn:\n"
-        f"- {names}",
-        "Answer when the supplied information covers the request. Call tools only to fill a material gap; "
-        "batch independent reads. Never emit textual/XML tool markup.",
-    ]
-    if promoted:
-        lines.append(
-            "Likely relevant (nonbinding hint): "
-            + ", ".join(promoted)
-            + ". Other available tools remain callable. Start with the smallest promoted tool or combination "
-            "that fully covers the request."
-        )
-    if MEMORY_SEARCH_TOOL_NAME in available_tool_names:
-        lines.append(
-            "Use memory_search only for missing user, server, or lore facts. Do not call it when the supplied "
-            "profile, memories, snapshot, or watchlist already answers."
-        )
-    if GET_CHANNEL_CONTEXT_TOOL_NAME in available_tool_names:
-        lines.append(
-            "Use channel_ctx only to retrieve specific missing conversation, at most once. Supplied human "
-            "messages support an attributed conversational answer, not independent public verification. "
-            "Ask one narrow clarification if the missing referent remains unresolved."
-        )
-    if {WEB_SEARCH_TOOL_NAME, EXTRACT_URL_TOOL_NAME} <= available_tool_names:
-        lines.append(
-            "Extract a discovered page when excerpts omit a needed fact, conflict, or lack reliable context. "
-            "Do not re-read a page solely to repeat facts already supported by reliable, dated results."
-        )
-    if STOCK_QUOTE_TOOL_NAME in available_tool_names:
-        lines.append(
-            "Discord member and speaker names are people, not tickers, unless the user explicitly names one as a "
-            "market symbol."
-        )
-    if REPORT_RESPONSE_ISSUE_TOOL_NAME in available_tool_names:
-        lines.append(
-            "Only the current request can trigger response feedback. When it clearly identifies a concrete problem "
-            "in Nycti's immediately previous response, call report_issue once, then correct the answer. Do not wait "
-            "for the exact phrase 'bad bot'. Never infer feedback from older context, an earlier 'bad bot' message, "
-            "a generic continuation such as 'finish' or 'try again', or an unsupported disagreement."
-        )
-    if answer_profile == AnswerProfile.DEEP:
-        lines.append(
-            "Deep mode gives more room for careful work, not a required tool sequence. Use direct tools in "
-            "parallel for independent inputs. Use deep_research only for a complex web question."
-        )
-    if WEB_SEARCH_TOOL_NAME in available_tool_names and web_guidance:
-        lines.extend(
-            [
-                "For live/current asks ('how did X do today', IPO/public status, schedules) and volatile company-status facts, "
-                "use current evidence, not model memory. Prefer investor-relations releases, filings or transcripts for earnings.",
-                "For requested local or non-English research, query in that language, set country to the English "
-                "country name with topic=general, and translate the evidence.",
-                "For catalysts use topic=finance and established news sources. Separate facts from forecasts. "
-                "For deals or control, do not infer what transferred unless evidence says so; label predictions.",
-            ]
-        )
-    if STOCK_QUOTE_TOOL_NAME in available_tool_names and market_guidance:
-        lines.append(
-            "For current price asks with a ticker-form symbol, call quote before web. All caps in a stock "
-            "request is an explicit ticker even without '$'. "
-            "Treat 'what's AAPL?' or 'what's USD/JPY?' as a quote unless clearly definitional. Pass FX pairs as "
-            "BASE/QUOTE. Batch all known requested symbols. For a company name without a ticker, verify its public "
-            "listing with web; never invent a symbol by uppercasing the company name. Trust quote identity and time. "
-            "For partial quotes retry only the failed symbols once. Lead with symbol, session price and percent move; "
-            "cover the basket and name leaders/laggards."
-        )
-        if market_watchlist_symbols:
-            lines.append(
-                "The calling user's active market watchlist is: "
-                + ", ".join(market_watchlist_symbols)
-                + ". In a stock conversation, treat a standalone ticker/company callback or obvious spelling variant "
-                "as a request for its current quote; resolve the intended listed symbol, then call quote instead "
-                "of only correcting the name."
-            )
-            lines.append(
-                "In this market context, an overnight or 24-hour quote asks for prices, not a quotation, "
-                "unless the user explicitly asks for a saying. Without named symbols or indices only, quote "
-                "the complete default basket above, including shared defaults. Merely listing a watchlist does not "
-                "request live prices; fetch them when asked to quote it."
-            )
-        if required_quote_symbols:
-            lines.append(
-                "This request asks for the complete active watchlist. Quote and report every symbol: "
-                + ", ".join(required_quote_symbols)
-                + ". Do not silently drop one because it was absent from a prose memory summary."
-            )
-        lines.append(
-            "For public-company market-cap comparisons or a share price needed to match another company's "
-            "valuation, batch both symbols and use same-time market-cap and shares-outstanding fields; use web only "
-            "if those inputs are missing."
-        )
-        if WEB_SEARCH_TOOL_NAME in available_tool_names:
-            lines.append(
-                "For a single-company catalyst use one batched web request in "
-                "the same turn: one catalyst and one same-session market or sector query. If no catalyst surfaces, "
-                "say so; do not search again merely to force a cause. For groups, establish breadth and cause via "
-                "benchmark, constituents, and search. Request both in the same turn when possible; over 10 symbols, "
-                "use multiple disjoint quote calls in that same turn. Do not generalize one company/article."
-            )
-    if market_guidance and market_tools & available_tool_names:
-        lines.append(
-            "Use the market tool matching the requested horizon. Do not add a current quote to a historical or "
-            "annual result unless the user requested current data or the specialized result is incomplete."
-        )
-    if PRICE_HISTORY_TOOL_NAME in available_tool_names and market_guidance:
-        lines.append(
-            "For ATH, record-high, peak-drawdown, or broader historical-high questions, use price_hist with "
-            "mode=extrema. Do not infer an all-time value from recent candles or a dated article. Combine extrema "
-            "with quote only when the calculation also needs the current live price."
-        )
-    if (
-        market_guidance
-        and {WEB_SEARCH_TOOL_NAME, STOCK_QUOTE_TOOL_NAME} <= available_tool_names
-    ):
-        lines.append(
-            "For combined public/private valuations, combine market data with a current sourced private valuation; "
-            "ignore token pages unless the user asks about a token."
-        )
-    if url_guidance:
-        lines.append("For an exact URL, extract it before broad search; never invent source URLs.")
-    if GET_CHANNEL_CONTEXT_TOOL_NAME in promoted:
-        lines.append(
-            "For Discord attribution treat human messages as the source. A prior Nycti paraphrase is not proof."
-        )
-    if (
-        BROWSER_EXTRACT_TOOL_NAME in available_tool_names
-        and (BROWSER_EXTRACT_TOOL_NAME in promoted or url_guidance)
-    ):
-        lines.append("Use browser_extract only after normal url_extract fails on a JavaScript-heavy or blocked page.")
-    action_tools = sorted(available_tool_names & ACTION_TOOL_NAMES)
-    if "watchlist" in available_tool_names:
-        lines.append(
-            "Use watchlist for explicit personal list edits and readback; never claim a list was saved without "
-            "its successful tool result. The confirmed result overrides older prompt lists. Replace means the "
-            "exact requested list, not a merge with shared defaults. List-only requests do not fetch prices. "
-            "If saving and quoting in one request, call watchlist with finish=false, then market_report with empty "
-            "symbols and finish=true. Set finish=true only when the entire request is satisfied by the tool result."
-        )
-    if "market_report" in available_tool_names and market_guidance:
-        lines.append(
-            "Market reports render automatically. For mixed requests add only analysis; don't repeat rows or receipts."
-        )
-    if action_tools:
-        lines.append(
-            "Action tools exposed this turn: "
-            + ", ".join(action_tools)
-            + ". They create validated proposals only and never execute a write; call them only when the user "
-            "clearly requested that action, then present the exact server confirmation card."
-        )
-    return "\n".join(lines)
 
 
 def quote_verification_prompt_for_price_answer(
@@ -318,15 +133,6 @@ def increment_metric(metrics: dict[str, int | str] | None, key: str, amount: int
         metrics[key] = int(metrics.get(key, 0)) + amount
 
 
-def tool_call_signature(name: str, arguments: str) -> str:
-    normalized_arguments = arguments.strip()
-    try:
-        parsed = json.loads(normalized_arguments) if normalized_arguments else {}
-    except json.JSONDecodeError:
-        parsed = normalized_arguments
-    return f"{name}:{json.dumps(parsed, sort_keys=True, separators=(',', ':'))}"
-
-
 def should_continue_answer(turn: LLMChatTurn, *, max_tokens: int) -> bool:
     near_token_limit = bool(
         max_tokens > 0
@@ -372,19 +178,6 @@ def append_raw_tool_trace(metrics: dict[str, int | str], raw_text: str) -> None:
         return
     existing = str(metrics.get("raw_tool_trace", "")).strip()
     metrics["raw_tool_trace"] = existing + "\n\n---\n\n" + cleaned if existing else cleaned
-
-
-def looks_like_raw_tool_dump(text: str) -> bool:
-    from nycti.chat.tool_fallback import is_raw_market_output, is_research_packet
-
-    return is_research_packet(text) or is_raw_market_output(text) or text.strip().startswith(
-        (
-            "Tavily web results for:",
-            "Tavily extract for:",
-            "Tavily image results for:",
-            "YouTube transcript for:",
-        )
-    )
 
 
 def looks_like_tool_call_markup(text: str) -> bool:

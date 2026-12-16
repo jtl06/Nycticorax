@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_TIMEZONE_NAME = "America/Los_Angeles"
@@ -46,3 +47,10 @@ def resolve_timezone_name(value: str | None) -> str:
 
 def get_timezone(value: str | None) -> ZoneInfo:
     return ZoneInfo(resolve_timezone_name(value))
+
+
+def as_utc(value: datetime) -> datetime:
+    """Normalize timestamps loaded by SQLite, which discards timezone metadata."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)

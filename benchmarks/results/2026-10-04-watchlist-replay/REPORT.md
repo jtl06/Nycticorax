@@ -48,6 +48,6 @@ discounts. Actual billed cost may be lower. Pricing checked October 4, 2026:
 https://developers.openai.com/api/docs/pricing
 
 - `benchmarks/results/2026-10-04-watchlist-replay/`: original logs, results, raw traces, JSON baselines, manifest, source hashes, and spend ledger.
-- `benchmarkresult_traces.md`: latest complete raw attempt dump, without paraphrase.
+- [raw-attempts.json](raw-attempts.json): complete raw attempt dump.
 
 The API replay supports the scope fix; offline lint, type checks and regression tests provide the code gate.

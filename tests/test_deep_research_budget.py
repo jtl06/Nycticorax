@@ -4,18 +4,17 @@ import asyncio
 from types import SimpleNamespace
 import unittest
 
+from tool_fakes import tool_outcome
 from nycti.chat.run_state import (
     AgentBudget,
-    AgentPermissions,
+    RequestScope,
     AgentRun,
-    ToolOutcome,
     ToolStatus,
 )
 from nycti.chat.tool_budget import (
     available_tools_after_budget_skip,
     select_tool_calls_within_budget,
 )
-from nycti.chat.tools.handlers import ToolExecutionContext
 from nycti.chat.tools.parsing import DeepResearchToolArguments
 from nycti.chat.tools.research import deep_research
 from nycti.chat.tools.registry import get_tool_spec
@@ -98,7 +97,7 @@ class DeepResearchBudgetTests(unittest.TestCase):
             remaining_deep_research_calls=1,
         )
         run = AgentRun(messages=[], budget=AgentBudget(max_tool_calls=16))
-        outcome = ToolOutcome(
+        outcome = tool_outcome(
             call_id="deep-1",
             tool_name="deep_research",
             arguments='{"question":"research"}',
@@ -108,7 +107,9 @@ class DeepResearchBudgetTests(unittest.TestCase):
             retryable=True,
         )
 
-        selection.record_execution(run, [outcome])
+        selection.reserve(run)
+        self.assertEqual(0, run.remaining_deep_research_calls())
+        selection.release_invalid_research(run, [outcome])
 
         self.assertEqual(1, run.tool_calls)
         self.assertEqual(4, run.tool_cost_units)
@@ -119,7 +120,7 @@ class DeepResearchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_research_does_not_execute_specialized_tools(self) -> None:
         executor = _CapabilityGatedResearchExecutor()
 
-        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha", focus=None), None)
+        result = await deep_research(executor, DeepResearchToolArguments(question="Compare Alpha", focus=None), RequestScope(user_id=1))
 
         self.assertEqual(ToolStatus.OK, result.status)
         self.assertEqual([], executor.nested_calls)
@@ -127,14 +128,11 @@ class DeepResearchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_handler_semaphore_bounds_concurrent_meta_calls(self) -> None:
         handler = _BlockingDeepResearchHandler(max_concurrency=2)
-        context = ToolExecutionContext(
+        context = RequestScope(
             guild_id=1,
             channel_id=2,
             user_id=3,
             source_message_id=4,
-            permissions=AgentPermissions(),
-            run_id="run",
-            step_index=1,
         )
         tasks = [
             asyncio.create_task(
@@ -182,14 +180,14 @@ class _BlockingDeepResearchHandler:
             await self.release.wait()
         finally:
             self.active -= 1
-        return SimpleNamespace(metrics={}, usages=(), outcomes=[SimpleNamespace(
-            content="Research complete.", status=ToolStatus.OK, provenance=(),
-        )])
+        return SimpleNamespace(metrics={}, usages=(), outcomes=[
+            tool_outcome("research", "web", "{}", ToolStatus.OK, "Research complete."),
+        ])
 
 
 class _CapabilityGatedResearchExecutor:
     def __init__(self) -> None:
-        web_outcome = ToolOutcome(
+        web_outcome = tool_outcome(
             call_id="web-1",
             tool_name="deep_research",
             arguments='{"query":"Alpha"}',

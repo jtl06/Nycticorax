@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
-if TYPE_CHECKING:
-    import discord
+import discord
 
+from nycti.discord.rate_limits import try_discord_request
+
+T = TypeVar("T")
 
 SERVER_ONLY_MESSAGE = "This command only works in a server channel."
 CONFIGURED_GUILD_ONLY_MESSAGE = "This bot is configured for a different server."
@@ -15,19 +18,45 @@ def is_configured_guild(*, guild_id: int | None, configured_guild_id: int | None
 
 
 def can_manage_guild(user: "discord.abc.User | discord.Member | None") -> bool:
-    import discord
-
     if not isinstance(user, discord.Member):
         return False
     return bool(user.guild_permissions.manage_guild)
 
 
-async def require_guild_manager(interaction: discord.Interaction, action: str) -> bool:
-    if interaction.user is None or interaction.guild is None:
-        message = SERVER_ONLY_MESSAGE
-    elif not can_manage_guild(interaction.user):
-        message = f"You need `Manage Server` permission to {action}."
-    else:
+async def respond(interaction: discord.Interaction, content: str) -> bool:
+    """Send one ephemeral command reply unless Discord's outbound cooldown is active."""
+    return await try_discord_request(
+        lambda: interaction.response.send_message(content, ephemeral=True),
+    )
+
+
+async def require_user(interaction: discord.Interaction) -> bool:
+    if interaction.user is not None:
         return True
-    await interaction.response.send_message(message, ephemeral=True)
+    await respond(interaction, SERVER_ONLY_MESSAGE)
     return False
+
+
+async def in_transaction(bot: Any, operation: Callable[[Any], Awaitable[T]]) -> T:
+    """Run one command write in a short-lived session and commit it."""
+    async with bot.database.session() as session:
+        result = await operation(session)
+        await session.commit()
+    return result
+
+
+async def read_session(bot: Any, operation: Callable[[Any], Awaitable[T]]) -> T:
+    async with bot.database.session() as session:
+        return await operation(session)
+
+
+async def require_guild(interaction: discord.Interaction, *, manage: str | None = None) -> discord.Guild | None:
+    """Return the authorized guild; a denial always ends the command here."""
+    guild = interaction.guild
+    if interaction.user is None or guild is None:
+        await respond(interaction, SERVER_ONLY_MESSAGE)
+    elif manage is not None and not can_manage_guild(interaction.user):
+        await respond(interaction, f"You need `Manage Server` permission to {manage}.")
+    else:
+        return guild
+    return None

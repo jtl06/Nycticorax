@@ -53,12 +53,11 @@ capacity before dispatch. Known usage settled at $2.50/M input (including potent
 no discount assumed) and $12/M output; unknown/failed requests would retain the full reserve. These are
 upper accounting estimates from [official pricing](https://developers.openai.com/api/docs/pricing), not an invoice.
 
-- [Normal-mode comparison and source hashes](benchmarks/results/2026-09-22-market-ab/normal-chat/comparison.json)
-- [Citation-mode comparison](benchmarks/results/2026-09-22-market-ab/comparison.json)
-- [Per-request spend ledger](benchmarks/results/2026-09-22-market-ab/spend.json)
-- [Initial raw attempts, including excluded fixture failures](benchmarks/results/2026-09-22-market-ab/raw-attempts.json)
-- [Latest normal-mode raw attempts](benchmarks/results/2026-09-22-market-ab/normal-chat/raw-attempts.json)
-- `benchmarkresult_traces.md` contains the complete latest 24-attempt dump, not a paraphrase.
+- [Normal-mode comparison and source hashes](normal-chat/comparison.json)
+- [Citation-mode comparison](comparison.json)
+- [Per-request spend ledger](spend.json)
+- [Initial raw attempts, including excluded fixture failures](raw-attempts.json)
+- [Latest normal-mode raw attempts](normal-chat/raw-attempts.json)
 
 Offline verification: `scripts/check_ci.py` passed (Ruff, selected mypy, compileall, **1,068 tests**).
 Production, model settings, worker count and memory state remain unchanged. No commit or deployment made.

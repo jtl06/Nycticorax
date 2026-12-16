@@ -17,14 +17,6 @@ MAX_MEMBER_NAME_LENGTH = 64
 
 
 @dataclass(frozen=True, slots=True)
-class ObservedMemberIdentity:
-    user_id: int
-    username: str
-    global_name: str
-    display_name: str
-
-
-@dataclass(frozen=True, slots=True)
 class MatchedMemberAlias:
     user_id: int
     alias: str
@@ -33,6 +25,8 @@ class MatchedMemberAlias:
 
 @dataclass(frozen=True, slots=True)
 class MatchedMemberIdentity:
+    """Latest Discord names for one member, whether observed live or loaded from storage."""
+
     user_id: int
     username: str
     global_name: str
@@ -41,10 +35,8 @@ class MatchedMemberIdentity:
 
 class MemberAliasService:
     def __init__(self) -> None:
-        self._observed_identity_signatures: dict[
-            tuple[int, int],
-            tuple[str, str, str],
-        ] = {}
+        # Last identity written per (guild_id, user_id), so unchanged members skip the database.
+        self._observed_identities: dict[tuple[int, int], MatchedMemberIdentity] = {}
 
     async def set_alias(
         self,
@@ -62,12 +54,7 @@ class MemberAliasService:
         if normalized_alias is None:
             raise ValueError("Alias must be 1-40 chars using letters, numbers, spaces, `.`, `_`, or `-`.")
         cleaned_note = normalize_member_note(note)
-        existing = await session.scalar(
-            select(MemberAlias).where(
-                MemberAlias.guild_id == guild_id,
-                func.lower(MemberAlias.alias) == normalized_alias.lower(),
-            )
-        )
+        existing = await _find_alias(session, guild_id=guild_id, alias=normalized_alias)
         if existing is not None:
             existing.user_id = user_id
             existing.alias = normalized_alias
@@ -98,13 +85,9 @@ class MemberAliasService:
                 return False
         else:
             normalized_alias = normalize_member_alias(cleaned)
-            if normalized_alias is None:
-                return False
-            member_alias = await session.scalar(
-                select(MemberAlias).where(
-                    MemberAlias.guild_id == guild_id,
-                    func.lower(MemberAlias.alias) == normalized_alias.lower(),
-                )
+            member_alias = (
+                None if normalized_alias is None
+                else await _find_alias(session, guild_id=guild_id, alias=normalized_alias)
             )
             if member_alias is None:
                 return False
@@ -121,16 +104,6 @@ class MemberAliasService:
             .order_by(MemberAlias.alias.asc(), MemberAlias.user_id.asc())
         )
         return list((await session.scalars(stmt)).all())
-
-    async def list_matching_aliases(
-        self,
-        session: AsyncSession,
-        *,
-        guild_id: int,
-        text: str,
-    ) -> list["MemberAlias"]:
-        aliases = await self.list_aliases(session, guild_id=guild_id)
-        return [alias for alias in aliases if member_alias_matches(alias.alias, text)]
 
     async def list_matching_references(
         self,
@@ -198,16 +171,7 @@ class MemberAliasService:
 
     def needs_identity_update(self, *, guild_id: int, member: object) -> bool:
         observed = observed_member_identity(member)
-        if observed is None:
-            return False
-        signature = (
-            observed.username,
-            observed.global_name,
-            observed.display_name,
-        )
-        return self._observed_identity_signatures.get(
-            (guild_id, observed.user_id)
-        ) != signature
+        return observed is not None and self._observed_identities.get((guild_id, observed.user_id)) != observed
 
     def forget_observed_members(
         self,
@@ -218,10 +182,7 @@ class MemberAliasService:
         for member in members:
             observed = observed_member_identity(member)
             if observed is not None:
-                self._observed_identity_signatures.pop(
-                    (guild_id, observed.user_id),
-                    None,
-                )
+                self._observed_identities.pop((guild_id, observed.user_id), None)
 
     async def remember_observed_members(
         self,
@@ -232,21 +193,15 @@ class MemberAliasService:
     ) -> int:
         from nycti.db.models import MemberIdentity
 
-        observations: dict[int, ObservedMemberIdentity] = {}
+        observations: dict[int, MatchedMemberIdentity] = {}
         for member in members:
             observed = observed_member_identity(member)
-            if observed is None or observed.user_id in observations:
-                continue
-            observations[observed.user_id] = observed
+            if observed is not None:
+                observations.setdefault(observed.user_id, observed)
         pending = {
             user_id: observed
             for user_id, observed in observations.items()
-            if self._observed_identity_signatures.get((guild_id, user_id))
-            != (
-                observed.username,
-                observed.global_name,
-                observed.display_name,
-            )
+            if self._observed_identities.get((guild_id, user_id)) != observed
         }
         if not pending:
             return 0
@@ -262,12 +217,6 @@ class MemberAliasService:
             ).all()
         }
         for observed in pending.values():
-            signature = (
-                observed.username,
-                observed.global_name,
-                observed.display_name,
-            )
-            cache_key = (guild_id, observed.user_id)
             identity = existing_by_user_id.get(observed.user_id)
             if identity is None:
                 session.add(
@@ -283,36 +232,21 @@ class MemberAliasService:
                 identity.username = observed.username
                 identity.global_name = observed.global_name
                 identity.display_name = observed.display_name
-            self._observed_identity_signatures[cache_key] = signature
+            self._observed_identities[(guild_id, observed.user_id)] = observed
         await session.flush()
         return len(pending)
 
-    async def list_matching_identities(
-        self,
-        session: AsyncSession,
-        *,
-        guild_id: int,
-        text: str,
-    ) -> list[object]:
-        from nycti.db.models import MemberIdentity
 
-        identities = list(
-            (
-                await session.scalars(
-                    select(MemberIdentity)
-                    .where(MemberIdentity.guild_id == guild_id)
-                    .order_by(MemberIdentity.updated_at.desc(), MemberIdentity.user_id.asc())
-                )
-            ).all()
+async def _find_alias(session: AsyncSession, *, guild_id: int, alias: str) -> "MemberAlias | None":
+    """Case-insensitive lookup of one normalized alias within a guild."""
+    from nycti.db.models import MemberAlias
+
+    return await session.scalar(
+        select(MemberAlias).where(
+            MemberAlias.guild_id == guild_id,
+            func.lower(MemberAlias.alias) == alias.lower(),
         )
-        return [
-            identity
-            for identity in identities
-            if any(
-                member_alias_matches(name, text)
-                for name in member_identity_names(identity)
-            )
-        ]
+    )
 
 
 def normalize_member_alias(value: str) -> str | None:
@@ -337,7 +271,7 @@ def member_alias_matches(alias: str, text: str) -> bool:
     return re.search(pattern, text, flags=re.IGNORECASE) is not None
 
 
-def observed_member_identity(member: object) -> ObservedMemberIdentity | None:
+def observed_member_identity(member: object) -> MatchedMemberIdentity | None:
     user_id = getattr(member, "id", None)
     if (
         not isinstance(user_id, int)
@@ -346,7 +280,7 @@ def observed_member_identity(member: object) -> ObservedMemberIdentity | None:
         or bool(getattr(member, "bot", False))
     ):
         return None
-    return ObservedMemberIdentity(
+    return MatchedMemberIdentity(
         user_id=user_id,
         username=_clean_member_name(getattr(member, "name", "")),
         global_name=_clean_member_name(getattr(member, "global_name", "")),
@@ -364,8 +298,8 @@ def member_identity_names(identity: object) -> tuple[str, ...]:
 
 
 def format_member_reference_block(
-    aliases: list[object],
-    identities: list[object],
+    aliases: Iterable[MatchedMemberAlias],
+    identities: Iterable[MatchedMemberIdentity],
 ) -> str:
     lines: list[str] = []
     seen: set[tuple[int, str]] = set()
@@ -390,7 +324,7 @@ def format_member_reference_block(
         if key in seen:
             continue
         seen.add(key)
-        note = f"; {alias.note}" if getattr(alias, "note", "") else ""
+        note = f"; {alias.note}" if alias.note else ""
         lines.append(
             f"- {alias.alias}: <@{user_id}> (user_id={user_id}; server alias{note})"
         )
@@ -402,11 +336,11 @@ def _clean_member_name(value: object) -> str:
     return cleaned[:MAX_MEMBER_NAME_LENGTH].rstrip()
 
 
-def format_member_alias_list(aliases: list[object]) -> str:
+def format_member_alias_list(aliases: list[MemberAlias]) -> str:
     if not aliases:
         return "No member aliases configured for this server."
     lines = ["Configured member aliases:"]
     for item in aliases:
-        note = f" - {item.note}" if getattr(item, "note", "") else ""
+        note = f" - {item.note}" if item.note else ""
         lines.append(f"- `{item.id}` `{item.alias}` -> <@{item.user_id}>{note}")
     return "\n".join(lines)

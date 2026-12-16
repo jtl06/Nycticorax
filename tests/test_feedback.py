@@ -1,4 +1,3 @@
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
@@ -6,12 +5,11 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from sqlalchemy import func, inspect, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from db_fakes import DatabaseCase
 
 from nycti.config import Settings
 from nycti.db.models import (
     BadBotFeedbackRecord,
-    Base,
     ResponseDiagnosticMessageRecord,
     ResponseDiagnosticSnapshotRecord,
 )
@@ -138,7 +136,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 send.assert_awaited_once()
                 demote.assert_awaited_once_with(snapshots[expected_source].metrics)
 
-    async def test_detailed_direct_feedback_queues_correction_memory(self) -> None:
+    async def test_direct_feedback_only_teaches_the_original_requester(self) -> None:
         snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
         schedule = Mock()
         bot = SimpleNamespace(_background_memory_writer=SimpleNamespace(schedule=schedule))
@@ -175,8 +173,15 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 feedback_message=message,
             )
 
-        self.assertTrue(handled)
+            self.assertTrue(handled)
+            schedule.assert_not_called()
+            message.author.id = snapshot.source_user_id
+            await handle_bad_bot_feedback(
+                bot, database=SimpleNamespace(), debug_channel_id=99, persist_snapshots=False,
+                cache=ResponseDiagnosticCache(), feedback_message=message,
+            )
         schedule.assert_called_once()
+        self.assertEqual(schedule.call_args.kwargs["user_id"], snapshot.source_user_id)
         self.assertTrue(schedule.call_args.kwargs["correction_context"])
         self.assertIn("Nycti replied:", schedule.call_args.kwargs["recent_context"])
 
@@ -242,80 +247,80 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 if reminder_error is None:
                     bot._run_retention_maintenance.assert_awaited_once()
 
+
+class PersistedFeedbackTests(DatabaseCase):
+    async def _count(self, model) -> int:
+        async with self.sessions() as session:
+            return await session.scalar(select(func.count()).select_from(model))
+
     async def test_persisted_snapshot_survives_cache_loss_is_opt_in_redacted_and_scoped(self) -> None:
-        database = await _FeedbackDatabase.create()
-        try:
-            now = datetime.now(timezone.utc)
-            target = _snapshot(captured_at=now, source_message_id=3)
-            target.bot_message_ids = (10, 11)
+        database = self.database
+        now = datetime.now(timezone.utc)
+        target = _snapshot(captured_at=now, source_message_id=3)
+        target.bot_message_ids = (10, 11)
 
-            self.assertFalse(await persist_response_diagnostic_snapshot(database, snapshot=target))
-            self.assertEqual(0, await database.count(ResponseDiagnosticSnapshotRecord))
-            self.assertTrue(await persist_response_diagnostic_snapshot(database, snapshot=target, enabled=True))
-            self.assertIsNone(await load_persisted_response_diagnostic_snapshot(
-                database, guild_id=1, channel_id=2, reference_message_id=10, now=now,
-            ))
-            # Newer rows in another channel must be filtered before any result limit applies.
-            for offset in range(25):
-                other = _snapshot(
-                    captured_at=now + timedelta(microseconds=offset + 1),
-                    channel_id=99, source_message_id=100 + offset,
+        self.assertFalse(await persist_response_diagnostic_snapshot(database, snapshot=target))
+        self.assertEqual(0, await self._count(ResponseDiagnosticSnapshotRecord))
+        self.assertTrue(await persist_response_diagnostic_snapshot(database, snapshot=target, enabled=True))
+        self.assertIsNone(await load_persisted_response_diagnostic_snapshot(
+            database, guild_id=1, channel_id=2, reference_message_id=10, now=now,
+        ))
+        # Newer rows in another channel must be filtered before any result limit applies.
+        for offset in range(25):
+            other = _snapshot(
+                captured_at=now + timedelta(microseconds=offset + 1),
+                channel_id=99, source_message_id=100 + offset,
+            )
+            other.bot_message_ids = (1000 + offset,)
+            self.assertTrue(await persist_response_diagnostic_snapshot(database, snapshot=other, enabled=True))
+
+        for name, channel_id, reference, expected in (
+            ("first_bot_message", 2, 10, True), ("later_bot_message", 2, 11, True),
+            ("wrong_channel_scope", 99, 11, False),
+        ):
+            with self.subTest(name):
+                loaded = await load_persisted_response_diagnostic_snapshot(
+                    database, guild_id=1, channel_id=channel_id, reference_message_id=reference,
+                    now=now + timedelta(seconds=1), enabled=True,
                 )
-                other.bot_message_ids = (1000 + offset,)
-                self.assertTrue(await persist_response_diagnostic_snapshot(database, snapshot=other, enabled=True))
-
-            for name, channel_id, reference, expected in (
-                ("first_bot_message", 2, 10, True), ("later_bot_message", 2, 11, True),
-                ("wrong_channel_scope", 99, 11, False),
-            ):
-                with self.subTest(name):
-                    loaded = await load_persisted_response_diagnostic_snapshot(
-                        database, guild_id=1, channel_id=channel_id, reference_message_id=reference,
-                        now=now + timedelta(seconds=1), enabled=True,
-                    )
-                    if not expected:
-                        self.assertIsNone(loaded)
-                        continue
-                    assert loaded is not None
-                    self.assertEqual(3, loaded.source_message_id)
-                    self.assertEqual((10, 11), loaded.bot_message_ids)
-                    self.assertNotIn("should-not-leak", loaded.reply_text)
-        finally:
-            await database.close()
+                if not expected:
+                    self.assertIsNone(loaded)
+                    continue
+                assert loaded is not None
+                self.assertEqual(3, loaded.source_message_id)
+                self.assertEqual((10, 11), loaded.bot_message_ids)
+                self.assertNotIn("should-not-leak", loaded.reply_text)
 
     async def test_expired_rows_are_pruned_on_read_and_write(self) -> None:
-        database = await _FeedbackDatabase.create()
-        try:
-            now = datetime.now(timezone.utc)
-            old = _snapshot(captured_at=now, source_message_id=3)
-            old.bot_message_ids = (10,)
-            await persist_response_diagnostic_snapshot(database, snapshot=old, enabled=True)
+        database = self.database
+        now = datetime.now(timezone.utc)
+        old = _snapshot(captured_at=now, source_message_id=3)
+        old.bot_message_ids = (10,)
+        await persist_response_diagnostic_snapshot(database, snapshot=old, enabled=True)
 
-            cache = ResponseDiagnosticCache()
-            cache.record(old, bot_message_ids=[10])
-            later = now + timedelta(hours=23)
-            for reference in (None, 10):
-                lookup = dict(channel_id=2, reference_message_id=reference, now=later)
-                self.assertEqual(cache.find(**lookup) is not None, reference is not None)
-                stored = await load_persisted_response_diagnostic_snapshot(
-                    database, guild_id=1, enabled=True, **lookup,
-                )
-                self.assertEqual(stored is not None, reference is not None)
-            later = now + timedelta(hours=25)
-            replacement = _snapshot(captured_at=later, source_message_id=4)
-            replacement.bot_message_ids = (20,)
-            await persist_response_diagnostic_snapshot(database, snapshot=replacement, enabled=True)
-            self.assertEqual(1, await database.count(ResponseDiagnosticSnapshotRecord))
-            self.assertEqual(1, await database.count(ResponseDiagnosticMessageRecord))
+        cache = ResponseDiagnosticCache()
+        cache.record(old, bot_message_ids=[10])
+        later = now + timedelta(hours=23)
+        for reference in (None, 10):
+            lookup = dict(channel_id=2, reference_message_id=reference, now=later)
+            self.assertEqual(cache.find(**lookup) is not None, reference is not None)
+            stored = await load_persisted_response_diagnostic_snapshot(
+                database, guild_id=1, enabled=True, **lookup,
+            )
+            self.assertEqual(stored is not None, reference is not None)
+        later = now + timedelta(hours=25)
+        replacement = _snapshot(captured_at=later, source_message_id=4)
+        replacement.bot_message_ids = (20,)
+        await persist_response_diagnostic_snapshot(database, snapshot=replacement, enabled=True)
+        self.assertEqual(1, await self._count(ResponseDiagnosticSnapshotRecord))
+        self.assertEqual(1, await self._count(ResponseDiagnosticMessageRecord))
 
-            self.assertIsNone(await load_persisted_response_diagnostic_snapshot(
-                database, guild_id=1, channel_id=2, reference_message_id=20,
-                now=later + timedelta(hours=25), enabled=True,
-            ))
-            self.assertEqual(0, await database.count(ResponseDiagnosticSnapshotRecord))
-            self.assertEqual(0, await database.count(ResponseDiagnosticMessageRecord))
-        finally:
-            await database.close()
+        self.assertIsNone(await load_persisted_response_diagnostic_snapshot(
+            database, guild_id=1, channel_id=2, reference_message_id=20,
+            now=later + timedelta(hours=25), enabled=True,
+        ))
+        self.assertEqual(0, await self._count(ResponseDiagnosticSnapshotRecord))
+        self.assertEqual(0, await self._count(ResponseDiagnosticMessageRecord))
 
     async def test_startup_migrates_to_indexed_structured_feedback_tables(self) -> None:
         settings = Settings(
@@ -410,75 +415,68 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("should-not-leak", bundle)
 
     async def test_explicit_feedback_is_archived_after_snapshot_expiry(self) -> None:
-        database = await _FeedbackDatabase.create()
-        try:
-            snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
-            feedback_message = SimpleNamespace(
-                id=5,
-                jump_url="https://discord.com/channels/1/2/5",
-                author=SimpleNamespace(id=6),
-                content="bad bot: wrong catalyst",
-            )
-            bundle = await build_bad_bot_feedback_bundle(
+        database = self.database
+        snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
+        feedback_message = SimpleNamespace(
+            id=5,
+            jump_url="https://discord.com/channels/1/2/5",
+            author=SimpleNamespace(id=6),
+            content="bad bot: wrong catalyst",
+        )
+        bundle = await build_bad_bot_feedback_bundle(
+            database,
+            snapshot=snapshot,
+            feedback_message_id=feedback_message.id,
+            feedback_message_url=feedback_message.jump_url,
+            feedback_user_id=feedback_message.author.id,
+            feedback_text=feedback_message.content,
+        )
+
+        self.assertTrue(
+            await archive_bad_bot_feedback(
                 database,
                 snapshot=snapshot,
-                feedback_message_id=feedback_message.id,
-                feedback_message_url=feedback_message.jump_url,
-                feedback_user_id=feedback_message.author.id,
-                feedback_text=feedback_message.content,
+                feedback_message=feedback_message,
+                bundle=bundle,
             )
-
-            self.assertTrue(
-                await archive_bad_bot_feedback(
-                    database,
-                    snapshot=snapshot,
-                    feedback_message=feedback_message,
-                    bundle=bundle,
-                )
-            )
-            self.assertEqual(1, await database.count(BadBotFeedbackRecord))
-            async with database.session() as session:
-                record = await session.get(BadBotFeedbackRecord, feedback_message.id)
-            self.assertIsNotNone(record)
-            assert record is not None
-            self.assertEqual(snapshot.source_message_id, record.source_message_id)
-            self.assertIn("wrong catalyst", record.bundle)
-        finally:
-            await database.close()
+        )
+        self.assertEqual(1, await self._count(BadBotFeedbackRecord))
+        async with database.session() as session:
+            record = await session.get(BadBotFeedbackRecord, feedback_message.id)
+        self.assertIsNotNone(record)
+        assert record is not None
+        self.assertEqual(snapshot.source_message_id, record.source_message_id)
+        self.assertIn("wrong catalyst", record.bundle)
 
     async def test_feedback_is_deduplicated_by_reviewed_response(self) -> None:
-        database = await _FeedbackDatabase.create()
-        try:
-            now = datetime.now(timezone.utc)
-            cache = ResponseDiagnosticCache()
-            snapshot = _snapshot(captured_at=now)
-            snapshot.source_user_id = 5
-            cache.record(snapshot, bot_message_ids=[10])
+        database = self.database
+        now = datetime.now(timezone.utc)
+        cache = ResponseDiagnosticCache()
+        snapshot = _snapshot(captured_at=now)
+        snapshot.source_user_id = 5
+        cache.record(snapshot, bot_message_ids=[10])
 
-            async def record(feedback_id: int, feedback_text: str):
-                return await record_response_feedback(
-                    SimpleNamespace(), database=database, debug_channel_id=99, persist_snapshots=False,
-                    cache=cache, guild_id=1, channel_id=2, feedback_message_id=feedback_id,
-                    feedback_message_url=f"https://discord.com/channels/1/2/{feedback_id}",
-                    feedback_user_id=5, feedback_text=feedback_text, allow_latest=True,
-                )
+        async def record(feedback_id: int, feedback_text: str):
+            return await record_response_feedback(
+                SimpleNamespace(), database=database, debug_channel_id=99, persist_snapshots=False,
+                cache=cache, guild_id=1, channel_id=2, feedback_message_id=feedback_id,
+                feedback_message_url=f"https://discord.com/channels/1/2/{feedback_id}",
+                feedback_user_id=5, feedback_text=feedback_text, allow_latest=True,
+            )
 
-            with patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)) as send:
-                first = await record(12, "bad bot")
-                duplicate = await record(13, "Nycti self-report: still wrong")
+        with patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)) as send:
+            first = await record(12, "bad bot")
+            duplicate = await record(13, "Nycti self-report: still wrong")
 
-            self.assertTrue(first.logged)
-            self.assertTrue(duplicate.duplicate)
-            self.assertEqual(1, await database.count(BadBotFeedbackRecord))
-            send.assert_awaited_once()
-        finally:
-            await database.close()
+        self.assertTrue(first.logged)
+        self.assertTrue(duplicate.duplicate)
+        self.assertEqual(1, await self._count(BadBotFeedbackRecord))
+        send.assert_awaited_once()
 
     async def test_report_lookup_requires_each_exact_message_scope(self):
         from nycti.market_receipts import RECEIPTS_KEY
 
-        database = await _FeedbackDatabase.create()
-        self.addAsyncCleanup(database.close)
+        database = self.database
         now = datetime.now(timezone.utc)
         snapshot = _snapshot(captured_at=now)
         snapshot.bot_message_ids = (10, 11, 12)
@@ -497,34 +495,6 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("abc.def", rendered)
         self.assertNotIn("my-token", rendered)
         self.assertNotIn("hunter2", rendered)
-
-
-class _FeedbackDatabase:
-    def __init__(self) -> None:
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
-
-    @classmethod
-    async def create(cls) -> "_FeedbackDatabase":
-        database = cls()
-        async with database.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        return database
-
-    @asynccontextmanager
-    async def session(self):
-        async with self.session_factory() as session:
-            yield session
-
-    async def count(self, model) -> int:
-        async with self.session() as session:
-            return int(
-                await session.scalar(select(func.count()).select_from(model))
-                or 0
-            )
-
-    async def close(self) -> None:
-        await self.engine.dispose()
 
 
 if __name__ == "__main__":

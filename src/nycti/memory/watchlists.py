@@ -1,4 +1,5 @@
 """Resolve market preferences and apply caller-only edits in the caller's transaction."""
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -7,8 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import Memory, UserSettings
 from nycti.memory.extractor import TICKER_SYMBOL_RE
-from nycti.memory.lifecycle import ACTIVE_MEMORY_STATUS
-from nycti.memory.queries import window_open
+from nycti.memory.queries import opted_in, valid_at
 from nycti.memory.visibility import MemoryVisibility
 
 MAX_WATCHLIST_SYMBOLS = 40
@@ -29,7 +29,7 @@ class ActiveMarketWatchlist:
 
 async def resolve_watchlist(
     session: AsyncSession, *, user_id: int, guild_id: int | None,
-    explicit: list[str] | None, now: datetime | None = None,
+    explicit: Sequence[str] | None, now: datetime | None = None,
 ) -> ActiveMarketWatchlist:
     if explicit is not None:
         return ActiveMarketWatchlist(personal=tuple(explicit))
@@ -45,14 +45,8 @@ async def resolve_watchlist(
         Memory.predicate.like("shared_market_report_ticker_%"),
     ))
     rows = (await session.execute(
-        select(Memory.user_id, Memory.visibility, Memory.object_text)
-        .join(UserSettings, UserSettings.user_id == Memory.user_id)
-        .where(
-            UserSettings.memory_enabled.is_(True),
-            Memory.status == ACTIVE_MEMORY_STATUS,
-            window_open(current_time),
-            visible,
-        )
+        opted_in(select(Memory.user_id, Memory.visibility, Memory.object_text))
+        .where(valid_at(current_time), visible)
         .order_by(desc(Memory.last_confirmed_at), desc(Memory.updated_at))
         .limit(MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS)
     )).all()
@@ -76,7 +70,7 @@ class WatchlistError(ValueError):
 async def apply_watchlist_action(
     session: AsyncSession, *, user_id: int, guild_id: int | None, action: str, symbols: tuple[str, ...],
 ) -> ActiveMarketWatchlist:
-    settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id).with_for_update())
+    settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
     if settings is None or not settings.memory_enabled:
         raise WatchlistError("Watchlist storage is disabled. Enable memory with /memory enable:true first.")
     if action in {"add", "remove"}:

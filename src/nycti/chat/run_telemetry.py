@@ -1,13 +1,13 @@
-"""Finish a run through the agent_trace projection and persist its correlated rows off the reply path."""
+"""Persist correlated run, step and usage rows off the reply path."""
 from __future__ import annotations
 
 from functools import partial
 import logging
 from typing import TYPE_CHECKING, Callable
 
-from nycti.agent_trace import project_completion, step_fields, steps_json
+from nycti.agent_trace import step_fields
 from nycti.background_worker import BoundedBackgroundWorker
-from nycti.chat.run_state import AgentReply, AgentStep, AgentStepRecord, StopReason
+from nycti.chat.run_state import AgentStepRecord, RequestScope
 
 if TYPE_CHECKING:
     from nycti.chat.run_state import AgentRun
@@ -46,18 +46,13 @@ class AgentRunTelemetryWriter:
             error_label="Agent telemetry write",
         )
 
-    def submit(self, run: AgentRun, *, guild_id: int | None, channel_id: int | None, user_id: int) -> bool:
+    def submit(self, run: AgentRun, *, scope: RequestScope) -> bool:
         """Queue nonessential telemetry without extending reply latency; snapshot the run now."""
         if self._jobs.closed or not (run.step_records or run.usage_records) or not hasattr(self.database, "session"):
             return False
-        summary = dict(
-            run_id=run.run_id, final_status=run.final_status, stop_reason=run.stop_reason,
-            failure_reason=run.final_failure_reason[:255] or None, latency_ms=run.elapsed_ms(),
-            model_turn_count=run.model_turns, tool_call_count=run.tool_calls,
-            correction_count=run.corrections, continuation_count=run.continuations,
-        )
-        scope = dict(guild_id=guild_id, channel_id=channel_id, user_id=user_id)
-        if self._jobs.submit(partial(_telemetry_rows, summary, tuple(run.step_records), tuple(run.usage_records), scope)):
+        summary: dict[str, object] = {**run.summary(), "failure_reason": run.final_failure_reason[:255] or None}
+        ids = dict(guild_id=scope.guild_id, channel_id=scope.channel_id, user_id=scope.user_id)
+        if self._jobs.submit(partial(_telemetry_rows, summary, tuple(run.step_records), tuple(run.usage_records), ids)):
             return True
         LOGGER.warning("Agent telemetry queue is full; dropping run %s.", run.run_id)
         return False
@@ -70,28 +65,3 @@ class AgentRunTelemetryWriter:
         async with self.database.session() as session:
             session.add_all(build_rows())
             await session.commit()
-
-
-async def complete_agent_run(
-    *, writer: AgentRunTelemetryWriter | None, run: AgentRun, text: str, reasoning: list[str],
-    guild_id: int | None, channel_id: int | None, user_id: int,
-) -> tuple[AgentReply, list[str]]:
-    stop_reason = run.stop_reason or StopReason.FINAL_TEXT
-    details = project_completion(run, text)
-    run.add_step_record(state=AgentStep.DONE, status="stopped", stop_reason=str(stop_reason), details=details)
-    metrics = run.metrics
-    if metrics is not None:
-        metrics["_diagnostic_agent_steps_json"] = steps_json(run.step_records)
-    if writer is not None:
-        queued = writer.submit(run, guild_id=guild_id, channel_id=channel_id, user_id=user_id)
-        if metrics is not None:
-            metrics["agent_telemetry_queued"] = int(queued)
-    reply = AgentReply(
-        text=text, metrics=metrics, status=run.final_status, stop_reason=stop_reason,
-        usage=tuple(run.usage_records), steps=tuple(run.step_records), sources=run.evidence.public_sources,
-        correction_context=any(
-            outcome.tool_name == "report_issue" and outcome.metrics.get("response_issue_log_count") == 1
-            for outcome in run.outcomes
-        ),
-    )
-    return reply, reasoning

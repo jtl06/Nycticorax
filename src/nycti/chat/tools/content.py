@@ -7,17 +7,10 @@ from time import perf_counter
 
 from nycti.timing import elapsed_ms
 from nycti.chat.tools.parsing import (
-    BrowserExtractToolArguments, ChannelContextToolArguments, ImageSearchArguments, PythonArguments,
+    ChannelContextToolArguments, ImageSearchArguments, PythonArguments,
     UrlExtractToolArguments, WebSearchToolArguments, YouTubeTranscriptToolArguments,
 )
 
-from nycti.browser import (
-    BrowserToolDataError,
-    BrowserToolDisabledError,
-    BrowserToolRuntimeError,
-    BrowserToolUnavailableError,
-    format_browser_extract_message,
-)
 from nycti.chat.run_state import ToolExecutionResult, ToolStatus
 from nycti.chat.search_policy import web_search_options_for_query
 from nycti.chat.tools.market_pages import market_page_info
@@ -27,9 +20,9 @@ from nycti.message_context import (
     EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT,
     fetch_older_context_lines,
 )
-from nycti.usage import record_standalone_event, usage_event
 from nycti.python_sandbox import PythonSandboxError, run_python_sandbox
 from nycti.tavily.formatting import (
+    format_search_fallback,
     format_tavily_extract_message,
     format_tavily_image_search_message,
     format_tavily_search_message,
@@ -58,7 +51,6 @@ FINANCIAL_EXTRACT_FOCUS = (
     "exact next-quarter revenue guidance amount and range; latest reported quarter and report date; "
     "actual revenue; adjusted or non-GAAP diluted EPS"
 )
-_BROWSER_ERRORS = (BrowserToolDisabledError, BrowserToolUnavailableError, BrowserToolDataError, BrowserToolRuntimeError)
 _TAVILY_ERRORS = (TavilyAPIKeyMissingError, TavilyHTTPError, TavilyDataError)
 
 
@@ -82,8 +74,6 @@ def measured(name: str, *, status: bool = False, count: str = "count"):
             result.metrics[f"{name}_{count}"] = len(payload.queries) if isinstance(payload, WebSearchToolArguments) else 1
             if status:
                 result.metrics[f"{name}_status"] = result.status.value
-            if isinstance(payload, BrowserExtractToolArguments):
-                result.metrics["browser_extract_headed"] = "yes" if payload.headed else "no"
             if isinstance(payload, ChannelContextToolArguments):
                 result.metrics.update(
                     channel_context_mode=payload.mode, channel_context_multiplier=payload.multiplier,
@@ -110,7 +100,8 @@ async def python(runtime, payload: PythonArguments, context) -> ToolExecutionRes
     except (PythonSandboxError, SyntaxError, ValueError) as exc:
         return ToolExecutionResult(f"Python execution failed: {exc}", ToolStatus.ERROR)
     truncation = "\n(output truncated)" if result.truncated else ""
-    return ToolExecutionResult(f"Python result ({result.elapsed_ms} ms):\n```text\n{result.output}{truncation}\n```", ToolStatus.OK)
+    block = f"```text\n{result.output}{truncation}\n```"
+    return ToolExecutionResult(f"Python result ({result.elapsed_ms} ms):\n{block}", ToolStatus.OK, fallback_reply=block)
 
 
 @measured("web_search", count="query_count")
@@ -130,20 +121,28 @@ async def web_search(runtime, payload: WebSearchToolArguments, context) -> ToolE
             response = await runtime.tavily_client.search(query=query, max_results=5, **options)
         except _TAVILY_ERRORS as exc:
             return _tavily_failure("Web search", query, exc)
-        return ToolExecutionResult(format_tavily_search_message(response, max_items=3),
-                                   ToolStatus.OK if response.results else ToolStatus.EMPTY)
+        return ToolExecutionResult(
+            format_tavily_search_message(response, max_items=3),
+            ToolStatus.OK if response.results else ToolStatus.EMPTY,
+            provenance=tuple(item.url for item in response.results[:3]),
+            fallback_reply=format_search_fallback(response),
+        )
 
     results = await asyncio.gather(*(search_one(query) for query in queries))
     statuses = {r.status for r in results}
     status = next(status for status in (ToolStatus.OK, ToolStatus.EMPTY, ToolStatus.ERROR) if status in statuses)
-    return ToolExecutionResult("\n\n".join(r.content for r in results), status,
-                               {f"web_search_{key}": value for key, value in overrides.items()})
+    return ToolExecutionResult(
+        "\n\n".join(r.content for r in results), status,
+        {f"web_search_{key}": value for key, value in overrides.items()},
+        provenance=tuple(dict.fromkeys(url for r in results for url in r.provenance)),
+        fallback_reply=next((r.fallback_reply for r in results if r.fallback_reply), ""),
+    )
 
 
 @measured("channel_context_fetch")
 async def channel_context(runtime, payload: ChannelContextToolArguments, context) -> ToolExecutionResult:
     mode, multiplier, expand = payload.mode, payload.multiplier, payload.expand
-    guild_id, channel_id, user_id = context.guild_id, context.channel_id, context.user_id
+    channel_id = context.channel_id
     source_message_id = context.source_message_id
     if channel_id is None or source_message_id is None:
         return ToolExecutionResult("Channel context fetch failed because this request's source channel/message could not be resolved.", ToolStatus.ERROR)
@@ -212,10 +211,7 @@ async def channel_context(runtime, payload: ChannelContextToolArguments, context
             },
         ],
     )
-    await record_standalone_event(
-        runtime.database, usage_event,
-        usage=result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
-    )
+    context.usage_records.append(result.usage)
     return ToolExecutionResult(
         "Older Discord channel context (summary):\n"
         + (result.text.strip() or "(summary was empty)"),
@@ -229,8 +225,13 @@ async def image_search(runtime, payload: ImageSearchArguments, context) -> ToolE
         search_response = await runtime.tavily_client.image_search(query=query, max_results=5)
     except _TAVILY_ERRORS as exc:
         return _tavily_failure("Image search", query, exc)
-    return ToolExecutionResult(format_tavily_image_search_message(search_response, max_items=3),
-                               ToolStatus.OK if search_response.images else ToolStatus.EMPTY)
+    images = tuple(url for url in (search_response.images or [])[:3]
+                   if url.startswith(("http://", "https://")) and not any(c.isspace() for c in url))
+    return ToolExecutionResult(
+        format_tavily_image_search_message(search_response, max_items=3),
+        ToolStatus.OK if images else ToolStatus.EMPTY, provenance=images,
+        fallback_reply=images[0] if images else "",
+    )
 
 
 @measured("url_extract")
@@ -253,13 +254,9 @@ async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> Too
             chunks_per_source=5 if default_extract_query(url) else 3,
         )
     except _TAVILY_ERRORS as exc:
-        fallback = await _browser(runtime, url, effective_query, False)
-        if fallback.status == ToolStatus.OK:
-            fallback.metrics["url_extract_provider"] = "browser"
-            return fallback
-        result = _tavily_failure("URL extraction", url, exc)
-        result.metrics["url_extract_provider"] = "tavily"
-        return result
+        failure = _tavily_failure("URL extraction", url, exc)
+        failure.metrics["url_extract_provider"] = "tavily"
+        return failure
     result = format_tavily_extract_message(
         extract_response,
         max_chars=3200 if default_extract_query(url) else 1800,
@@ -270,25 +267,9 @@ async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> Too
                                {"url_extract_provider": "tavily"})
 
 
-@measured("browser_extract")
-async def browser_extract(runtime, payload: BrowserExtractToolArguments, context) -> ToolExecutionResult:
-    return await _browser(runtime, payload.url, payload.query, payload.headed)
-
-
-async def _browser(runtime, url: str, query: str | None, headed: bool) -> ToolExecutionResult:
-    if runtime.browser_client is None:
-        return ToolExecutionResult("Browser extract failed because browser tooling is not configured.", ToolStatus.ERROR)
-    try:
-        result = await runtime.browser_client.extract(url=url, query=query, headed=headed)
-    except _BROWSER_ERRORS as exc:
-        return ToolExecutionResult(f"Browser extract failed: {exc}", ToolStatus.ERROR)
-    return ToolExecutionResult(format_browser_extract_message(result), ToolStatus.OK)
-
-
 @measured("youtube_transcript", status=True)
 async def youtube_transcript(runtime, payload: YouTubeTranscriptToolArguments, context) -> ToolExecutionResult:
     url, query = payload.url, payload.query
-    guild_id, channel_id, user_id = context.guild_id, context.channel_id, context.user_id
     if runtime.youtube_client is None:
         return ToolExecutionResult("YouTube transcript extraction failed because YouTube transcript tooling is not configured.", ToolStatus.ERROR)
     try:
@@ -344,10 +325,7 @@ async def youtube_transcript(runtime, payload: YouTubeTranscriptToolArguments, c
         LOGGER.exception("YouTube transcript summary failed.")
         return ToolExecutionResult("YouTube transcript extraction succeeded, but transcript summarization failed.", ToolStatus.ERROR)
 
-    await record_standalone_event(
-        runtime.database, usage_event,
-        usage=summary_result.usage, guild_id=guild_id, channel_id=channel_id, user_id=user_id,
-    )
+    context.usage_records.append(summary_result.usage)
     return ToolExecutionResult(
         format_youtube_transcript_summary_message(result, summary=summary_result.text, query=query),
         ToolStatus.OK, {"youtube_transcript_summary_tokens": summary_result.usage.total_tokens},

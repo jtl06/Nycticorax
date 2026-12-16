@@ -1,16 +1,21 @@
 import asyncio
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from nycti.llm.transport import OpenAISDKTransport, transport_timing
+from llm_fakes import CLARIFAI_URL, chat_completion, install, make_client, respond
+from nycti.llm.transport import OpenAISDKTransport
 
 
-class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_wall_timeout_bounds_both_api_types_and_records_time(self):
+def _sdk(create):
+    return SimpleNamespace(responses=SimpleNamespace(create=create),
+                           chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+class SDKTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wall_timeout_bounds_both_api_types(self):
         for responses in (True, False):
             with self.subTest(responses=responses):
-                transport = OpenAISDKTransport()
                 stopped = asyncio.Event()
 
                 async def never_finishes(**request):
@@ -19,19 +24,14 @@ class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
                     finally:
                         stopped.set()
 
-                client = SimpleNamespace(
-                    responses=SimpleNamespace(create=never_finishes),
-                    chat=SimpleNamespace(completions=SimpleNamespace(create=never_finishes)),
-                )
                 with self.assertRaises(TimeoutError):
-                    await transport.create(
-                        responses=responses,
-                        client=client, request={}, timeout_seconds=0.02, max_retries=0,
+                    await OpenAISDKTransport().create(
+                        client=_sdk(never_finishes), request={}, responses=responses,
+                        timeout_seconds=0.02, max_retries=0,
                     )
                 self.assertTrue(stopped.is_set())
-                self.assertGreaterEqual(transport_timing(transport).request_ms, 10)
 
-    async def test_concurrent_requests_keep_separate_timing_without_admission_limit(self):
+    async def test_concurrent_requests_have_no_admission_limit(self):
         transport = OpenAISDKTransport()
         entered = 0
         all_entered = asyncio.Event()
@@ -44,34 +44,37 @@ class TransportTimingTests(unittest.IsolatedAsyncioTestCase):
             await all_entered.wait()
             return request["model"]
 
-        client = SimpleNamespace(responses=SimpleNamespace(create=create))
+        results = await asyncio.wait_for(asyncio.gather(*(
+            transport.create(client=_sdk(create), request={"model": str(index)}, responses=True,
+                             timeout_seconds=None, max_retries=None)
+            for index in range(10)
+        )), timeout=1)
+        self.assertEqual([str(index) for index in range(10)], results)
 
-        async def invoke(index):
-            result = await transport.create(
-                responses=True,
-                client=client, request={"model": str(index)},
-                timeout_seconds=None, max_retries=None,
+
+class AttemptTimingTests(unittest.IsolatedAsyncioTestCase):
+    """The endpoint times its own transport call, so injected transports need no timing hooks."""
+
+    async def _turn(self, handler, clock):
+        client = make_client(openai_base_url=CLARIFAI_URL)
+        install(client.primary, chat_create=handler)
+        with patch("nycti.llm.endpoint.time.perf_counter", side_effect=clock):
+            return await client.complete_chat_turn(
+                model="primary-model", feature="optional_summary",
+                messages=[{"role": "user", "content": "hi"}], max_tokens=50, temperature=0,
             )
-            return result, transport_timing(transport).request_ms
-
-        results = await asyncio.wait_for(
-            asyncio.gather(*(invoke(index) for index in range(10))), timeout=1,
-        )
-        self.assertEqual([str(index) for index in range(10)], [row[0] for row in results])
-        self.assertTrue(all(row[1] >= 0 for row in results))
-        self.assertEqual(0, transport_timing(transport).request_ms)
 
     async def test_failed_request_records_elapsed_time(self):
-        transport = OpenAISDKTransport()
+        with self.assertRaisesRegex(RuntimeError, "provider failed") as raised:
+            await self._turn(respond(RuntimeError("provider failed")), [10.0, 10.125])
+        attempt, = raised.exception.nycti_provider_attempts
+        self.assertEqual(("error", 125, 125), (attempt.status, attempt.request_ms, attempt.latency_ms))
 
-        async def create(**request):
-            raise RuntimeError("provider failed")
+    async def test_parse_time_is_recorded_separately_from_request_time(self):
+        turn = await self._turn(respond(chat_completion()), [10.0, 10.125, 10.13])
+        attempt, = turn.provider_attempts
+        self.assertEqual(("ok", 125, 5), (attempt.status, attempt.request_ms, attempt.parse_ms))
 
-        client = SimpleNamespace(responses=SimpleNamespace(create=create))
-        with patch("nycti.llm.transport.time.perf_counter", side_effect=[10.0, 10.125]):
-            with self.assertRaisesRegex(RuntimeError, "provider failed"):
-                await transport.create(
-                    responses=True,
-                    client=client, request={}, timeout_seconds=None, max_retries=None,
-                )
-        self.assertEqual(125, transport_timing(transport).request_ms)
+
+if __name__ == "__main__":
+    unittest.main()

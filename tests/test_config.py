@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from typing import Any
 
 from nycti.config import ConfigurationError, Settings
@@ -18,6 +19,13 @@ RejectCase = tuple[str, dict[str, str | None], str | None]
 
 
 class ConfigValidationTests(unittest.TestCase):
+    def test_explicit_settings_do_not_load_or_mutate_the_live_environment(self):
+        with patch("nycti.config._load_dotenv") as load:
+            settings = Settings.from_env(BASE_ENV, overrides={"OPENAI_CHAT_MODEL": "example"})
+        load.assert_not_called()
+        self.assertEqual(settings.openai_chat_model, "example")
+        self.assertNotIn("OPENAI_CHAT_MODEL", BASE_ENV)
+
     def assert_loads(self, cases: tuple[LoadCase, ...]) -> None:
         for name, env, expected in cases:
             with self.subTest(case=name):
@@ -42,7 +50,7 @@ class ConfigValidationTests(unittest.TestCase):
             "memory_consolidation_min_memories": 6, "memory_consolidation_cooldown_seconds": 21600,
             "memory_user_snapshot_max_chars": 2400, "memory_guild_snapshot_max_chars": 2200,
             "memory_retention_never_retrieved_days": 180, "memory_retention_stale_retrieved_days": 365,
-            "procedural_memory_enabled": True, "openai_chat_model": "gpt-4.1-mini", "openai_quick_model": None,
+            "procedural_memory_enabled": False, "openai_chat_model": "gpt-4.1-mini", "openai_quick_model": None,
             "openai_deep_model": None, "openai_chat_model_fallbacks": (), "openai_daily_token_budgets": (),
             "openai_daily_token_fallback_model": None, "openai_daily_token_fallback_reasoning_effort": None,
             "openai_reasoning_effort": None, "openai_efficiency_reasoning_effort": None,
@@ -52,10 +60,8 @@ class ConfigValidationTests(unittest.TestCase):
             "openai_base_url": None, "openai_fallback_api_key": None, "openai_fallback_base_url": None,
             "openai_fallback_chat_model": None, "tavily_api_key": None, "tavily_search_depth": "basic",
             "error_debug_channel_id": None, "discord_invocation_modes": ("mention_reply",),
-            "discord_invocation_name": "Nycti", "discord_ambient_channel_ids": (),
-            "discord_ambient_cooldown_seconds": 30, "persist_bad_bot_diagnostics": False,
-            "reminder_poll_seconds": 60, "browser_tool_enabled": False, "browser_tool_timeout_seconds": 20.0,
-            "browser_tool_headless": True, "browser_tool_allow_headed": False, "python_tool_enabled": True,
+            "discord_invocation_name": "Nycti", "persist_bad_bot_diagnostics": False,
+            "reminder_poll_seconds": 60, "python_tool_enabled": True,
             "python_tool_timeout_seconds": 3.0, "python_tool_max_output_chars": 4000,
             "youtube_transcript_enabled": True, "youtube_transcript_timeout_seconds": 10.0,
             "youtube_transcript_max_chars": 6000,
@@ -66,15 +72,11 @@ class ConfigValidationTests(unittest.TestCase):
 
     def test_optional_discord_invocation_settings_load(self) -> None:
         settings = _settings(
-            DISCORD_INVOCATION_MODES="mention-reply, explicit_name, ambient",
+            DISCORD_INVOCATION_MODES="mention-reply, explicit_name",
             DISCORD_INVOCATION_NAME="Owly",
-            DISCORD_AMBIENT_CHANNEL_IDS="123, 456, 123",
-            DISCORD_AMBIENT_COOLDOWN_SECONDS="45",
         )
-        self.assertEqual(settings.discord_invocation_modes, ("mention_reply", "explicit_name", "ambient"))
+        self.assertEqual(settings.discord_invocation_modes, ("mention_reply", "explicit_name"))
         self.assertEqual(settings.discord_invocation_name, "Owly")
-        self.assertEqual(settings.discord_ambient_channel_ids, (123, 456))
-        self.assertEqual(settings.discord_ambient_cooldown_seconds, 45)
 
     def test_discord_operational_settings_load(self) -> None:
         self.assert_loads((
@@ -89,8 +91,8 @@ class ConfigValidationTests(unittest.TestCase):
 
     def test_memory_lifecycle_settings_load(self) -> None:
         self.assert_loads((
-            ("procedural memory disabled", {"PROCEDURAL_MEMORY_ENABLED": "false"},
-             {"procedural_memory_enabled": False}),
+            ("procedural memory opt-in", {"PROCEDURAL_MEMORY_ENABLED": "true"},
+             {"procedural_memory_enabled": True}),
             ("lifecycle overrides", {
                 "MEMORY_CONFIDENCE_HALF_LIFE_DAYS": "180", "MEMORY_CONSOLIDATION_MIN_MEMORIES": "8",
                 "MEMORY_CONSOLIDATION_COOLDOWN_SECONDS": "7200", "MEMORY_USER_SNAPSHOT_MAX_CHARS": "3000",
@@ -182,13 +184,6 @@ class ConfigValidationTests(unittest.TestCase):
 
     def test_runtime_tool_settings_load(self) -> None:
         self.assert_loads((
-            ("browser tool", {
-                "BROWSER_TOOL_ENABLED": "true", "BROWSER_TOOL_TIMEOUT_SECONDS": "35",
-                "BROWSER_TOOL_HEADLESS": "false", "BROWSER_TOOL_ALLOW_HEADED": "true",
-            }, {
-                "browser_tool_enabled": True, "browser_tool_timeout_seconds": 35.0,
-                "browser_tool_headless": False, "browser_tool_allow_headed": True,
-            }),
             ("python tool", {
                 "PYTHON_TOOL_ENABLED": "true", "PYTHON_TOOL_TIMEOUT_SECONDS": "5",
                 "PYTHON_TOOL_MAX_OUTPUT_CHARS": "9000",
@@ -203,12 +198,14 @@ class ConfigValidationTests(unittest.TestCase):
             }),
         ))
 
-    def test_postgres_urls_are_normalized_to_psycopg(self) -> None:
-        expected = {"database_url": "postgresql+psycopg://user:pass@host:5432/dbname"}
-        self.assert_loads((
-            ("postgresql scheme", {"DATABASE_URL": "postgresql://user:pass@host:5432/dbname"}, expected),
-            ("postgres scheme", {"DATABASE_URL": "postgres://user:pass@host:5432/dbname"}, expected),
-        ))
+    def test_database_requires_an_explicit_sqlite_target(self) -> None:
+        for scheme in ("sqlite", "sqlite+aiosqlite"):
+            for path in (":memory:", "./local.db", "/data/nycti.db"):
+                url = f"{scheme}:///{path}"
+                self.assertEqual(_settings(DATABASE_URL=url).database_url, url)
+        for url in ("postgres://host/db", "postgresql+psycopg://host/db", "sqlite:///", "sqlite:///?mode=ro"):
+            with self.subTest(url=url), self.assertRaisesRegex(ConfigurationError, "DATABASE_URL"):
+                _settings(DATABASE_URL=url)
 
     def test_max_completion_tokens_env_is_clamped(self) -> None:
         self.assert_loads((
@@ -219,11 +216,8 @@ class ConfigValidationTests(unittest.TestCase):
 
     def test_rejects_invalid_discord_invocation_settings(self) -> None:
         self.assert_rejects((
-            ("ambient requires allowlisted channels", {"DISCORD_INVOCATION_MODES": "ambient"},
-             "DISCORD_AMBIENT_CHANNEL_IDS"),
+            ("retired mode", {"DISCORD_INVOCATION_MODES": "ambient"}, "DISCORD_INVOCATION_MODES"),
             ("unknown invocation mode", {"DISCORD_INVOCATION_MODES": "always_listen"}, "DISCORD_INVOCATION_MODES"),
-            ("non-numeric ambient channel id", {"DISCORD_AMBIENT_CHANNEL_IDS": "not-an-id"}, "comma-separated"),
-            ("zero ambient cooldown", {"DISCORD_AMBIENT_COOLDOWN_SECONDS": "0"}, "DISCORD_AMBIENT_COOLDOWN_SECONDS"),
         ))
 
     def test_rejects_invalid_discord_operational_settings(self) -> None:
@@ -284,7 +278,6 @@ class ConfigValidationTests(unittest.TestCase):
     def test_rejects_invalid_tool_and_database_settings(self) -> None:
         self.assert_rejects((
             ("tavily search depth", {"TAVILY_SEARCH_DEPTH": "turbo"}, None),
-            ("browser tool enabled flag", {"BROWSER_TOOL_ENABLED": "maybe"}, None),
             ("python tool enabled flag", {"PYTHON_TOOL_ENABLED": "maybe"}, None),
             ("youtube transcript enabled flag", {"YOUTUBE_TRANSCRIPT_ENABLED": "maybe"}, None),
             ("mysql database scheme", {"DATABASE_URL": "mysql://user:pass@host:3306/dbname"}, None),
@@ -295,12 +288,12 @@ class ConfigValidationTests(unittest.TestCase):
             "discord_token": "discord-token", "openai_api_key": "openai-key", "database_url": "sqlite:///tmp.db",
         }
         cases: tuple[tuple[str, dict[str, Any], str], ...] = (
-            ("negative ambient channel id", {"discord_ambient_channel_ids": (-1,)}, "positive integers"),
+            ("unsupported database", {"database_url": "postgresql://host/db"}, "DATABASE_URL"),
             ("max completion tokens above limit", {"max_completion_tokens": 8193}, ""),
         )
         for name, kwargs, pattern in cases:
             with self.subTest(case=name), self.assertRaisesRegex(ConfigurationError, pattern):
-                Settings(**base, **kwargs)
+                Settings(**(base | kwargs))
 
 
 if __name__ == "__main__":

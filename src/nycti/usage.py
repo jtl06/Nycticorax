@@ -8,7 +8,7 @@ from typing import Any, Callable
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from nycti.db.models import AgentRunEvent, AgentStepEvent, AppState, MessageDebugEvent, ToolCallEvent, UsageEvent
+from nycti.db.models import AgentRunEvent, AgentStepEvent, AppState, LiveBenchmarkAttemptRecord, MessageDebugEvent, ToolCallEvent, UsageEvent
 from nycti.llm.types import LLMUsage
 from nycti.timing import CONTEXT_PROFILE_TIMING_PARTS, build_additive_timing_metrics
 
@@ -67,8 +67,13 @@ async def record_message_debug_stats(
 async def _purge(session: AsyncSession, *statements: Any) -> int:
     deleted = 0
     for statement in statements:
-        deleted += int((await session.execute(statement)).rowcount or 0)
+        result = await session.execute(statement)
+        deleted += int(getattr(result, "rowcount", 0) or 0)
     return deleted
+
+
+async def prune_expired_live_benchmark_attempts(session: AsyncSession, *, now: datetime) -> int:
+    return await _purge(session, delete(LiveBenchmarkAttemptRecord).where(LiveBenchmarkAttemptRecord.expires_at <= now))
 
 
 async def prune_usage_events_before(session: AsyncSession, *, cutoff: datetime) -> int:

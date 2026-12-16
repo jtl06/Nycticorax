@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import unittest
 
+from tool_fakes import tool_outcome
 from nycti.chat.loop_messages import append_tool_outcomes
-from nycti.chat.run_state import AgentRun, ToolOutcome, ToolStatus
+from nycti.chat.run_state import AgentRun, ToolStatus
 
 
 class ToolMetricAggregationTests(unittest.TestCase):
@@ -16,7 +17,7 @@ class ToolMetricAggregationTests(unittest.TestCase):
             append_tool_outcomes(
                 run,
                 [
-                    ToolOutcome(
+                    tool_outcome(
                         call_id=call_id,
                         tool_name="quote",
                         arguments='{"symbols":["NVDA","TSM","AVGO","AMD","MU"]}',

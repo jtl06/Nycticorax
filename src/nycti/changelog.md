@@ -1,5 +1,39 @@
 # Changelog
 
+## 2026-12-16 - Personal and server memory, simpler deployment
+- Learn separate facts from one message without saving the original excerpt. Reuse known attributes for corrections, keep temporary notes time-limited and embed new facts in one batch.
+- Include ongoing projects sooner. Read multiple server conventions, prefer newer confirmations, and avoid repeating the same fact for mentions, search and summaries.
+- Use SQLite in Docker and on Railway. Remove the automatic backup service. Existing stored copies are untouched; make recovery copies manually.
+- Respond to mentions, replies and optional leading names, without classifying unaddressed chat. Keep reusable tool learning off unless explicitly enabled.
+- Keep search and direct page extraction without a local Chromium process. Replace the rendered-page benchmark with a check for honest handling of empty pages.
+
+## 2026-12-16 - Memory expiry and replay consistency
+- Return a saved watchlist and its prices together without an extra model call. Allow one requested retry of a transient read, never a duplicate write.
+- Record completed model usage even when research is cancelled. Fall back to readable text when Discord attachments are unavailable.
+- Preserve private watchlist visibility on import. Keep expired facts out of history, separate current and historical limits, and scrub summaries with sensitive sources.
+- Apply one batch deadline to market reads. Preserve valid quotes if a provider stalls or a secondary symbol lookup fails.
+- Run market replays through the same tool validation as other fixtures. Version the new scoring rules and save traces even without a Git checkout.
+
+## 2026-12-15 - Simpler memory, tool calls and diagnostics
+- Build the compact profile and relevant memories from the same visible facts. Retire the duplicate text cache, migrate old metadata once, and commit expiry even when no rows are deleted.
+- Preserve partial quote and annual-return batches when a ticker stalls. Use the alternate feed when the primary times out.
+- Shorten tool instructions, avoid conflicting repair requests, and bound repeated context reads and feedback reports.
+- Share model timing, Discord delivery, member matching and emoji observation logic. Keep one set of run counters for traces and storage.
+- Exercise production tool handlers with frozen data, improve grounding checks, and support read-only SQLite feedback inspection. Consolidate offline test fixtures and setup.
+
+## 2026-12-15 - Reliable replies and shared agent runtime
+- Keep completed results when one ticker stalls. Wait for a watchlist change to commit before reporting prices, and say when a save could not be verified.
+- Keep internal tool packets and private recall links out of fallback replies. Reject mismatched or duplicate receipts and allow valid corrections after malformed requests.
+- Recheck consent, visibility and expiration for saved summaries. Drop derived memories when a supporting fact is corrected, hidden or forgotten.
+- Share request planning, typed tool contracts and execution across Discord, smoke tests and benchmarks. Separate provider routing from endpoint calls and market retrieval from rendering.
+- Load benchmarks on demand with packaged fixtures. Isolate replay identities, attachments and watchlists. Check capabilities before paid runs and fail the CLI on unsuccessful or entirely skipped suites.
+- Block network access during offline tests, add read-only SQLite diagnostics and consolidate setup, extension and recovery guides.
+
+## 2026-12-15 - Background work and research evidence
+- Learn procedures from successful tool steps after delivery, without parsing debug JSON. Exclude corrected replies and unknown argument names.
+- Use search snippets when an extracted page does not match the cited URL.
+- Separate scheduled retention, evidence ranking and procedure policy from Discord, network calls and database writes.
+
 ## 2026-12-15 - Request planning and Discord context
 - Resolve the model, tool restrictions and token budgets together before running the agent.
 - Separate Discord context assembly from permission-checked reads, and feedback storage from notifications.

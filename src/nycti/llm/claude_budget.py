@@ -29,7 +29,7 @@ class ClaudeBudget:
 
     async def _record(self, amount, ticket):
         async with self.sessions.begin() as session:
-            # Acquire the SQLite write lock / Postgres row lock before reading.
+            # Acquire the SQLite write lock before reading.
             # Concurrent first inserts may conflict; the caller then skips Claude.
             await session.execute(update(AppState).where(AppState.key == KEY).values(value=AppState.value))
             row = await session.get(AppState, KEY)

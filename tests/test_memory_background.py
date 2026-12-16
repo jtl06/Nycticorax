@@ -3,18 +3,16 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 import unittest
 from unittest.mock import patch
 
 from nycti.memory.background import BackgroundMemoryWriter
 
-
-class _FakeSession:
-    def __init__(self, database: "_FakeDatabase") -> None:
-        self.database = database
-
-    async def commit(self) -> None:
-        self.database.commits += 1
+JOB: dict[str, Any] = {
+    "guild_id": 1, "channel_id": 2, "user_id": 1, "source_message_id": 3,
+    "current_message": "I prefer dark mode.", "recent_context": "",
+}
 
 
 class _FakeDatabase:
@@ -23,358 +21,168 @@ class _FakeDatabase:
         self.commits = 0
 
     @asynccontextmanager
-    async def session(self):
+    async def session(self):  # type: ignore[no-untyped-def]
         self.active_sessions += 1
         try:
-            yield _FakeSession(self)
+            yield SimpleNamespace(commit=self._commit)
         finally:
             self.active_sessions -= 1
 
+    async def _commit(self) -> None:
+        self.commits += 1
+
 
 class _FakeMemoryService:
-    def __init__(self, database: _FakeDatabase, *, enabled: bool = True) -> None:
+    """Records each pipeline step; provider steps assert that no session is open."""
+
+    def __init__(
+        self, database: _FakeDatabase, *, candidates: tuple[str, ...] = ("Prefers dark mode",),
+        opt_out_after_store: bool = False, block: bool = False,
+    ) -> None:
         self.database = database
-        self.enabled = enabled
-        self.store_users: list[int] = []
-        self.profile_users: list[int] = []
+        self.candidates = candidates
+        self.opt_out_after_store = opt_out_after_store
+        self.enabled = True
+        self.embedding_model = "fixture"
         self.consolidation = self
+        self.store_users: list[int] = []
         self.consolidate_users: list[int] = []
-        self.extraction_calls = 0
         self.correction_contexts: list[bool] = []
+        self.extraction_calls = self.embedding_calls = self.consolidation_calls = 0
+        self.active_extractions = self.max_active_extractions = 0
+        self.extraction_started = asyncio.Event()
+        self.release_extraction = asyncio.Event()
+        if not block:
+            self.release_extraction.set()
 
-    async def is_enabled(self, _session, _user_id: int) -> bool:
-        return self.enabled
-
-    async def generate_memory_candidates(self, **kwargs):
-        self.assert_no_active_session()
-        self.extraction_calls += 1
-        self.correction_contexts.append(bool(kwargs.get("correction_context")))
-        return [SimpleNamespace(summary="Prefers dark mode")], None
-
-    async def store_memory_candidate(self, _session, *, user_id: int, **_kwargs):
-        self.store_users.append(user_id)
-        return SimpleNamespace(id=1, embedding=[])
-
-    async def get_personal_profile_md(self, _session, _user_id: int) -> str:
-        return ""
-
-    async def generate_personal_profile_update(self, **_kwargs):
-        self.assert_no_active_session()
-        self.profile_users.append(1)
-        return None, None
-
-    async def prepare(self, _session, *, user_id: int, **_kwargs):
-        self.consolidate_users.append(user_id)
-        return None
-
-    def assert_no_active_session(self) -> None:
+    def _assert_no_session(self) -> None:
         if self.database.active_sessions:
             raise AssertionError("external provider work ran while a database session was open")
 
+    async def extraction_keys(self, _session: object, **_kwargs: Any) -> tuple[str, ...] | None:
+        return () if self.enabled else None
 
-class _OptOutAfterStoreMemoryService(_FakeMemoryService):
-    def __init__(self, database: _FakeDatabase) -> None:
-        super().__init__(database)
-        self.embedding_calls = 0
-        self.consolidation_calls = 0
-
-    async def store_memory_candidate(self, _session, *, user_id: int, **_kwargs):
-        self.store_users.append(user_id)
-        self.enabled = False
-        return SimpleNamespace(id=1, embedding=None)
-
-    async def memory_embedding_target_is_current(self, _session, **_kwargs) -> bool:
-        return self.enabled
-
-    async def generate_memory_storage_embedding(self, _summary: str):
-        self.embedding_calls += 1
-        return None
-
-    async def prepare(self, _session, *, user_id: int, **_kwargs):
-        self.consolidate_users.append(user_id)
-        return object() if self.enabled else None
-
-    async def generate(self, _plan):
-        self.consolidation_calls += 1
-        return None, None
-
-
-class _BlockingMemoryService(_FakeMemoryService):
-    def __init__(self, database: _FakeDatabase) -> None:
-        super().__init__(database)
-        self.extraction_started = asyncio.Event()
-        self.release_extraction = asyncio.Event()
-        self.active_extractions = 0
-        self.max_active_extractions = 0
-
-    async def generate_memory_candidates(self, **_kwargs):
-        self.assert_no_active_session()
+    async def generate_memory_candidates(self, **kwargs: Any):  # type: ignore[no-untyped-def]
+        self._assert_no_session()
         self.extraction_calls += 1
+        self.correction_contexts.append(bool(kwargs.get("correction_context")))
         self.active_extractions += 1
-        self.max_active_extractions = max(
-            self.max_active_extractions,
-            self.active_extractions,
-        )
+        self.max_active_extractions = max(self.max_active_extractions, self.active_extractions)
         self.extraction_started.set()
         try:
             await self.release_extraction.wait()
         finally:
             self.active_extractions -= 1
-        return [SimpleNamespace(summary="Prefers dark mode")], None
+        return [SimpleNamespace(summary=summary) for summary in self.candidates], None
 
+    async def store_memory_candidate(self, _session: object, *, user_id: int, **_kwargs: Any):  # type: ignore[no-untyped-def]
+        self.store_users.append(user_id)
+        if self.opt_out_after_store:
+            self.enabled = False
+        return SimpleNamespace(id=len(self.store_users), embedding=None)
 
-class _MultiCandidateMemoryService(_FakeMemoryService):
-    async def generate_memory_candidates(self, **_kwargs):
-        self.assert_no_active_session()
-        self.extraction_calls += 1
-        return (
-            [
-                SimpleNamespace(
-                    summary="Follows NVDA",
-                    predicate="stock_ticker_interest_nvda",
-                ),
-                SimpleNamespace(
-                    summary="Follows AMD",
-                    predicate="stock_ticker_interest_amd",
-                ),
-            ],
-            None,
-        )
+    async def embedding_targets(self, _session: object, *, expected, **_kwargs):
+        return expected if self.enabled else {}
+
+    async def generate_memory_storage_embeddings(self, summaries: list[str]) -> None:
+        self._assert_no_session()
+        self.last_batch = summaries
+        self.embedding_calls += 1
+
+    async def prepare(self, _session: object, *, user_id: int, **_kwargs: Any) -> object | None:
+        self.consolidate_users.append(user_id)
+        return object() if self.enabled else None
+
+    async def generate(self, _plan: object) -> tuple[None, None]:
+        self._assert_no_session()
+        self.consolidation_calls += 1
+        return None, None
 
 
 class BackgroundMemoryWriterTests(unittest.IsolatedAsyncioTestCase):
+    def _writer(
+        self, *, queue_maxsize: int = 64, **options: Any,
+    ) -> tuple[BackgroundMemoryWriter, _FakeMemoryService, _FakeDatabase]:
+        database = _FakeDatabase()
+        service = _FakeMemoryService(database, **options)
+        writer = BackgroundMemoryWriter(
+            settings=SimpleNamespace(), database=database, memory_service=service, queue_maxsize=queue_maxsize,
+        )
+        return writer, service, database
+
     async def test_one_classification_can_store_multiple_ticker_facts(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _MultiCandidateMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-        )
+        writer, service, _ = self._writer(candidates=("Follows NVDA", "Follows AMD"))
+        await writer.run(**{**JOB, "current_message": "I follow NVDA and AMD."})
+        self.assertEqual((1, [1, 1]), (service.extraction_calls, service.store_users))
+        self.assertEqual((1, ["Follows NVDA", "Follows AMD"]), (service.embedding_calls, service.last_batch))
 
-        await writer.run(
-            guild_id=1,
-            channel_id=2,
-            user_id=1,
-            source_message_id=3,
-            current_message="I follow NVDA and AMD.",
-            recent_context="",
-        )
-
-        self.assertEqual(1, memory_service.extraction_calls)
-        self.assertEqual([1, 1], memory_service.store_users)
-        self.assertEqual([], memory_service.profile_users)
-
-    async def test_durable_fact_does_not_trigger_independent_profile_rewrite(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _FakeMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-        )
-
-        await writer.run(
-            guild_id=1,
-            channel_id=2,
-            user_id=1,
-            source_message_id=3,
-            current_message="I prefer dark mode, unlike MemberB.",
-            recent_context="",
-        )
-
-        self.assertEqual([1], memory_service.store_users)
-        self.assertEqual([], memory_service.profile_users)
-        self.assertEqual([1], memory_service.consolidate_users)
+    async def test_durable_fact_commits_short_sessions_and_releases_locks(self) -> None:
+        writer, service, database = self._writer()
+        await writer.run(**{**JOB, "current_message": "I prefer dark mode, unlike MemberB."})
+        self.assertEqual(([1], [1]), (service.store_users, service.consolidate_users))
         self.assertGreaterEqual(database.commits, 2)
         self.assertEqual(0, database.active_sessions)
         self.assertEqual({}, writer._user_locks)
 
     async def test_ordinary_question_skips_database_and_model_work(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _FakeMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-        )
-
-        await writer.run(
-            guild_id=1,
-            channel_id=2,
-            user_id=1,
-            source_message_id=3,
-            current_message="What is OpenAI's newest model?",
-            recent_context="",
-        )
-
-        self.assertEqual(0, memory_service.extraction_calls)
-        self.assertEqual(0, database.commits)
-
-    async def test_schedule_does_not_create_task_for_ordinary_question(self) -> None:
-        database = _FakeDatabase()
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=_FakeMemoryService(database),
-        )
-
+        writer, service, database = self._writer()
         with patch("nycti.memory.background.asyncio.create_task") as create_task:
-            writer.schedule(
-                guild_id=1,
-                channel_id=2,
-                user_id=1,
-                source_message_id=3,
-                current_message="Summarize this answer.",
-                recent_context="",
-            )
-
+            self.assertFalse(writer.schedule(**{**JOB, "current_message": "Summarize this answer."}))
         create_task.assert_not_called()
+        await writer.run(**{**JOB, "current_message": "What is OpenAI's newest model?"})
+        self.assertEqual((0, 0), (service.extraction_calls, database.commits))
 
     async def test_reported_correction_bypasses_only_the_cost_gate(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _FakeMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-        )
-
-        await writer.run(
-            guild_id=1,
-            channel_id=2,
-            user_id=1,
-            source_message_id=3,
-            current_message="suxx2succ",
-            recent_context="MemberB: What would MemberA say?",
-            correction_context=True,
-        )
-
-        self.assertEqual([True], memory_service.correction_contexts)
-        self.assertEqual([1], memory_service.store_users)
-        self.assertEqual([], memory_service.profile_users)
+        writer, service, _ = self._writer()
+        await writer.run(**{
+            **JOB, "current_message": "suxx2succ", "recent_context": "MemberB: What would MemberA say?",
+            "correction_context": True,
+        })
+        self.assertEqual(([True], [1]), (service.correction_contexts, service.store_users))
 
     async def test_opt_out_before_enrichment_skips_all_later_provider_calls(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _OptOutAfterStoreMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-        )
-
-        await writer.run(
-            guild_id=1,
-            channel_id=2,
-            user_id=1,
-            source_message_id=3,
-            current_message="I prefer dark mode.",
-            recent_context="",
-        )
-
-        self.assertEqual(0, memory_service.embedding_calls)
-        self.assertEqual([], memory_service.profile_users)
-        self.assertEqual(0, memory_service.consolidation_calls)
+        writer, service, _ = self._writer(opt_out_after_store=True)
+        await writer.run(**JOB)
+        self.assertEqual((0, 0), (service.embedding_calls, service.consolidation_calls))
 
     async def test_per_user_lock_serializes_and_cleans_up_waiters(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _BlockingMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-        )
-        kwargs = {
-            "guild_id": 1,
-            "channel_id": 2,
-            "user_id": 1,
-            "source_message_id": 3,
-            "current_message": "I prefer dark mode.",
-            "recent_context": "",
-        }
-
-        first = asyncio.create_task(writer.run(**kwargs))
-        await memory_service.extraction_started.wait()
-        second = asyncio.create_task(writer.run(**kwargs))
+        writer, service, _ = self._writer(block=True)
+        first = asyncio.create_task(writer.run(**JOB))
+        await service.extraction_started.wait()
+        second = asyncio.create_task(writer.run(**JOB))
         for _ in range(10):
             await asyncio.sleep(0)
             entry = writer._user_locks.get(1)
             if entry is not None and entry.references == 2:
                 break
         entry = writer._user_locks.get(1)
-        self.assertIsNotNone(entry)
         assert entry is not None
         self.assertEqual(2, entry.references)
-
-        memory_service.release_extraction.set()
+        service.release_extraction.set()
         await asyncio.gather(first, second)
-
-        self.assertEqual(1, memory_service.max_active_extractions)
+        self.assertEqual(1, service.max_active_extractions)
         self.assertEqual({}, writer._user_locks)
 
     async def test_schedule_uses_one_background_worker_and_drains_fifo_queue(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _BlockingMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-            queue_maxsize=2,
-        )
-        first = {
-            "guild_id": 1,
-            "channel_id": 2,
-            "user_id": 1,
-            "source_message_id": 3,
-            "current_message": "I prefer dark mode.",
-            "recent_context": "",
-        }
-        second = {
-            **first,
-            "source_message_id": 4,
-            "current_message": "I follow NVDA.",
-        }
-
-        self.assertTrue(writer.schedule(**first))
-        await memory_service.extraction_started.wait()
-        self.assertTrue(writer.schedule(**second))
+        writer, service, _ = self._writer(queue_maxsize=2, block=True)
+        self.assertTrue(writer.schedule(**JOB))
+        await service.extraction_started.wait()
+        self.assertTrue(writer.schedule(**{**JOB, "source_message_id": 4, "current_message": "I follow NVDA."}))
         self.assertEqual(1, writer.pending_count)
-
-        memory_service.release_extraction.set()
+        service.release_extraction.set()
         await asyncio.wait_for(writer.join(), timeout=1)
         await writer.close()
-
-        self.assertEqual(2, memory_service.extraction_calls)
-        self.assertEqual(1, memory_service.max_active_extractions)
-        self.assertEqual(0, writer.pending_count)
+        self.assertEqual((2, 1, 0), (service.extraction_calls, service.max_active_extractions, writer.pending_count))
 
     async def test_full_queue_drops_new_optional_work_without_blocking_reply(self) -> None:
-        database = _FakeDatabase()
-        memory_service = _BlockingMemoryService(database)
-        writer = BackgroundMemoryWriter(
-            settings=SimpleNamespace(),
-            database=database,
-            memory_service=memory_service,
-            queue_maxsize=1,
-        )
-        kwargs = {
-            "guild_id": 1,
-            "channel_id": 2,
-            "user_id": 1,
-            "source_message_id": 3,
-            "current_message": "I prefer dark mode.",
-            "recent_context": "",
-        }
-
-        self.assertTrue(writer.schedule(**kwargs))
-        self.assertFalse(writer.schedule(**{**kwargs, "source_message_id": 4}))
-
-        await memory_service.extraction_started.wait()
-        memory_service.release_extraction.set()
+        writer, service, _ = self._writer(queue_maxsize=1, block=True)
+        self.assertTrue(writer.schedule(**JOB))
+        self.assertFalse(writer.schedule(**{**JOB, "source_message_id": 4}))
+        await service.extraction_started.wait()
+        service.release_extraction.set()
         await asyncio.wait_for(writer.join(), timeout=1)
         await writer.close()
-
-        self.assertEqual(1, memory_service.extraction_calls)
+        self.assertEqual(1, service.extraction_calls)
 
 
 if __name__ == "__main__":

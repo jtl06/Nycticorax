@@ -1,20 +1,21 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import cast
 import unittest
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from db_fakes import DatabaseCase
 
 from nycti.config import Settings
-from nycti.db.models import Base, Memory, UserSettings
+from nycti.db.models import Memory, UserSettings
 from nycti.db.session import Database
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.extractor import MemoryCandidate
 from nycti.memory.service import MemoryService
-from nycti.memory.visibility import MemoryVisibility, can_read_memory
+from nycti.memory.queries import MemoryAccess, load_candidates
+from nycti.memory.visibility import MemoryVisibility
 
 
 class _UnusedExtractor:
@@ -67,20 +68,48 @@ READ_POLICY_CASES: tuple[tuple[str, object, int, int, int, int | None, bool], ..
 )
 
 
-class MemoryVisibilityPolicyTests(unittest.TestCase):
+NOW = datetime(2026, 12, 15, tzinfo=timezone.utc)
+
+
+def _row(visibility: object, owner: int = 1, guild: int | None = 10, **fields: object) -> SimpleNamespace:
+    values: dict[str, object] = {
+        "visibility": visibility, "user_id": owner, "guild_id": guild,
+        "status": "active", "valid_from": None, "valid_until": None, "expires_at": None,
+    }
+    values.update(fields)
+    return SimpleNamespace(**values)
+
+
+_SNAPSHOT = MemoryAccess(1, 10, frozenset({MemoryVisibility.PRIVATE}), private_guild_bound=True)
+# (case name, access, row, include history, expected): rows the SQL pools should never return.
+GATE_CASES: tuple[tuple[str, MemoryAccess, SimpleNamespace, bool, bool], ...] = (
+    ("expired_window", MemoryAccess(1, 10), _row("private", expires_at=NOW), False, False),
+    ("not_yet_valid", MemoryAccess(1, 10), _row("private", valid_from=NOW + timedelta(seconds=1)), False, False),
+    ("superseded_without_history", MemoryAccess(1, 10), _row("private", status="superseded"), False, False),
+    ("superseded_as_history", MemoryAccess(1, 10), _row("private", status="superseded"), True, True),
+    ("expired_status_is_never_history", MemoryAccess(1, 10), _row("private", status="expired"), True, False),
+    ("lapsed_active_row_is_never_history", MemoryAccess(1, 10), _row("private", expires_at=NOW), True, False),
+    ("expired_history", MemoryAccess(1, 10), _row("private", status="superseded", expires_at=NOW), True, False),
+    ("owner_filter", MemoryAccess(1, 10, owners=(2,)), _row("private"), False, False),
+    ("scope_filter", MemoryAccess(1, 10, frozenset({MemoryVisibility.LORE})), _row("guild_shared", owner=2),
+     False, False),
+    ("guild_view_has_no_private_rows", MemoryAccess(None, 10), _row("private"), False, False),
+    ("snapshot_private_is_guild_bound", _SNAPSHOT, _row("private", guild=20), False, False),
+    ("snapshot_private_includes_dm_rows", _SNAPSHOT, _row("private", guild=None), False, True),
+)
+
+
+class MemoryAccessGateTests(unittest.TestCase):
     def test_read_policy_is_owner_or_same_guild_and_fails_closed(self) -> None:
         for name, visibility, owner, memory_guild, requester, requester_guild, expected in READ_POLICY_CASES:
             with self.subTest(name):
-                self.assertEqual(
-                    expected,
-                    can_read_memory(
-                        visibility=visibility,  # type: ignore[arg-type]
-                        owner_user_id=owner,
-                        memory_guild_id=memory_guild,
-                        requester_user_id=requester,
-                        requester_guild_id=requester_guild,
-                    ),
-                )
+                access = MemoryAccess(requester, requester_guild)
+                self.assertEqual(expected, access.admits(_row(visibility, owner, memory_guild), NOW))
+
+    def test_gate_rejects_rows_the_query_should_have_excluded(self) -> None:
+        for name, access, row, include_history, expected in GATE_CASES:
+            with self.subTest(name):
+                self.assertEqual(expected, access.admits(row, NOW, include_history=include_history))
 
 
 def _keyboard_memory(guild_id: int, user_id: int, visibility: str, category: str, summary: str) -> Memory:
@@ -96,15 +125,18 @@ def _keyboard_memory(guild_id: int, user_id: int, visibility: str, category: str
     )
 
 
-class MemoryVisibilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
-        self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.sessions = async_sessionmaker(self.engine, class_=AsyncSession, expire_on_commit=False)
-
-    async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+class MemoryVisibilityDatabaseTests(DatabaseCase):
+    async def test_closed_rows_obey_expiry_and_snapshot_scope(self) -> None:
+        async with self.sessions() as session:
+            session.add(UserSettings(user_id=1, memory_enabled=True))
+            past = NOW - timedelta(minutes=5)
+            for label, guild, expiry in (("here", 10, None), ("dm", None, None), ("elsewhere", 20, None),
+                                         ("expired", 10, NOW)):
+                session.add(Memory(user_id=1, guild_id=guild, category="plan", summary=label, confidence=0.9,
+                                   status="superseded", valid_until=past, expires_at=expiry))
+            await session.flush()
+            rows = await load_candidates(session, _SNAPSHOT, NOW, include_history=True)
+            self.assertEqual({"here", "dm"}, {m.summary for m in rows})
 
     async def test_fresh_memory_defaults_private(self) -> None:
         async with self.sessions() as session:
@@ -184,16 +216,20 @@ class MemoryVisibilityDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     session, requester_user_id=1, guild_id=10, query="keyboard"
                 )
                 self.assertEqual(requester_visible, {memory.summary for memory in selected})
-            with self.subTest("retrieve_relevant"):
-                automatic = await service.retrieve_relevant(
-                    session, user_id=1, requester_user_id=1, guild_id=10, query="keyboard"
+            with self.subTest("recall_for_prompt"):
+                _, automatic = await service.recall_for_prompt(
+                    session, user_id=1, guild_id=10, query="keyboard"
                 )
                 self.assertEqual(requester_visible, {memory.summary for memory in automatic})
-            with self.subTest("retrieve_relevant_for_users"):
-                related = await service.retrieve_relevant_for_users(
-                    session, user_ids=(2,), requester_user_id=1, guild_id=10, query="keyboard"
+            with self.subTest("mentioned member uses the same visibility filter and result budget"):
+                for item in automatic:
+                    if item.visibility == "guild_shared":
+                        item.subject_key = "guild:10:user:2"
+                _, related = await service.recall_for_prompt(
+                    session, user_id=1, guild_id=10, query="keyboard", related_user_ids=[2], limit=1,
                 )
-                self.assertEqual(shared_visible, {memory.summary for memory in related[2]})
+                self.assertEqual(1, len(related))
+                self.assertEqual("Building the shared keyboard guide", related[0].summary)
 
     async def test_visibility_changes_are_owner_only_and_guild_bound(self) -> None:
         async with self.sessions() as session:

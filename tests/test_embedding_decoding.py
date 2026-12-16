@@ -9,8 +9,8 @@ import textwrap
 from types import SimpleNamespace
 import unittest
 
-from llm_fakes import FakeSDK
-from nycti.llm.client import OpenAIClient, _decode_embedding
+from llm_fakes import embedding_response, make_client, respond
+from nycti.llm.client import _decode_embedding
 
 
 class EmbeddingDecodingTests(unittest.TestCase):
@@ -36,57 +36,58 @@ class EmbeddingDecodingTests(unittest.TestCase):
                 _decode_embedding(value)
 
     def test_embedding_request_preserves_usage_and_supports_both_formats(self):
-        async def check():
-            payload = base64.b64encode(struct.pack("<3f", 0.25, -0.5, 0.75)).decode()
-            for embedding in (payload, [0.25, -0.5, 0.75]):
+        payload = base64.b64encode(struct.pack("<3f", 0.25, -0.5, 0.75)).decode()
+        for embedding in (payload, [0.25, -0.5, 0.75]):
+            with self.subTest(base64=isinstance(embedding, str)):
+                client = make_client()
                 calls = []
 
-                async def create(**kwargs):
-                    calls.append(kwargs)
-                    return SimpleNamespace(
-                        data=[SimpleNamespace(embedding=embedding)],
-                        usage=SimpleNamespace(prompt_tokens=12, total_tokens=12),
-                    )
+                async def create(**request):
+                    calls.append(request)
+                    return embedding_response(embedding)
 
-                client = object.__new__(OpenAIClient)
-                client.embedding_client = SimpleNamespace(embeddings=SimpleNamespace(create=create))
-                result = await client.create_embedding(model="test", feature="memory_retrieve_embed", text=" hello ")
+                client.embedding_client.embeddings.create = create
+                result = asyncio.run(client.create_embedding(
+                    model="test", feature="memory_retrieve_embed", text=" hello ",
+                ))
                 self.assertEqual([0.25, -0.5, 0.75], result.embedding)
                 self.assertEqual(12, result.usage.prompt_tokens)
                 self.assertEqual(12, result.usage.total_tokens)
                 self.assertEqual("memory_retrieve_embed", result.usage.feature)
                 self.assertEqual([{"model": "test", "input": "hello", "encoding_format": "base64"}], calls)
 
-        asyncio.run(check())
-
     def test_create_embedding_rejects_blank_text_and_empty_provider_data(self):
-        with self.subTest("blank text never reaches the provider"):
-            settings = SimpleNamespace(openai_api_key="chat-key", openai_embedding_api_key="embed-key",
-                                       openai_embedding_base_url=None, openai_base_url="https://api.sambanova.ai/v1")
-            client = OpenAIClient(settings, client_factory=FakeSDK)
+        cases = (
+            ("blank text never reaches the provider", "   \n\t  ",
+             AssertionError("embedding pool must not be called"), "blank"),
+            ("empty provider data is an explicit error", "hello",
+             SimpleNamespace(data=[], usage=None), "No embedding data"),
+        )
+        for name, text, outcome, message in cases:
+            with self.subTest(name):
+                client = make_client()
+                client.embedding_client.embeddings.create = respond(outcome)
+                with self.assertRaisesRegex(ValueError, message):
+                    asyncio.run(client.create_embedding(model="test", feature="test", text=text))
 
-            async def fail_if_used(**kwargs):
-                raise AssertionError(f"embedding client should not be called: {kwargs}")
-
-            client.embedding_client.embeddings.create = fail_if_used
-            with self.assertRaises(ValueError):
-                asyncio.run(client.create_embedding(
-                    model="text-embedding-3-large", feature="memory_retrieve_embed", text="   \n\t  ",
-                ))
-        with self.subTest("empty provider data is an explicit error"):
-            async def create(**kwargs):
-                return SimpleNamespace(data=[], usage=None)
-
-            client = object.__new__(OpenAIClient)
-            client.embedding_client = SimpleNamespace(embeddings=SimpleNamespace(create=create))
-            with self.assertRaisesRegex(ValueError, "No embedding data"):
-                asyncio.run(client.create_embedding(model="test", feature="test", text="hello"))
+    def test_embedding_batches_require_one_indexed_result_per_input(self):
+        client = make_client()
+        a = SimpleNamespace(index=0, embedding=[0.1])
+        b = SimpleNamespace(index=1, embedding=[0.2])
+        for data in ([b, a], [a], [a, a], [a, SimpleNamespace(embedding=[0.3])]):
+            with self.subTest(data=data):
+                client.embedding_client.embeddings.create = respond(SimpleNamespace(data=data, usage=None))
+                call = client.create_embedding(model="test", feature="memory_store_embed", text=["first", "second"])
+                if data == [b, a]:
+                    self.assertEqual([[0.1], [0.2]], asyncio.run(call).embeddings)
+                else:
+                    with self.assertRaises(ValueError):
+                        asyncio.run(call)
 
     def test_real_sdk_mocked_response_does_not_import_numpy(self):
         # A fresh interpreter avoids suite-wide SDK shims and pre-imported NumPy masking this regression.
         script = textwrap.dedent("""
             import asyncio, base64, builtins, json, socket, struct, sys
-            from types import SimpleNamespace
             def no_network(*args, **kwargs):
                 raise AssertionError("Unexpected network access")
             socket.socket.connect = no_network
@@ -99,6 +100,7 @@ class EmbeddingDecodingTests(unittest.TestCase):
             builtins.__import__ = guarded_import
             import httpx
             from openai import AsyncOpenAI
+            from nycti.config import Settings
             from nycti.llm.client import OpenAIClient
             calls = []
             payload = base64.b64encode(struct.pack('<3f', 0.25, -0.5, 0.75)).decode()
@@ -115,8 +117,8 @@ class EmbeddingDecodingTests(unittest.TestCase):
             def factory(**kwargs):
                 return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
             async def run():
-                settings = SimpleNamespace(openai_api_key='offline', openai_base_url='https://example.invalid/v1',
-                                           openai_embedding_api_key=None, openai_embedding_base_url=None)
+                settings = Settings(discord_token='offline', openai_api_key='offline',
+                                    database_url='sqlite:///:memory:', openai_base_url='https://example.invalid/v1')
                 client = OpenAIClient(settings, client_factory=factory)
                 try:
                     for _ in range(2):
@@ -125,8 +127,7 @@ class EmbeddingDecodingTests(unittest.TestCase):
                         assert result.usage.total_tokens == 1
                     assert 'numpy' not in sys.modules
                 finally:
-                    await client.client.close()
-                    await client.embedding_client.close()
+                    await client.close()
             asyncio.run(run())
             print(json.dumps({'calls': len(calls), 'numpy_loaded': 'numpy' in sys.modules}))
         """)

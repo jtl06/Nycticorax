@@ -3,7 +3,9 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 
 LOGGER = logging.getLogger(__name__)
@@ -38,6 +40,16 @@ class DiscordRateLimitCircuitBreaker:
     @property
     def is_open(self) -> bool:
         return self.remaining_seconds > 0.0
+
+    async def request(self, send: Callable[[], Awaitable[T]]) -> tuple[bool, T | None]:
+        """Keep completion separate from the result: a successful delete also returns None."""
+        if not self.is_open:
+            try:
+                return True, await send()
+            except Exception as exc:
+                if not self.record_exception(exc):
+                    raise
+        return False, None
 
     def record_exception(self, exc: BaseException) -> bool:
         """Trip the breaker for a 429 and report whether the exception was handled."""
@@ -91,12 +103,5 @@ async def try_discord_request(
     circuit_breaker: DiscordRateLimitCircuitBreaker = DISCORD_OUTBOUND_CIRCUIT_BREAKER,
 ) -> bool:
     """Run one Discord request unless cooling down, swallowing only surfaced 429s."""
-    if circuit_breaker.is_open:
-        return False
-    try:
-        await request()
-    except Exception as exc:
-        if circuit_breaker.record_exception(exc):
-            return False
-        raise
-    return True
+    completed, _ = await circuit_breaker.request(request)
+    return completed

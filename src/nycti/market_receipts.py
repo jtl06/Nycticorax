@@ -7,28 +7,29 @@ import json
 import math
 from typing import Any
 
-RECEIPT_KEY = "_market_report_receipt_json"
+from nycti.market_models import MarketReceipt
+
 RECEIPTS_KEY = "_market_report_receipts_json"
 MAX_RECEIPTS = 3
 
 
-def report_receipt(report, *, display: str = "text") -> str:
-    return json.dumps({
-        "display": display,
-        "requested_symbols": [row.symbol for row in report.rows],
+def receipt_payload(receipt: MarketReceipt) -> dict[str, Any]:
+    report = receipt.report
+    return {
+        "display": receipt.display,
+        "requested_symbols": list(receipt.symbols),
         "requested_session": report.requested_session,
-        "view": getattr(report, "view", "quotes"),
-        "period": getattr(report, "period", ""),
+        "view": report.view,
+        "period": report.period,
         "rows": [{key: (None if isinstance(value, float) and not math.isfinite(value) else value)
                   for key, value in asdict(row).items() if key != "source"}
                  for row in report.rows],
-    }, allow_nan=False)
+    }
 
 
-def merge_report_receipt(metrics: dict, value: str) -> None:
-    receipts = json.loads(str(metrics.get(RECEIPTS_KEY, "[]")))
-    receipts.append(json.loads(value))
-    metrics[RECEIPTS_KEY] = json.dumps(receipts[-MAX_RECEIPTS:])
+def serialize_receipts(receipts: tuple[MarketReceipt, ...]) -> str:
+    """Keep the existing bounded snapshot format for replays and previously delivered messages."""
+    return json.dumps([receipt_payload(r) for r in receipts[-MAX_RECEIPTS:]], allow_nan=False)
 
 
 def _public_receipts(value: object) -> list[dict]:
@@ -72,10 +73,11 @@ async def visible_report_context(bot, messages, *, now: datetime | None = None,
             payloads[mid] = _public_receipts(snapshot.metrics.get(RECEIPTS_KEY, "[]"))
     missing = {mid: (message.guild.id, message.channel.id)
                for mid, message in candidates.items() if mid not in payloads}
-    if missing and getattr(getattr(bot, "settings", None), "persist_bad_bot_diagnostics", False):
+    database = getattr(bot, "database", None)
+    if missing and database is not None and getattr(getattr(bot, "settings", None), "persist_bad_bot_diagnostics", False):
         from nycti.feedback_store import load_report_receipts
 
-        stored = await load_report_receipts(getattr(bot, "database", None), scopes=missing, now=now, enabled=True)
+        stored = await load_report_receipts(database, scopes=missing, now=now, enabled=True)
         for mid, receipt in stored.items():
             payloads[mid] = _public_receipts(receipt)
     lines = []

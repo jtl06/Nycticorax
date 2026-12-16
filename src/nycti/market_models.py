@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import TypeGuard
+from typing import ClassVar, TypeGuard
 
 SESSION_LABELS = {"pre": "premarket", "post": "after-hours", "overnight": "overnight", "regular": "regular"}
 
@@ -33,6 +33,8 @@ class QuoteRow:
 
 @dataclass(frozen=True)
 class MarketReport:
+    view: ClassVar[str] = "quotes"
+    period: ClassVar[str] = ""
     rows: tuple[QuoteRow, ...]
     requested_session: str
 
@@ -69,3 +71,15 @@ class MarketAnalysis:
     def success_count(self) -> int:
         return sum(row.market_cap is not None if self.view == "valuation" else row.percent is not None
                    for row in self.rows)
+
+
+@dataclass(frozen=True, slots=True)
+class MarketReceipt:
+    """Authoritative result and requested presentation, never reconstructed from model output."""
+
+    report: MarketReport | MarketAnalysis
+    display: str = "text"
+
+    @property
+    def symbols(self) -> tuple[str, ...]:
+        return tuple(row.symbol for row in self.report.rows)

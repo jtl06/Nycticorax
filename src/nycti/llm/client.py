@@ -1,136 +1,125 @@
-"""OpenAI-compatible backend: candidate failover, cross-provider fallback and metered turns.
+"""Metered provider router: SDK lifetimes, candidate policy, daily quota and cross-provider fallback.
 
-Both wire formats (Chat Completions here, Responses in ``responses_adapter``) build a request dict
-and parse into ``ParsedTurn``; everything else in a turn is format-independent.
+Per-endpoint execution (wire formats, transport, busy retry, model health) lives in ``endpoint``.
+The router owns one primary endpoint, at most one extra embedding pool and at most one fallback endpoint.
 """
 from __future__ import annotations
 
-import asyncio
 import base64
 import binascii
-import json
 import logging
 import math
 import struct
-import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
-from types import SimpleNamespace
 from typing import Any, Unpack
 
 from openai import AsyncOpenAI
 
 from nycti.config import Settings
+from nycti.llm.endpoint import (
+    ChatEndpoint,
+    ChatProvider,
+    EndpointConfig,
+    unavailable_error,
+)
 from nycti.llm.provider_policy import (
     ECONOMY_ONLY_FEATURES,
     ProviderCapabilities,
-    ProviderErrorKind,
-    capabilities_for_base_url,
-    classify_provider_error,
-    failover_cooldown_seconds,
-    is_reasoning_model,
-    is_transient_provider_error as is_transient_provider_error,
-    offset_provider_attempts,
-    reasoning_effort_for_feature as _reasoning_effort_for_feature,
-    reasoning_effort_for_model,
-    should_fail_over_chat_model as _should_fail_over_chat_model,
-    should_retry_busy_foreground_chat as _should_retry_busy_foreground_chat,
-    summarize_provider_error as _summarize_provider_error,
 )
-from nycti.llm.quota_execution import TurnOptions, complete_chat_turn_with_quota
-from nycti.llm.responses_adapter import (
-    RESPONSES_OUTPUT_ITEMS_KEY,
-    build_responses_request,
-    parse_responses_turn,
-    should_use_responses_api,
-)
+from nycti.llm.quota_execution import complete_chat_turn_with_quota
 from nycti.llm.token_quota import DailyTokenQuota
-from nycti.llm.tool_calls import LLMToolCall
-from nycti.llm.transport import LLMTransport, OpenAISDKTransport, transport_timing
+from nycti.llm.transport import LLMTransport, OpenAISDKTransport
 from nycti.llm.types import (
-    DEFAULT_PRICING as DEFAULT_PRICING,
     EmbeddingResult,
-    LLMChatTurn as LLMChatTurn,
+    LLMChatTurn,
     LLMProviderAttempt,
-    LLMResult as LLMResult,
-    LLMUsage as LLMUsage,
-    ParsedTurn,
+    LLMUsage,
+    TurnOptions,
     estimate_cost,
 )
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
-_FALLBACK_ROLES = ("chat", "quick", "deep", "daily_token_fallback", "memory", "vision")
 
 
-class OpenAIClient:
-    token_quota: DailyTokenQuota | None = None
-
+class OpenAIClient(ChatProvider):
     def __init__(
         self, settings: Settings, *, token_quota: DailyTokenQuota | None = None,
         transport: LLMTransport | None = None, client_factory: Callable[..., Any] = AsyncOpenAI,
     ) -> None:
         self.settings = settings
         self.token_quota = token_quota
-        self.transport = transport or OpenAISDKTransport()
+        # Composition-root default; endpoints always receive their transport explicitly.
+        transport = transport or OpenAISDKTransport()
         base_url = settings.openai_base_url
         embedding_key = settings.openai_embedding_api_key
         # Pass the official endpoint explicitly so blank OPENAI_BASE_URL cannot become a relative SDK URL.
         chat_url = base_url or DEFAULT_OPENAI_BASE_URL
         embed_url = settings.openai_embedding_base_url or (chat_url if embedding_key is None else DEFAULT_OPENAI_BASE_URL)
         embed_key = embedding_key or settings.openai_api_key
-        self.client = client_factory(api_key=settings.openai_api_key, base_url=chat_url)
-        self.embedding_client = self.client
+        self.primary = ChatEndpoint(
+            client=client_factory(api_key=settings.openai_api_key, base_url=chat_url),
+            transport=transport, base_url=base_url,
+            config=EndpointConfig(
+                openai_chat_model=settings.openai_chat_model,
+                reasoning_effort=settings.openai_reasoning_effort or "",
+                efficiency_reasoning_effort=settings.openai_efficiency_reasoning_effort or "",
+                service_tier=settings.openai_service_tier or None,
+            ),
+        )
+        # Embeddings share the chat pool unless a different key or endpoint is configured.
+        self.embedding_client: Any = self.primary.client
         if (embed_url, embed_key) != (chat_url, settings.openai_api_key):
             self.embedding_client = client_factory(api_key=embed_key, base_url=embed_url)
-        self.provider_capabilities = capabilities_for_base_url(base_url)
-        self._unhealthy_chat_models_until: dict[str, float] = {}
-        self.fallback_client: OpenAIClient | None = None
-        key, url, model = (str(getattr(settings, f"openai_fallback_{name}", "") or "").strip()
-                           for name in ("api_key", "base_url", "chat_model"))
+        self.fallback_client: ChatEndpoint | None = None
+        key, url, model = ((value or "").strip() for value in (
+            settings.openai_fallback_api_key, settings.openai_fallback_base_url, settings.openai_fallback_chat_model,
+        ))
         if key and url and model:
-            fallback_settings = SimpleNamespace(
-                openai_api_key=key, openai_base_url=url, openai_chat_model=model, openai_chat_model_fallbacks=(),
-                openai_embedding_api_key=None, openai_embedding_base_url=None,
+            # Chat-only and unmetered: no embedding pool, no configured effort or service tier, no own fallback.
+            self.fallback_client = ChatEndpoint(
+                client=client_factory(api_key=key, base_url=url), transport=transport, base_url=url,
+                config=EndpointConfig(openai_chat_model=model),
             )
-            self.fallback_client = OpenAIClient(fallback_settings, client_factory=client_factory,  # type: ignore[arg-type]
-                                                transport=self.transport)
+
+    @property
+    def provider_capabilities(self) -> ProviderCapabilities:
+        return self.primary.provider_capabilities
 
     async def close(self) -> None:
         """Release every owned SDK connection pool, even if another pool fails to close."""
         async with AsyncExitStack() as stack:
-            stack.push_async_callback(self.client.close)
-            if self.embedding_client is not self.client:
+            stack.push_async_callback(self.primary.close)
+            if self.embedding_client is not self.primary.client:
                 stack.push_async_callback(self.embedding_client.close)
             if self.fallback_client is not None:
                 stack.push_async_callback(self.fallback_client.close)
 
-    async def complete_chat(
-        self, *, model: str, feature: str, messages: list[dict[str, object]], max_tokens: int, temperature: float,
-        reasoning_effort_override: str | None = None, request_timeout_seconds: float | None = None,
-        request_max_retries: int | None = None,
-    ) -> LLMResult:
-        turn = await self.complete_chat_turn(
-            model=model, feature=feature, messages=messages, max_tokens=max_tokens, temperature=temperature,
-            reasoning_effort_override=reasoning_effort_override,
-            request_timeout_seconds=request_timeout_seconds, request_max_retries=request_max_retries,
-        )
-        return LLMResult(text=turn.text, usage=turn.usage)
-
-    async def create_embedding(self, *, model: str, feature: str, text: str) -> EmbeddingResult:
-        cleaned_text = text.strip()
-        if not cleaned_text:
+    async def create_embedding(self, *, model: str, feature: str, text: str | list[str]) -> EmbeddingResult:
+        texts = [text.strip()] if isinstance(text, str) else [item.strip() for item in text]
+        if not texts or not all(texts):
             raise ValueError("Embedding text must not be blank.")
         # Explicit encoding bypasses the SDK's optional NumPy/OpenBLAS decoder.
         response = await self.embedding_client.embeddings.create(
-            model=model, input=cleaned_text, encoding_format="base64",
+            model=model, input=texts[0] if len(texts) == 1 else texts, encoding_format="base64",
         )
         if not response.data:
             raise ValueError("No embedding data received.")
+        # Compatible providers can return batch rows out of order. Never guess the mapping.
+        rows = response.data
+        if len(rows) != len(texts):
+            raise ValueError("Incomplete embedding batch.")
+        if len(rows) > 1:
+            if any(type(getattr(row, "index", None)) is not int for row in rows):
+                raise ValueError("Missing embedding index.")
+            rows = sorted(rows, key=lambda row: row.index)
+            if any(row.index != i for i, row in enumerate(rows)):
+                raise ValueError("Invalid embedding indices.")
         usage = response.usage
         prompt_tokens = usage.prompt_tokens if usage else 0
         return EmbeddingResult(
-            embedding=_decode_embedding(response.data[0].embedding),
+            embeddings=[_decode_embedding(row.embedding) for row in rows],
             usage=LLMUsage(
                 feature=feature, model=model, prompt_tokens=prompt_tokens, completion_tokens=0,
                 total_tokens=usage.total_tokens if usage else prompt_tokens,
@@ -138,200 +127,55 @@ class OpenAIClient:
             ),
         )
 
-    async def complete_chat_turn(
-        self, *, model: str, feature: str, messages: list[dict[str, object]], max_tokens: int, temperature: float,
-        tools: list[dict[str, object]] | None = None, use_native_tools: bool = True,
-        reasoning_effort_override: str | None = None, request_timeout_seconds: float | None = None,
-        request_max_retries: int | None = None,
-    ) -> LLMChatTurn:
-        # Daily token reservations meter only the official OpenAI endpoint.
+    async def _turn(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
         quota = self.token_quota if self.provider_capabilities.name == "openai" else None
-        return await complete_chat_turn_with_quota(
-            quota=quota, complete=self._complete_unmetered, model=model, feature=feature, messages=messages,
-            max_tokens=max_tokens, temperature=temperature, tools=tools, use_native_tools=use_native_tools,
-            reasoning_effort_override=reasoning_effort_override,
-            request_timeout_seconds=request_timeout_seconds, request_max_retries=request_max_retries,
-        )
+        return await complete_chat_turn_with_quota(quota=quota, complete=self._complete_routed, **options)
 
-    async def _complete_unmetered(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
-        model, feature, messages = options["model"], options["feature"], options["messages"]
-        candidates = self._chat_model_candidates(model, feature=feature)
-        cross_provider = self._can_use_cross_provider_fallback(model=model, feature=feature)
+    async def _complete_routed(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
+        """Primary candidates, then at most one fallback endpoint. One attempt list spans both routes."""
+        model, feature = options["model"], options["feature"]
+        fallback = self.fallback_client if self._can_use_cross_provider_fallback(model=model, feature=feature) else None
         attempts: list[LLMProviderAttempt] = []
-        effort = _reasoning_effort_for_feature(
-            feature=feature,
-            foreground_effort=str(getattr(self.settings, "openai_reasoning_effort", "") or ""),
-            efficiency_effort=str(getattr(self.settings, "openai_efficiency_reasoning_effort", "") or ""),
-            override=options["reasoning_effort_override"],
+        turn = await self.primary.complete_candidates(
+            self._chat_model_candidates(model, feature=feature), attempts, may_continue=fallback is not None,
+            **options,
         )
-        capabilities = self.provider_capabilities
-        for index, candidate in enumerate(candidates):
-            responses = should_use_responses_api(provider_name=capabilities.name, model=candidate)
-            tools = options["tools"] if options["use_native_tools"] and (responses or capabilities.native_tools) else None
-            max_tokens, temperature = options["max_tokens"], options["temperature"]
-            if responses:
-                request = build_responses_request(
-                    model=candidate, messages=messages, max_tokens=max_tokens, temperature=temperature,
-                    reasoning_effort=reasoning_effort_for_model(model=candidate, effort=effort), tools=tools,
-                    service_tier=getattr(self.settings, "openai_service_tier", None) or None,
-                )
-            else:
-                request = _build_chat_completion_request(
-                    model=candidate, messages=_without_responses_output_items(messages), max_tokens=max_tokens,
-                    temperature=temperature, capabilities=capabilities, reasoning_effort=effort,
-                )
-                if tools:
-                    request["tools"] = tools
-            LOGGER.info(
-                "%s attempt feature=%s provider=%s requested_model=%s model=%s candidate=%d/%d "
-                "reasoning_effort=%s tool_count=%d message_count=%d.",
-                "Responses" if responses else "Chat completion", feature, capabilities.label, model, candidate,
-                index + 1, len(candidates), effort or "default", len(tools or []), len(messages),
-            )
-            try:
-                data = await self._request_turn(request, model=candidate, feature=feature, responses=responses,
-                                                attempts=attempts, timeout_seconds=options["request_timeout_seconds"],
-                                                max_retries=options["request_max_retries"])
-            except Exception as exc:
-                kind = classify_provider_error(exc)
-                has_next = index + 1 < len(candidates)
-                fail_over = _should_fail_over_chat_model(kind) and (has_next or cross_provider)
-                if kind == ProviderErrorKind.DEPLOYMENT or fail_over:
-                    self._mark_chat_model_unhealthy(candidate, kind)
-                if not fail_over:
-                    raise
-                if has_next:
-                    LOGGER.warning("Model %s failed; trying %s. error=%s",
-                                   candidate, candidates[index + 1], _summarize_provider_error(exc))
-                continue
-            self._unhealthy_chat_models_until.pop(candidate, None)
-            return data.to_turn(feature=feature, provider=capabilities.name, requested_model=model, attempts=attempts)
-        # All candidates failed with recoverable errors, or are already cooling down.
-        if not cross_provider:
-            raise RuntimeError(f"All configured candidates for chat model {model!r} are temporarily unavailable.")
-        return await self._complete_cross_provider_fallback(options, attempts)
-
-    async def _request_turn(
-        self, request: dict[str, object], *, model: str, feature: str, responses: bool,
-        attempts: list[LLMProviderAttempt], timeout_seconds: float | None, max_retries: int | None,
-    ) -> ParsedTurn:
-        if timeout_seconds is None and max_retries is None:
-            timeout_seconds = self.provider_capabilities.request_timeout_seconds
-            max_retries = self.provider_capabilities.request_max_retries
-        parse = parse_responses_turn if responses else _parse_chat_completion
-        # Only foreground Chat Completions gets a single busy retry. Never strip tools or context.
-        retry = not responses
-
-        def record(status: str, started: float, ended: float, **extra: Any) -> None:
-            attempts.append(LLMProviderAttempt(
-                attempt=len(attempts) + 1, provider=self.provider_capabilities.name, model=model, status=status,
-                latency_ms=round((ended - started) * 1000), native_tools="tools" in request,
-                request_ms=transport_timing(self.transport).request_ms, **extra,
-            ))
-
-        while True:
-            started = time.perf_counter()
-            try:
-                raw = await self.transport.create(client=self.client, request=request, responses=responses,
-                                                  timeout_seconds=timeout_seconds, max_retries=max_retries)
-                parse_started = time.perf_counter()
-                data = parse(raw, requested_model=model)
-            except Exception as exc:
-                _attach_debug_request(exc, request)
-                record("error", started, time.perf_counter(), error=_summarize_provider_error(exc))
-                _attach_attempts(exc, attempts)
-                if retry and _should_retry_busy_foreground_chat(feature, exc):
-                    retry = False
-                    await asyncio.sleep(1.0)
-                    continue
-                raise
-            finished = time.perf_counter()
-            record("ok", started, finished if responses else parse_started,
-                   parse_ms=round((finished - parse_started) * 1000))
-            return data
+        if turn is not None:
+            return turn
+        if fallback is None:
+            raise unavailable_error(model, attempts)
+        # Every primary candidate failed recoverably or is cooling down. The fallback route is never
+        # metered: it is called directly, not back through complete_chat_turn.
+        fallback_model = fallback.chat_model
+        LOGGER.warning("Primary chat provider failed feature=%s; falling back across providers to %s model=%s.",
+                       feature, fallback.provider_capabilities.label, fallback_model)
+        fallback_options = TurnOptions(**options)
+        fallback_options["model"] = fallback_model
+        turn = await fallback.complete_candidates([fallback_model], attempts, may_continue=False, **fallback_options)
+        if turn is None:
+            raise unavailable_error(fallback_model, attempts)
+        turn.usage.requested_model = model
+        return turn
 
     def _chat_model_candidates(self, model: str, *, feature: str = "") -> list[str]:
+        """Router policy only; each endpoint filters its own cooling-down models when it runs them."""
         candidates = [model]
         if (model == self.settings.openai_chat_model and feature not in ECONOMY_ONLY_FEATURES
                 and not (self.token_quota and self.token_quota.is_limited(model))):
-            candidates.extend(getattr(self.settings, "openai_chat_model_fallbacks", ()))
-        return [c for c in dict.fromkeys(c for c in candidates if c) if not self._is_chat_model_unhealthy(c)]
+            candidates.extend(self.settings.openai_chat_model_fallbacks)
+        return list(dict.fromkeys(c for c in candidates if c))
 
     def _can_use_cross_provider_fallback(self, *, model: str, feature: str) -> bool:
         if self.fallback_client is None or feature in ECONOMY_ONLY_FEATURES:
             return False
-        return any(model == getattr(self.settings, f"openai_{role}_model", None) for role in _FALLBACK_ROLES)
-
-    async def _complete_cross_provider_fallback(
-        self, options: TurnOptions, prior: list[LLMProviderAttempt],
-    ) -> LLMChatTurn:
-        fallback = self.fallback_client
-        assert fallback is not None
-        LOGGER.warning("Primary chat provider failed feature=%s; falling back across providers to %s model=%s.",
-                       options["feature"], fallback.provider_capabilities.label, fallback.settings.openai_chat_model)
-        try:
-            turn = await fallback.complete_chat_turn(**{**options, "model": fallback.settings.openai_chat_model})
-        except Exception as exc:
-            later = offset_provider_attempts(getattr(exc, "nycti_provider_attempts", []), offset=len(prior))
-            _attach_attempts(exc, [*prior, *later])
-            raise
-        turn.usage.requested_model = options["model"]
-        turn.usage.attempt += len(prior)
-        turn.provider_attempts = [*prior, *offset_provider_attempts(turn.provider_attempts, offset=len(prior))]
-        return turn
-
-    def _is_chat_model_unhealthy(self, model: str) -> bool:
-        unhealthy_until = self._unhealthy_chat_models_until.get(model)
-        if unhealthy_until is not None and unhealthy_until <= time.monotonic():
-            self._unhealthy_chat_models_until.pop(model, None)
-            return False
-        return unhealthy_until is not None
+        settings = self.settings
+        return model in (
+            settings.openai_chat_model, settings.openai_quick_model, settings.openai_deep_model,
+            settings.openai_daily_token_fallback_model, settings.openai_memory_model, settings.openai_vision_model,
+        )
 
     def is_model_available(self, model: str | None) -> bool:
-        normalized = str(model or "").strip()
-        return bool(normalized) and not self._is_chat_model_unhealthy(normalized)
-
-    def _mark_chat_model_unhealthy(self, model: str, error_kind: ProviderErrorKind = ProviderErrorKind.DEPLOYMENT) -> None:
-        cooldown_seconds = failover_cooldown_seconds(error_kind)
-        if cooldown_seconds > 0:
-            self._unhealthy_chat_models_until[model] = time.monotonic() + cooldown_seconds
-
-
-def _build_chat_completion_request(
-    *, model: str, messages: list[dict[str, object]], max_tokens: int, temperature: float,
-    capabilities: ProviderCapabilities | None = None, reasoning_effort: str = "",
-) -> dict[str, object]:
-    provider = capabilities or capabilities_for_base_url("https://openai-compatible.invalid/v1")
-    effort = reasoning_effort_for_model(model=model, effort=reasoning_effort)
-    token_field = "max_completion_tokens" if provider.name == "openai" and is_reasoning_model(model) else "max_tokens"
-    return {"model": model, "messages": messages, token_field: max_tokens,
-            **({"reasoning_effort": effort} if effort else {"temperature": temperature})}
-
-
-def _parse_chat_completion(completion: Any, *, requested_model: str) -> ParsedTurn:
-    choice = completion.choices[0]
-    message = choice.message
-    content = (message.content or "").strip()
-    tool_calls = [
-        LLMToolCall(id=call.id, name=name, arguments=getattr(function, "arguments", "") or "")
-        for call in message.tool_calls or []
-        if (name := getattr((function := getattr(call, "function", None)), "name", ""))
-    ]
-    usage = completion.usage
-    prompt_tokens = usage.prompt_tokens if usage else 0
-    completion_tokens = usage.completion_tokens if usage else 0
-    return ParsedTurn(
-        text=content, tool_calls=tool_calls, finish_reason=str(getattr(choice, "finish_reason", "") or ""),
-        model=requested_model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-        total_tokens=usage.total_tokens if usage else prompt_tokens + completion_tokens,
-        reasoning_content=(getattr(message, "reasoning_content", None) or "").strip(),
-    )
-
-
-def _without_responses_output_items(messages: list[dict[str, object]]) -> list[dict[str, object]]:
-    if not any(RESPONSES_OUTPUT_ITEMS_KEY in message for message in messages):
-        return messages
-    return [{k: v for k, v in message.items() if k != RESPONSES_OUTPUT_ITEMS_KEY} for message in messages]
+        return self.primary.is_model_available(model)
 
 
 def _decode_embedding(value: object) -> list[float]:
@@ -353,28 +197,3 @@ def _decode_embedding(value: object) -> list[float]:
     if not vector or not all(math.isfinite(item) for item in vector):
         raise ValueError("Embedding must contain finite values and cannot be empty.")
     return vector
-
-
-def _redact_request(value: object) -> object:
-    if isinstance(value, list):
-        return [_redact_request(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): "[encrypted reasoning omitted]" if key == "encrypted_content" else _redact_request(item)
-                for key, item in value.items()}
-    return value
-
-
-def _attach_debug_request(exc: Exception, request: dict[str, object]) -> None:
-    try:
-        exc.nycti_request_json = json.dumps(  # type: ignore[attr-defined]
-            _redact_request(request), ensure_ascii=False, indent=2, sort_keys=True, default=str,
-        )
-    except Exception:
-        return
-
-
-def _attach_attempts(exc: Exception, attempts: list[LLMProviderAttempt]) -> None:
-    try:
-        exc.nycti_provider_attempts = list(attempts)  # type: ignore[attr-defined]
-    except Exception:
-        pass

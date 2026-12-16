@@ -3,16 +3,15 @@ from __future__ import annotations
 import json
 import unittest
 
-from nycti.live_benchmarks import (
+from nycti_benchmarks.contracts import (
     LiveBenchmarkCase,
     LiveBenchmarkChecks,
     LiveBenchmarkExecution,
     LiveBenchmarkMode,
     LiveBenchmarkStatus,
-    evaluate_live_benchmark,
-    load_live_benchmark_manifest,
-    parse_live_benchmark_manifest,
 )
+from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest
+from nycti_benchmarks.manifest import parse_live_benchmark_manifest
 
 PASS = LiveBenchmarkStatus.PASS
 FAIL = LiveBenchmarkStatus.FAIL
@@ -24,22 +23,8 @@ class LiveBenchmarkModeDefaultTests(unittest.TestCase):
             {
                 "version": 1,
                 "mode_defaults": {
-                    "fixtures": {
-                        "metric_max": {
-                            "reply_generation_ms": 30_000,
-                            "agent_model_turn_count": 3,
-                            "agent_total_tokens": 20_000,
-                        },
-                        "metric_equals": {"agent_stop_reason": "final_text"},
-                    },
-                    "canaries": {
-                        "metric_max": {
-                            "reply_generation_ms": 30_000,
-                            "agent_model_turn_count": 4,
-                            "agent_total_tokens": 25_000,
-                        },
-                        "metric_equals": {"agent_stop_reason": "final_text"},
-                    },
+                    "fixtures": _slo_defaults(turns=3, tokens=20_000),
+                    "canaries": _slo_defaults(turns=4, tokens=25_000),
                 },
                 "cases": [
                     {
@@ -100,14 +85,7 @@ class LiveBenchmarkModeDefaultTests(unittest.TestCase):
 
     def test_inherited_slo_is_a_hard_scoring_check(self) -> None:
         case = load_live_benchmark_manifest().get_case("fixture-calculation")
-        baseline = {
-            "routing_called_tools": "calc",
-            "routing_successful_tools": "calc",
-            "agent_tool_call_count": 1,
-            "agent_model_turn_count": 2,
-            "agent_total_tokens": 1_000,
-            "agent_stop_reason": "final_text",
-        }
+        baseline = _grounded_metrics(tool="calc")
         for latency, status in ((2_000, PASS), (30_001, FAIL)):
             with self.subTest(reply_generation_ms=latency):
                 evaluation = evaluate_live_benchmark(
@@ -413,6 +391,17 @@ def _manifest(*, mode_defaults: object | None = None) -> dict[str, object]:
     if mode_defaults is not None:
         payload["mode_defaults"] = mode_defaults
     return payload
+
+
+def _slo_defaults(*, turns: int, tokens: int) -> dict[str, object]:
+    return {
+        "metric_max": {
+            "reply_generation_ms": 30_000,
+            "agent_model_turn_count": turns,
+            "agent_total_tokens": tokens,
+        },
+        "metric_equals": {"agent_stop_reason": "final_text"},
+    }
 
 
 def _canary_metrics(*, tool: str) -> dict[str, int | str]:

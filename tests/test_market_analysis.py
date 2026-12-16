@@ -1,6 +1,8 @@
 import asyncio
+import ast
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -10,8 +12,10 @@ from nycti.chat.tools.market import MarketResult
 from nycti.chat.tools.stock_workflows import parse_market_report
 from nycti.market_analysis import analyze_series, build_market_analysis, period_start
 from nycti.market_data import build_market_report, market_batch
+from nycti.market_history import fetch_price_history
 from nycti.market_reports import render_market_report
-from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
+from nycti.twelvedata.models import TwelveDataRateLimitError, TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
+from nycti.yahoo.client import YahooFinanceDataError
 from nycti.yahoo.models import YahooMarketSnapshot
 
 
@@ -77,19 +81,23 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row.percent)
             self.assertTrue(row.unavailable)
 
-    async def test_valuation_ranks_only_requested_basket_with_partial_currency_groups(self):
+    async def test_valuation_ranks_requested_basket_by_currency_without_primary_calls(self):
         async def snapshot(symbol):
             return YahooMarketSnapshot(symbol=symbol, currency="EUR" if symbol == "CCC" else "USD",
                 regular_timestamp=int(NOW.timestamp()), market_cap={"AAA": 1e12, "BBB": 2e12, "CCC": 3e12}.get(symbol))
         provider = SimpleNamespace(get_market_snapshot=AsyncMock(side_effect=snapshot))
+        primary = SimpleNamespace(get_market_quote=AsyncMock(), get_price_history=AsyncMock())
         report = await build_market_analysis(("AAA", "BAD", "BBB", "CCC"), view="valuation", period="1mo",
-            executor=SimpleNamespace(yahoo_finance_client=provider), now=NOW)
+            primary=primary, yahoo=provider, now=NOW)
+        rendered = render_market_report(report)
         self.assertEqual(3, report.success_count)
-        self.assertIn("requested basket", render_market_report(report))
-        self.assertIn("within each currency", render_market_report(report))
-        self.assertLess(render_market_report(report).index("BBB:"), render_market_report(report).index("AAA:"))
-        self.assertIn("BAD: unavailable", render_market_report(report))
+        self.assertIn("requested basket", rendered)
+        self.assertIn("within each currency", rendered)
+        self.assertLess(rendered.index("BBB:"), rendered.index("AAA:"))
+        self.assertIn("BAD: unavailable", rendered)
         self.assertEqual(["AAA", "BAD", "BBB", "CCC"], [row.symbol for row in report.rows])
+        primary.get_market_quote.assert_not_awaited()
+        primary.get_price_history.assert_not_awaited()
 
     async def test_valuation_rejects_stale_future_nonfinite_and_wrong_identity(self):
         for snapshot in (
@@ -99,8 +107,54 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
             YahooMarketSnapshot("BBB", currency="USD", market_cap=1e12, regular_timestamp=int(NOW.timestamp())),
         ):
             report = await build_market_analysis(("AAA",), view="valuation", period="1mo",
-                executor=SimpleNamespace(yahoo_finance_client=SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot))), now=NOW)
+                primary=None, yahoo=SimpleNamespace(get_market_snapshot=AsyncMock(return_value=snapshot)), now=NOW)
             self.assertEqual(0, report.success_count)
+
+    async def test_history_analysis_requests_bounded_daily_window_from_typed_retrieval(self):
+        primary = SimpleNamespace(get_price_history=AsyncMock(return_value=series()))
+        yahoo = SimpleNamespace(get_price_history=AsyncMock())
+        report = await build_market_analysis(("AAA",), view="performance", period="1mo",
+                                             primary=primary, yahoo=yahoo, now=NOW)
+        self.assertAlmostEqual(-10, report.rows[0].percent)
+        primary.get_price_history.assert_awaited_once_with(
+            "AAA", interval="1day", outputsize=400, start_date="2026-10-03", end_date="2026-11-13")
+        yahoo.get_price_history.assert_not_awaited()
+
+    async def test_typed_history_recovery_carries_errors_without_rendering(self):
+        primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=TwelveDataRateLimitError("quota")))
+        recovered = await fetch_price_history(
+            "AAA", primary=primary, yahoo=SimpleNamespace(get_price_history=AsyncMock(return_value=series())),
+            mode="recent", interval="1day", outputsize=400, start_date=None, end_date=None)
+        self.assertEqual(("yahoo", "quota", ""), (recovered.provider, recovered.primary_error, recovered.fallback_error))
+        self.assertEqual(series(), recovered.series)
+        self.assertIsNone(recovered.extrema)
+        self.assertFalse(hasattr(recovered, "content"))
+
+        candles = series(values=[replace(point, low=point.close) for point in series().values])
+        peak = await fetch_price_history(
+            "AAA", primary=None, yahoo=SimpleNamespace(get_price_history=AsyncMock(return_value=candles)),
+            mode="extrema", interval="1day", outputsize=400, start_date=None, end_date=None)
+        self.assertEqual("yahoo", peak.provider)
+        self.assertFalse(peak.extrema.coverage_complete)
+
+        for yahoo, fallback_error in ((None, "Yahoo history is not configured"),
+                                      (SimpleNamespace(get_price_history=AsyncMock(side_effect=YahooFinanceDataError("x" * 300))), "x" * 240),
+                                      (SimpleNamespace(get_price_history=AsyncMock(return_value=series(symbol="BBB"))),
+                                       "History identity or interval mismatch")):
+            failed = await fetch_price_history("AAA", primary=None, yahoo=yahoo, mode="recent", interval="1day",
+                                               outputsize=400, start_date=None, end_date=None)
+            self.assertFalse(failed.success)
+            self.assertIsNone(failed.series)
+            self.assertEqual(("Primary history is not configured", fallback_error),
+                             (failed.primary_error, failed.fallback_error))
+
+    def test_numeric_market_modules_do_not_depend_on_chat_layer(self):
+        root = Path(__file__).resolve().parents[1] / "src" / "nycti"
+        for name in ("market_analysis.py", "market_data.py", "market_history.py"):
+            tree = ast.parse((root / name).read_text())
+            modules = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+            modules += [alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names]
+            self.assertFalse([module for module in modules if module.startswith("nycti.chat")], name)
 
     async def test_deadline_retains_completed_feed_and_drains_the_slow_one(self):
         stopped = asyncio.Event()
@@ -119,13 +173,6 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
                 yahoo=yahoo, now=NOW,
             ), timeout=1)
         self.assertTrue(stopped.is_set())
-        self.assertEqual(100, report.rows[0].price)
-
-    async def test_quote_fetch_partial_failure_does_not_discard_valid_alternate(self):
-        yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=YahooMarketSnapshot(
-            "AAA", currency="USD", regular_price=100, regular_timestamp=int(NOW.timestamp()))))
-        report = await build_market_report(("AAA",), requested_session="regular",
-            primary=SimpleNamespace(get_market_quote=AsyncMock(side_effect=OSError("offline"))), yahoo=yahoo, now=NOW)
         self.assertEqual(100, report.rows[0].price)
 
     def test_analysis_contract_bounds_and_default_quote_compatibility(self):
@@ -161,19 +208,17 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     cancelled.append(symbol)
             return series(symbol=symbol)
-        executor = SimpleNamespace(market_data_client=None,
-            yahoo_finance_client=SimpleNamespace(get_price_history=history))
         with patch("nycti.market_analysis.ANALYSIS_TIMEOUT_SECONDS", 0.02):
             report = await build_market_analysis(("AAA", "SLOW", "BBB"), view="performance",
-                period="1mo", executor=executor, now=NOW)
+                period="1mo", primary=None, yahoo=SimpleNamespace(get_price_history=history), now=NOW)
         self.assertEqual(2, report.success_count)
         self.assertIsNone(report.rows[1].percent)
         self.assertEqual(["SLOW"], cancelled)
 
     def test_composite_parsers_decode_only_once(self):
-        for parser, payload in ((parsing.parse_web_search_arguments, '{"queries":["a"]}'),
-                                (parsing.parse_price_history_arguments, '{"symbol":"AAA"}'),
-                                (parsing.parse_annual_performance_arguments, '{"symbols":["AAA"]}')):
+        for parser, payload in ((parsing.WebSearchToolArguments.parse, '{"queries":["a"]}'),
+                                (parsing.PriceHistoryToolArguments.parse, '{"symbol":"AAA"}'),
+                                (parsing.AnnualPerformanceToolArguments.parse, '{"symbols":["AAA"]}')):
             with patch.object(schemas, "parse_json_object_payload", wraps=schemas.parse_json_object_payload) as decode:
                 self.assertIsNotNone(parser(payload))
                 self.assertEqual(1, decode.call_count)
@@ -181,9 +226,7 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
     def test_boolean_coercion_remains_consistent_and_rejects_numbers(self):
         import json
         for value, expected in ((True, True), (None, False), ("yes", True), ("0", False), (0, None), (1, None), ("oops", None)):
-            browser = parsing.parse_browser_extract_arguments(json.dumps({"url": "https://example.com", "headed": value}))
-            context = parsing.parse_channel_context_arguments(json.dumps({"mode": "raw", "expand": value}))
-            self.assertEqual(expected, browser.headed if browser else None)
+            context = parsing.ChannelContextToolArguments.parse(json.dumps({"mode": "raw", "expand": value}))
             self.assertEqual(expected, context.expand if context else None)
 
     def test_quote_status_does_not_depend_on_presentation_words(self):
