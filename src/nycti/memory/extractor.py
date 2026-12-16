@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
 from nycti.config import Settings
+from nycti.db.models import Memory
 from nycti.llm.payloads import coerce_json_bool, model_confidence, parse_json_object_payload
 from nycti.llm.types import LLMResult, TextModel
 from nycti.memory.filtering import (
+    PERSONAL_TICKER, SHARED_TICKER, TICKER_SYMBOL_RE,
     ALLOWED_MEMORY_CATEGORIES,
     contains_sensitive_pattern,
     contains_transient_memory_pattern,
@@ -18,12 +21,14 @@ from nycti.memory.filtering import (
     mentions_ticker,
     should_skip_memory_extraction,
 )
-from nycti.memory.visibility import MemoryVisibility
+from nycti.memory.visibility import MemoryVisibility, validate_memory_visibility_context
 from nycti.memory.lifecycle import (
+    MAX_PREDICATE_CHARS,
+    MAX_RELATED_ENTITIES,
     MemoryKind,
     MemoryOperation,
-    normalize_memory_kind,
-    normalize_memory_operation,
+    coerce_enum,
+    new_memory,
     normalize_predicate,
     normalize_related_entities,
     valid_working_ttl,
@@ -31,12 +36,11 @@ from nycti.memory.lifecycle import (
 
 MAX_FACTS_PER_MESSAGE = 3
 MAX_MEMORY_SUMMARY_CHARS = 320
-MAX_MEMORY_VALUE_CHARS = 320
+MAX_STORED_VALUE_CHARS = 180
 MAX_MEMORY_SOURCE_EXCERPT_CHARS = 600
 MAX_MEMORY_TAGS = 8
 MAX_MEMORY_TAG_CHARS = 40
 MAX_CANDIDATES_PER_MESSAGE = 12
-TICKER_SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9]{0,8}(?:[.-][A-Z0-9]{1,4})?")
 CUSTOM_EMOJI_NAME_RE = re.compile(r"[A-Za-z0-9_]{2,32}")
 CUSTOM_EMOJI_TOKEN_RE = re.compile(
     r"<a?:([A-Za-z0-9_]{2,32}):\d+>|:([A-Za-z0-9_]{2,32}):"
@@ -84,60 +88,83 @@ class MemoryCandidate:
     related_entities: tuple[str, ...] = ()
     ttl_days: int | None = None
 
+    def is_sensitive(self) -> bool:
+        metadata = " ".join((self.predicate, *self.tags, *self.related_entities))
+        text = "\n".join((self.summary, self.source_excerpt, self.object_text, metadata))
+        return contains_sensitive_pattern(text) or contains_sensitive_pattern(metadata.replace("_", " "))
+
+    def as_memory(
+        self, now: datetime, *, user_id: int, guild_id: int | None, channel_id: int | None,
+        source_message_id: int | None, visibility: MemoryVisibility | str | None = None,
+    ) -> Memory | None:
+        """Bind the author's scope once. The excerpt is evidence, never a stored field."""
+        default = self.suggested_visibility if guild_id is not None else MemoryVisibility.PRIVATE
+        scope = validate_memory_visibility_context(
+            default if visibility is None else visibility or MemoryVisibility.PRIVATE, guild_id=guild_id,
+        )
+        kind = coerce_enum(MemoryKind, self.memory_kind, MemoryKind.FACT)
+        expires = None
+        if kind is MemoryKind.WORKING and self.operation != MemoryOperation.RETRACT:
+            if not valid_working_ttl(self.ttl_days):
+                return None
+            expires = now + timedelta(days=self.ttl_days)
+        return new_memory(
+            now, user_id=user_id, guild_id=guild_id, channel_id=channel_id, source_message_id=source_message_id,
+            visibility=scope.value, memory_kind=kind.value, category=self.category, confidence=self.confidence,
+            predicate=(self.predicate or "general_fact")[:MAX_PREDICATE_CHARS], summary=self.summary,
+            object_text=(self.object_text or self.summary).strip()[:MAX_STORED_VALUE_CHARS],
+            tags=self.tags, related_entities=list(self.related_entities[:MAX_RELATED_ENTITIES]), expires_at=expires,
+        )
+
 
 def ticker_fact(symbol: str, *, shared: bool) -> tuple[str, str]:
     """Same identity and wording for a legacy import and a new ticker preference."""
-    prefix = "shared_market_report_ticker" if shared else "stock_ticker_interest"
+    prefix = SHARED_TICKER if shared else PERSONAL_TICKER
     summary = f"Include {symbol} in shared market reports" if shared else f"Follows {symbol} as a stock ticker of interest"
-    return normalize_predicate(f"{prefix}_{symbol}", fallback=prefix), summary
+    return normalize_predicate(prefix + symbol, fallback=prefix), summary
 
 
+async def complete_memory(
+    client: TextModel, model: str | None, *, feature: str, system: str, prompt: str, max_tokens: int,
+) -> LLMResult | None:
+    available = getattr(client, "is_model_available", None)
+    if not model or (callable(available) and not available(model)):
+        return None
+    return await client.complete_chat(
+        model=model, feature=feature, max_tokens=max_tokens, temperature=0,
+        request_timeout_seconds=8.0, request_max_retries=0,
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+    )
+
+
+@dataclass(slots=True, repr=False)
 class MemoryExtractor:
-    def __init__(self, settings: Settings, llm_client: TextModel) -> None:
-        self.settings = settings
-        self.llm_client = llm_client
+    settings: Settings
+    llm_client: TextModel
 
     async def extract_many(
-        self,
-        *,
-        current_message: str,
-        recent_context: str,
-        correction_context: bool = False,
-        known_keys: tuple[str, ...] = (),
+        self, *, current_message: str, recent_context: str,
+        correction_context: bool = False, known_keys: tuple[str, ...] = (),
     ) -> tuple[list[MemoryCandidate], LLMResult | None]:
-        skip, reason = should_skip_memory_extraction(
-            current_message,
-            correction_context=correction_context,
-        )
+        skip, reason = should_skip_memory_extraction(current_message, correction_context=correction_context)
         if skip:
             return [], None
-        availability_check = getattr(self.llm_client, "is_model_available", None)
-        if callable(availability_check) and not availability_check(self.settings.openai_memory_model):
-            return [], None
-
         context = "\n".join(line for line in recent_context.splitlines() if not contains_sensitive_pattern(line))[-1200:]
-        result = await self.llm_client.complete_chat(
-            model=self.settings.openai_memory_model,
-            feature="memory_extract",
-            max_tokens=560,
-            temperature=0,
-            request_timeout_seconds=8.0,
-            request_max_retries=0,
-            messages=[
-                {"role": "system", "content": _EXTRACTION_PROMPT},
-                {"role": "user", "content": (
-                    f"Recent context:\n{context or '(none)'}\n\n"
-                    f"Known scope:predicate keys: {', '.join(known_keys) or '(none)'}\n"
-                    f"Local heuristic result: {reason}. Explicit correction context: {'yes' if correction_context else 'no'}.\n"
-                    f"Current message:\n{current_message}"
-                )},
-            ],
+        result = await complete_memory(
+            self.llm_client, self.settings.openai_memory_model, feature="memory_extract",
+            system=_EXTRACTION_PROMPT, max_tokens=560, prompt=(
+                f"Recent context:\n{context or '(none)'}\n\n"
+                f"Known scope:predicate keys: {', '.join(known_keys) or '(none)'}\n"
+                f"Local heuristic result: {reason}. Explicit correction context: {'yes' if correction_context else 'no'}.\n"
+                f"Current message:\n{current_message}"
+            ),
         )
-        candidates = _extract_candidates(
+        if result is None:
+            return [], None
+        return _extract_candidates(
             parse_json_object_payload(result.text), current_message, recent_context,
             correction_context=correction_context, threshold=self.settings.memory_confidence_threshold,
-        )
-        return candidates, result
+        ), result
 
 
 def _extract_candidates(
@@ -220,7 +247,7 @@ def _candidate(
         return None
 
     visibility = _visibility(fact.get("visibility"), category, clause, correction)
-    operation = normalize_memory_operation(fact.get("operation"))
+    operation = coerce_enum(MemoryOperation, str(fact.get("operation")).strip().lower(), MemoryOperation.UPSERT)
     if operation is MemoryOperation.RETRACT and (summary or not has_memory_retraction_signal(clause)):
         return None
     if operation is MemoryOperation.UPSERT and not summary:
@@ -243,7 +270,7 @@ def _candidate(
         summary=summary[:MAX_MEMORY_SUMMARY_CHARS], category=category, confidence=confidence,
         tags=[tag[:MAX_MEMORY_TAG_CHARS] for tag in tags[:MAX_MEMORY_TAGS]],
         source_excerpt=excerpt, suggested_visibility=visibility, memory_kind=kind, operation=operation,
-        predicate=predicate, object_text=" ".join(str(fact.get("value") or summary).split())[:MAX_MEMORY_VALUE_CHARS],
+        predicate=predicate, object_text=" ".join(str(fact.get("value") or summary).split())[:MAX_MEMORY_SUMMARY_CHARS],
         related_entities=normalize_related_entities(fact.get("related_entities")), ttl_days=ttl,
     )
 
@@ -252,7 +279,11 @@ def _fact_lifetime(
     fact: dict[str, object], category: str, visibility: MemoryVisibility, operation: MemoryOperation, temporary: bool,
 ) -> tuple[MemoryKind, int | None] | None:
     """Only explicit temporary writes need a TTL. Retractions target the original kind."""
-    kind = normalize_memory_kind(fact.get("memory_kind"), category=category)
+    kind = coerce_enum(MemoryKind, str(fact.get("memory_kind")).strip().lower(), MemoryKind.FACT)
+    if category == "lore":
+        kind = MemoryKind.LORE
+    elif kind in (MemoryKind.LORE, MemoryKind.SUMMARY):
+        kind = MemoryKind.FACT
     if operation is MemoryOperation.UPSERT:
         if not temporary:
             return (MemoryKind.FACT if kind is MemoryKind.WORKING else kind), None

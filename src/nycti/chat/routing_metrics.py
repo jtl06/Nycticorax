@@ -29,7 +29,9 @@ ROUTING_TELEMETRY_SCHEMA: dict[str, str] = {
 _OVERRIDE_VALUES = {"yes": True, "true": True, "1": True, "no": False, "false": False, "0": False}
 
 
-def record_runtime_routing_metrics(metrics: dict[str, int | str] | None, *, run: AgentRun, answer_text: str) -> dict[str, object]:
+def record_runtime_routing_metrics(
+    metrics: dict[str, int | str] | None, *, run: AgentRun, answer_text: str, latency_ms: int | None = None,
+) -> dict[str, object]:
     if run.answer_plan is None:
         return {}
     plan = run.answer_plan
@@ -61,7 +63,7 @@ def record_runtime_routing_metrics(metrics: dict[str, int | str] | None, *, run:
     counters: dict[str, int | str] = {
         "exposure_miss_count": len(promoted - plan.eligible_tool_names),
         "tool_call_miss_count": int(bool(promoted and promoted.isdisjoint(called))),
-        "latency_ms": run.elapsed_ms(),
+        "latency_ms": run.elapsed_ms() if latency_ms is None else latency_ms,
         "grounding_expected": int(expected),
         "grounding_quality_score": quality,
         "grounding_miss_count": int(expected and quality == 0),

@@ -1,10 +1,4 @@
-"""Memory lifecycle service: opt-in settings, recall, writes and prompt snapshots.
-
-Every method takes the caller's session and only flushes; callers own commit boundaries.
-Provider calls (``generate_*``) never touch a session, and every write re-checks opt-in
-and row state so work planned in one transaction cannot apply stale decisions in another.
-Recall and prompt snapshots re-check every owner's opt-in in SQL on each read.
-"""
+"""Caller-owned transactions. Provider calls never touch a session; writes recheck opt-in."""
 
 from __future__ import annotations
 
@@ -12,27 +6,27 @@ import logging
 import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import Any
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import Memory
-from nycti.llm.types import EmbeddingResult, LLMResult, MemoryModel
+from nycti.llm.types import EmbeddingResult, MemoryModel
 from nycti.memory.consolidation import MemoryConsolidator
 from nycti.memory.extractor import MemoryCandidate, MemoryExtractor
 from nycti.memory.lifecycle import (
-    ACTIVE_MEMORY_STATUS,
+    MAX_RELATED_ENTITIES,
     MemoryKind,
     MemoryOperation,
     MemoryStatus,
     build_memory_retrieval_plan,
-    build_subject_key,
-    coerce_enum,
+    close_memory,
+    invalidate_derivatives,
+    subject_key,
 )
 from nycti.memory.maintenance import stale_memories
 from nycti.memory.profile import MemoryPreferences, MemoryPromptSettings
-from nycti.memory.queries import MemoryAccess, current_values, load_extraction_keys, unexpired
+from nycti.memory.queries import MemoryAccess, current_values, load_extraction_keys, unexpired, write_targets
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.snapshots import MemorySnapshotBlocks, prompt_snapshot
 from nycti.memory.visibility import (
@@ -40,14 +34,6 @@ from nycti.memory.visibility import (
     validate_memory_visibility_context,
 )
 from nycti.memory.watchlists import ActiveMarketWatchlist, resolve_watchlist
-from nycti.memory.writes import (
-    admit_memory_candidate,
-    apply_memory_write,
-    decide_memory_write,
-    invalidate_derivatives,
-    is_sensitive_candidate,
-    load_write_targets,
-)
 from nycti.usage import record_usage
 from nycti.timing import elapsed_ms
 
@@ -62,24 +48,14 @@ def _now() -> datetime:
 
 class MemoryService(MemoryPreferences):
     def __init__(
-        self,
-        extractor: MemoryExtractor,
-        retriever: MemoryRetriever,
-        *,
-        llm_client: MemoryModel,
-        embedding_model: str | None,
+        self, extractor: MemoryExtractor, retriever: MemoryRetriever, *,
+        llm_client: MemoryModel, embedding_model: str | None,
     ) -> None:
         self.consolidation = MemoryConsolidator(getattr(extractor, "settings", None), llm_client)
         self.extractor = extractor
         self.retriever = retriever
         self.llm_client = llm_client
         self.embedding_model = embedding_model
-
-    def _setting(self, name: str, default: Any) -> Any:
-        value = getattr(getattr(self.extractor, "settings", None), name, None)
-        return default if value is None else value
-
-    # -- hybrid recall -------------------------------------------------------------------
 
     async def recall_for_prompt(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, query: str,
@@ -88,28 +64,21 @@ class MemoryService(MemoryPreferences):
         timings: dict[str, int] | None = None, related_user_ids: Iterable[int] = (),
     ) -> tuple[MemorySnapshotBlocks, list[Memory]]:
         """Build the stable profile and query-specific hits from one bounded, authorized read."""
-        settings = await self._enabled_prompt_settings(session, user_id, settings)
-        if settings is None:
+        if await self._prompt_settings_for(session, user_id, settings) is None:
             return MemorySnapshotBlocks(), []
         now = now or _now()
         candidates, matches = await self.retriever.load_ranked(
-            session, MemoryAccess(user_id, guild_id), now=now, query=query.strip() or None,
+            session, MemoryAccess(user_id, guild_id, require_enabled_requester=True),
+            now=now, query=query.strip() or None,
             query_embedding=query_embedding, limit=limit, include_history=include_history,
             related_user_ids=related_user_ids,
         )
-        if matches:
-            await session.flush()
-
-        # Give exact matches precedence. Removing a source also excludes its derived overview.
         started = time.perf_counter()
-        covered = {row.id for row in matches}
-        for row in matches:
-            if row.memory_kind == MemoryKind.SUMMARY:
-                covered.update(row.source_memory_ids or ())
+        config = getattr(self.extractor, "settings", None)
         blocks = prompt_snapshot(
-            [row for row in candidates if row.id not in covered], user_id=user_id, guild_id=guild_id, now=now,
-            user_max_chars=self._setting("memory_user_snapshot_max_chars", 2400),
-            guild_max_chars=self._setting("memory_guild_snapshot_max_chars", 2200),
+            candidates, matches=matches, user_id=user_id, guild_id=guild_id, now=now,
+            user_max_chars=getattr(config, "memory_user_snapshot_max_chars", 2400),
+            guild_max_chars=getattr(config, "memory_guild_snapshot_max_chars", 2200),
         )
         if timings is not None:
             timings["ctx_snapshot_ms"] = elapsed_ms(started)
@@ -135,8 +104,6 @@ class MemoryService(MemoryPreferences):
             query_embedding=query_embedding, limit=limit, include_history=include_history,
             visibility_scopes=visibility_scopes,
         )
-
-    # -- embeddings (optional; lexical recall works without them) -------------------------
 
     async def generate_retrieval_query_embedding(self, *, query: str) -> EmbeddingResult | None:
         return await self._embed(query.strip(), feature="memory_retrieve_embed")
@@ -187,8 +154,6 @@ class MemoryService(MemoryPreferences):
             await session.execute(update(Memory), updates)
         return len(updates)
 
-    # -- writes ----------------------------------------------------------------------------
-
     async def extraction_keys(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, message: str,
     ) -> tuple[str, ...] | None:
@@ -197,40 +162,52 @@ class MemoryService(MemoryPreferences):
             return None
         return await load_extraction_keys(session, user_id=user_id, guild_id=guild_id, message=message, now=_now())
 
-    async def generate_memory_candidates(
-        self, *, current_message: str, recent_context: str, correction_context: bool = False,
-        known_keys: tuple[str, ...] = (),
-    ) -> tuple[list[MemoryCandidate], LLMResult | None]:
-        """Classify one message into one or more independently keyed facts."""
-        return await self.extractor.extract_many(
-            current_message=current_message, recent_context=recent_context,
-            correction_context=correction_context, known_keys=known_keys,
-        )
-
     async def store_memory_candidate(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, channel_id: int | None,
         source_message_id: int | None, candidate: MemoryCandidate,
         visibility: MemoryVisibility | str | None = None, candidate_embedding: list[float] | None = None,
     ) -> Memory | None:
-        """Persist an already classified candidate without external provider calls.
-
-        Sensitivity gate, then the per-write opt-in re-check,
-        then pure admission and policy (``memory.writes``) around a scoped lookup.
-        """
-        if is_sensitive_candidate(candidate) or not await self.is_enabled(session, user_id):
+        """One scoped lookup and one flush, with no provider work in the transaction."""
+        if candidate.is_sensitive() or not await self.is_enabled(session, user_id):
             return None
-        write = admit_memory_candidate(
-            candidate, user_id=user_id, guild_id=guild_id, channel_id=channel_id,
+        now = _now()
+        incoming = candidate.as_memory(
+            now, user_id=user_id, guild_id=guild_id, channel_id=channel_id,
             source_message_id=source_message_id, visibility=visibility,
         )
-        now = _now()
-        if write.kind is MemoryKind.WORKING and write.operation is MemoryOperation.UPSERT and write.expires_at(now) is None:
+        if incoming is None:
             return None
-        current, twin = await load_write_targets(session, write, now=now)
-        return await apply_memory_write(
-            session, write, decide_memory_write(write, current=current, twin=twin), now=now,
-            embedding=candidate_embedding, embedding_model=self.embedding_model,
-        )
+        retract = candidate.operation == MemoryOperation.RETRACT
+        current, twin = await write_targets(session, incoming, now, retract=retract)
+        row = current if current is not None and not retract and _same_value(current, incoming) else twin
+        if current is not None and row is not current:
+            await invalidate_derivatives(session, current, now)
+            close_memory(current, MemoryStatus.RETRACTED if retract else MemoryStatus.SUPERSEDED, now)
+        if retract:
+            if current is None:
+                return None
+            row = current
+        elif row is None:
+            row = incoming
+            row.supersedes_id = current.id if current is not None else None
+            row.embedding, row.embedding_model = candidate_embedding, self.embedding_model
+            session.add(row)
+        else:
+            if row is twin:
+                # Move a same-summary row to its new key, preserving its vector.
+                await invalidate_derivatives(session, row, now)
+                row.subject_key, row.predicate = incoming.subject_key, incoming.predicate
+                row.object_text = incoming.object_text
+                if candidate_embedding and row.embedding is None:
+                    row.embedding, row.embedding_model = candidate_embedding, self.embedding_model
+            elif incoming.summary and row.summary != incoming.summary:
+                await invalidate_derivatives(session, row, now)
+                row.summary = incoming.summary
+                row.embedding = candidate_embedding
+                row.embedding_model = self.embedding_model if candidate_embedding else None
+            _reinforce(row, incoming, now)
+        await session.flush()
+        return row
 
     async def set_memory_visibility(
         self, session: AsyncSession, *, requester_user_id: int, memory_id: int,
@@ -249,13 +226,9 @@ class MemoryService(MemoryPreferences):
             return None  # A derived private overview is not independently shareable.
         await invalidate_derivatives(session, memory, _now())
         memory.visibility = target.value
-        kind = coerce_enum(MemoryKind, memory.memory_kind, MemoryKind.FACT)
         if target is MemoryVisibility.LORE:
-            kind = MemoryKind.LORE
-            memory.memory_kind = kind.value
-        memory.subject_key = build_subject_key(
-            user_id=memory.user_id, guild_id=memory.guild_id, kind=kind, visibility=target.value,
-        )
+            memory.memory_kind = MemoryKind.LORE.value
+        memory.subject_key = subject_key(memory)
         memory.updated_at = _now()
         await session.flush()
         return memory
@@ -273,20 +246,20 @@ class MemoryService(MemoryPreferences):
         await session.flush()
         return True
 
-    # -- typed watchlist ---------------------------------------------------
-
     async def get_active_market_watchlist(
         self, session: AsyncSession, *, user_id: int, guild_id: int | None, now: datetime | None = None,
         settings: MemoryPromptSettings | None = None,
     ) -> ActiveMarketWatchlist:
-        settings = await self._enabled_prompt_settings(session, user_id, settings)
-        if settings is None:
+        current = await self._prompt_settings_for(session, user_id, settings)
+        # An explicit list bypasses the authorized fact query. Refresh both consent and the
+        # basket together so a saved edit or opt-out wins over any earlier prompt snapshot.
+        if current is not None and settings is not None and current.market_watchlist is not None:
+            current = await self._prompt_settings_for(session, user_id, None)
+        if current is None:
             return ActiveMarketWatchlist()
         return await resolve_watchlist(
-            session, user_id=user_id, guild_id=guild_id, explicit=settings.market_watchlist, now=now,
+            session, user_id=user_id, guild_id=guild_id, explicit=current.market_watchlist, now=now,
         )
-
-    # -- retention ---------------------------------------------------------------------------
 
     async def prune_stale_memories(
         self, session: AsyncSession, *, now: datetime, never_retrieved_older_than_days: int,
@@ -294,7 +267,7 @@ class MemoryService(MemoryPreferences):
     ) -> int:
         await session.execute(
             update(Memory)
-            .where(Memory.status == ACTIVE_MEMORY_STATUS, ~unexpired(now))
+            .where(Memory.status == MemoryStatus.ACTIVE, ~unexpired(now))
             .values(status=MemoryStatus.EXPIRED.value, updated_at=now)
         )
         result = await session.execute(delete(Memory).where(stale_memories(
@@ -316,3 +289,23 @@ class MemoryService(MemoryPreferences):
                 f"(confidence {memory.confidence:.2f})"
             )
         return "\n".join(lines)
+
+
+def _same_value(current: Memory, incoming: Memory) -> bool:
+    old = (current.object_text or current.summary).casefold().split()
+    return bool(old and old == (incoming.object_text or incoming.summary).casefold().split())
+
+
+def _reinforce(row: Memory, incoming: Memory, now: datetime) -> None:
+    row.object_text = incoming.object_text or row.object_text
+    row.confidence = min(max(row.confidence, incoming.confidence) + 0.04, 1.0)
+    row.reinforcement_count = max(row.reinforcement_count or 1, 1) + 1
+    row.last_confirmed_at = row.updated_at = now
+    row.source_message_id = incoming.source_message_id or row.source_message_id
+    row.source_excerpt = None
+    if incoming.memory_kind == MemoryKind.WORKING:
+        row.expires_at = incoming.expires_at
+    row.tags = list(dict.fromkeys([*(row.tags or []), *incoming.tags]))[:5]
+    row.related_entities = list(dict.fromkeys(
+        [*(row.related_entities or []), *(incoming.related_entities or [])]
+    ))[:MAX_RELATED_ENTITIES]

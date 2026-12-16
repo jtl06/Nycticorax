@@ -4,12 +4,13 @@ from dataclasses import dataclass
 import re
 
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS, WatchlistError, apply_watchlist_action
 from nycti.market_data import build_market_report
-from nycti.market_reports import render_market_report
+from nycti.market_reports import MarketReceipt, render_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
-from nycti.market_models import MarketAnalysis, MarketReceipt, MarketReport
+from nycti.market_models import MarketAnalysis, MarketReport
 
 WATCHLIST_ACTIONS = ("get", "add", "remove", "replace", "reset")
 MARKET_SESSIONS = ("latest", "regular", "pre", "post", "overnight")
@@ -119,7 +120,7 @@ async def watchlist(runtime, payload: WatchlistArguments, context: RequestScope)
         result = ToolExecutionResult(
             reply, ToolStatus.OK,
             metrics={"watchlist_symbol_count": len(symbols), "watchlist_action": payload.action},
-            direct_reply=reply, terminal=payload.finish,
+            receipt=reply, terminal=payload.finish,
         )
         if payload.action != "get":
             await context.writes.commit(
@@ -141,7 +142,7 @@ async def market_report(runtime, payload: MarketReportArguments, context: Reques
             symbols = watchlist.symbols
     if not symbols:
         reply = "Your watchlist is empty or disabled. Which symbols should I quote?"
-        return ToolExecutionResult(reply, ToolStatus.EMPTY, direct_reply=reply, terminal=payload.finish)
+        return ToolExecutionResult(reply, ToolStatus.EMPTY, receipt=reply, terminal=payload.finish)
     if payload.view != "quotes" and len(symbols) > ANALYSIS_MAX_SYMBOLS:
         return ToolExecutionResult("Analysis supports at most 20 symbols. Select a smaller basket.", ToolStatus.ERROR)
     report: MarketReport | MarketAnalysis
@@ -155,7 +156,6 @@ async def market_report(runtime, payload: MarketReportArguments, context: Reques
             symbols, view=payload.view, period=payload.period,
             primary=runtime.market_data_client, yahoo=runtime.yahoo_finance_client, now=context.as_of,
         )
-    reply = render_market_report(report)
     evidence = render_market_report(report, include_timestamps=True)
     if not report.success_count and payload.view == "quotes":
         evidence += (
@@ -175,8 +175,36 @@ async def market_report(runtime, payload: MarketReportArguments, context: Reques
             **({"stock_quote_symbols": ", ".join(symbols),
                 "stock_quote_success_symbol_count": report.success_count} if payload.view == "quotes" else {}),
         },
-        report=MarketReceipt(report, payload.display if payload.view == "quotes" else "text")
-        if report.success_count else None,
-        direct_reply=reply if report.success_count else "",
+        receipt=MarketReceipt(report, payload.display if payload.view == "quotes" else "text")
+        if report.success_count else "",
         terminal=payload.finish and bool(report.success_count),
     )
+
+
+TOOLS = (
+    spec.ToolSpec(
+        name=spec.WATCHLIST_TOOL_NAME, schedule=spec.Schedule.SETTINGS,
+        handler=watchlist, available=spec.scoped, read_only=False,
+        timeout_seconds=8,
+        description=(
+            "Read or explicitly edit the caller's saved watchlist. Replace sets the exact list (empty clears); "
+            "add/remove edit the effective list; reset restores inherited defaults. Verify named groups before saving. "
+            "Only a successful receipt confirms a save and supersedes older lists. To save and quote, use finish=false "
+            "here then market_report with empty symbols and finish=true."
+        ),
+    ),
+    spec.ToolSpec(
+        name=spec.MARKET_REPORT_TOOL_NAME, schedule=spec.Schedule.AFTER_SETTINGS,
+        handler=market_report, available=spec.prices, read_only=True,
+        timeout_seconds=25, budget_cost_units=4,
+        description=(
+            "Return a complete server-rendered quote report (image by default; text on request). Empty symbols use the "
+            "caller's full saved watchlist, explicit symbols select up to 40. Use latest for casual AH/overnight "
+            "requests; reserve strict sessions for explicit session-only requests. Never relabel the session. "
+            "Performance, drawdown and valuation are text analyses for up to 20 symbols over at most a year. Drawdown "
+            "uses the range high, not ATH. Rank valuation only within the basket and currency, not globally. For "
+            "interpretation use quote and research. Reports include unavailable rows and render automatically; add "
+            "only requested analysis, not duplicate rows."
+        ),
+    ),
+)

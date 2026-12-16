@@ -41,7 +41,7 @@ def register_reminder_commands(bot: Any, *, guild: Any = None) -> None:
     async def forget_reminder(interaction: discord.Interaction, reminder_id: int) -> None:
         if not await require_user(interaction):
             return
-        deleted = await in_transaction(bot, lambda session: bot.services.reminders.delete_reminder(
-            session, user_id=interaction.user.id, reminder_id=reminder_id,
-        ))
+        deleted = await in_transaction(
+            bot, bot.services.reminders.delete_reminder, user_id=interaction.user.id, reminder_id=reminder_id,
+        )
         await respond(interaction, "Reminder deleted." if deleted else "No pending reminder found for that ID.")

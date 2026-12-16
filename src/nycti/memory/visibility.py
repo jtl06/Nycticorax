@@ -46,29 +46,6 @@ def normalize_visibility_scopes(
     return frozenset(normalize_memory_visibility(scope) for scope in visibility_scopes)
 
 
-def can_read_memory(
-    *,
-    visibility: MemoryVisibility | str,
-    owner_user_id: int,
-    memory_guild_id: int | None,
-    requester_user_id: int | None,
-    requester_guild_id: int | None,
-) -> bool:
-    """Fail closed unless the requester (``None`` for a guild-wide view) may read this memory."""
-
-    try:
-        normalized = normalize_memory_visibility(visibility)
-    except ValueError:
-        return False
-    if normalized is MemoryVisibility.PRIVATE:
-        return requester_user_id is not None and owner_user_id == requester_user_id
-    return (
-        normalized in GUILD_VISIBLE_MEMORY_SCOPES
-        and requester_guild_id is not None
-        and memory_guild_id == requester_guild_id
-    )
-
-
 def validate_memory_visibility_context(
     visibility: MemoryVisibility | str,
     *,

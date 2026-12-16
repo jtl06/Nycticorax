@@ -13,6 +13,23 @@ def finite_number(value: object) -> TypeGuard[float | int]:
 
 
 @dataclass(frozen=True)
+class MarketResult:
+    """One symbol's evidence and verified coverage, including failed lookups."""
+
+    content: str
+    status: str = "ok"
+    providers: tuple[str, ...] = ()
+    timestamp_count: int = 0
+    market_state_count: int = 0
+    valuation_count: int = 0
+    warning: str = ""
+
+    @property
+    def success(self) -> bool:
+        return self.status == "ok"
+
+
+@dataclass(frozen=True)
 class QuoteRow:
     symbol: str
     price: float | None = None
@@ -71,15 +88,3 @@ class MarketAnalysis:
     def success_count(self) -> int:
         return sum(row.market_cap is not None if self.view == "valuation" else row.percent is not None
                    for row in self.rows)
-
-
-@dataclass(frozen=True, slots=True)
-class MarketReceipt:
-    """Authoritative result and requested presentation, never reconstructed from model output."""
-
-    report: MarketReport | MarketAnalysis
-    display: str = "text"
-
-    @property
-    def symbols(self) -> tuple[str, ...]:
-        return tuple(row.symbol for row in self.report.rows)

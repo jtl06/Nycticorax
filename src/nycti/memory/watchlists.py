@@ -3,12 +3,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, desc, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import Memory, UserSettings
-from nycti.memory.extractor import TICKER_SYMBOL_RE
-from nycti.memory.queries import current_values
+from nycti.memory.filtering import PERSONAL_TICKER, SHARED_TICKER, TICKER_SYMBOL_RE
+from nycti.memory.queries import MemoryAccess
 from nycti.memory.visibility import MemoryVisibility
 
 MAX_WATCHLIST_SYMBOLS = 40
@@ -33,32 +33,22 @@ async def resolve_watchlist(
 ) -> ActiveMarketWatchlist:
     if explicit is not None:
         return ActiveMarketWatchlist(personal=tuple(explicit))
-    current_time = now or datetime.now(timezone.utc)
-    owned = and_(
-        Memory.user_id == user_id,
-        Memory.visibility == MemoryVisibility.PRIVATE.value,
-        Memory.predicate.like("stock_ticker_interest_%"),
-    )
-    visible = owned if guild_id is None else or_(owned, and_(
-        Memory.guild_id == guild_id,
-        Memory.visibility == MemoryVisibility.GUILD_SHARED.value,
-        Memory.predicate.like("shared_market_report_ticker_%"),
-    ))
-    rows = (await session.execute(
-        current_values(current_time, Memory.user_id, Memory.visibility, Memory.object_text)
-        .where(visible)
-        .order_by(desc(Memory.last_confirmed_at), desc(Memory.updated_at))
-        .limit(MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS)
-    )).all()
+    now = now or datetime.now(timezone.utc)
+    private, shared_scope = MemoryVisibility.PRIVATE, MemoryVisibility.GUILD_SHARED
+    access = MemoryAccess(user_id, guild_id, frozenset({private, shared_scope}), require_enabled_requester=True)
+    stmt = access.current(now, Memory.object_text).where(or_(
+        and_(Memory.visibility == private, Memory.predicate.startswith(PERSONAL_TICKER, autoescape=True)),
+        and_(Memory.visibility == shared_scope, Memory.predicate.startswith(SHARED_TICKER, autoescape=True)),
+    )).order_by(Memory.last_confirmed_at.desc(), Memory.updated_at.desc()).limit(MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS)
     personal: list[str] = []
     shared: list[str] = []
-    for owner_user_id, visibility, object_text in rows:
-        symbol = str(object_text or "").strip().removeprefix("$").upper()
-        if not TICKER_SYMBOL_RE.fullmatch(symbol):
+    for row in await session.execute(stmt):
+        scope = access.visible_scope(row, now)
+        if scope is None:
             continue
-        mine = int(owner_user_id) == user_id and visibility == MemoryVisibility.PRIVATE.value
-        target = personal if mine else shared
-        if symbol not in target:
+        symbol = (row.object_text or "").strip().removeprefix("$").upper()
+        target = personal if scope == private else shared
+        if TICKER_SYMBOL_RE.fullmatch(symbol) and symbol not in target:
             target.append(symbol)
     return ActiveMarketWatchlist(tuple(personal), tuple(shared))
 
@@ -70,8 +60,10 @@ class WatchlistError(ValueError):
 async def apply_watchlist_action(
     session: AsyncSession, *, user_id: int, guild_id: int | None, action: str, symbols: tuple[str, ...],
 ) -> ActiveMarketWatchlist:
-    settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
-    if settings is None or not settings.memory_enabled:
+    settings = await session.scalar(select(UserSettings).where(
+        UserSettings.user_id == user_id, UserSettings.memory_enabled.is_(True),
+    ).execution_options(populate_existing=True))
+    if settings is None:
         raise WatchlistError("Watchlist storage is disabled. Enable memory with /memory enable:true first.")
     if action in {"add", "remove"}:
         # Shared suggestions belong to the guild, never the seed of a saved personal basket.

@@ -27,7 +27,7 @@ def looks_like_raw_tool_dump(text: str) -> bool:
 
 def fallback_text(run: AgentRun) -> str:
     """Only handlers can opt into delivery. A new tool needs no deny-list entry."""
-    if any(o.result.direct_reply or o.result.proposal is not None for o in run.outcomes):
+    if any(o.result.receipt or o.result.proposal is not None for o in run.outcomes):
         return ""  # Delivery adds the server's exact receipts and action cards.
     successful = [o for o in run.outcomes if o.result.status == ToolStatus.OK]
     names = {o.call.name for o in successful}

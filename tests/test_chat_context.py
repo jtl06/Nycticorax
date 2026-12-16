@@ -332,6 +332,80 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(expected <= timings.keys())
         self.assertTrue(all(timings[key] >= 0 for key in expected))
 
+    async def test_mixed_recall_preserves_rank_member_groups_metadata_and_timing_keys(self):
+        def shared(owner, value, **fields):
+            return _memory(
+                "project", value, user_id=owner, guild_id=123, visibility="guild_shared",
+                subject_key=f"guild:123:user:{owner}", **fields,
+            )
+
+        ended = datetime(2026, 7, 10, tzinfo=timezone.utc)
+        hits = [
+            shared(790, "First", predicate="first", related_entities=["hidden"]),
+            _memory("preference", "Mine", user_id=456, visibility="private", status="superseded",
+                    valid_until=ended, predicate="editor", related_entities=["a", "b", "c", "d"]),
+            shared(789, "Second"),
+            _memory("lore", "Server", user_id=790, visibility="lore", memory_kind="lore"),
+            shared(790, "Third", status="retracted", valid_until=ended),
+            shared(791, "General"),
+        ]
+        memory = _MemoryService(own_hits=hits)
+        memory.get_active_market_watchlist = AsyncMock(return_value=SimpleNamespace(
+            personal=(" amd ", "AMD"), shared=("amd", "mu"), symbols=("CUSTOM",),
+        ))
+        timings = {}
+        prepared = await self._prepare(
+            memory, "What do you remember about my setup before?", mentioned_user_ids=[789, 790],
+            timing_metrics=timings,
+        )
+        self.assertEqual(hits, prepared.retrieved_memories)
+        self.assertEqual(
+            "- [private; fact; status=superseded; ended=2026-07-10; key=editor; entities=a,b,c; preference] Mine\n"
+            "- [lore; owner_user_id=790; lore; lore] Server\n"
+            "- [guild_shared; owner_user_id=791; fact; project] General",
+            prepared.memories_block,
+        )
+        self.assertEqual(
+            "- user_id=790 [fact; key=first; project] First\n"
+            "- user_id=790 [fact; status=retracted; project] Third\n"
+            "- user_id=789 [fact; project] Second",
+            prepared.mentioned_user_memories_block,
+        )
+        self.assertEqual(
+            "Default quote basket: AMD, MU\nPersonal: AMD\nShared market-report defaults: AMD, MU",
+            prepared.market_watchlist_block,
+        )
+        self.assertEqual(("CUSTOM",), prepared.market_watchlist_symbols)
+        self.assertEqual([8], memory.own_limits)
+        self.assertEqual({
+            "ctx_member_refs_ms", "ctx_member_alias_ms", "ctx_member_ids_ms", "ctx_related_auth_ms",
+            "ctx_settings_ms", "ctx_tz_ms", "ctx_mem_flag_ms", "ctx_profile_ms", "ctx_watchlist_ms",
+            "ctx_embed_ms", "ctx_embed_wait_ms", "ctx_embed_usage_ms", "ctx_snapshot_ms",
+            "ctx_mem_query_ms", "ctx_prepare_format_ms", "ctx_prepare_ms", "chat_commit_ms",
+            "memory_retrieval_ms",
+        }, set(timings))
+
+    async def test_caller_opt_out_during_prefetch_keeps_usage_but_no_prompt_data(self):
+        memory = _MemoryService()
+        memory.get_active_market_watchlist = AsyncMock()
+
+        async def opt_out(**kwargs):
+            memory.enabled = False
+            return SimpleNamespace(embedding=memory.embedding)
+
+        memory.generate_retrieval_query_embedding = opt_out
+        timings = {}
+        prepared = await self._prepare(memory, _KEYBOARD_PROMPT, timing_metrics=timings)
+        self.assertFalse(prepared.memory_enabled)
+        self.assertEqual((1, 1, []), (memory.settings_calls, memory.embedding_usage_records, memory.own_limits))
+        memory.get_active_market_watchlist.assert_not_awaited()
+        self.assertEqual(("(none)", "(none)", "", (), []), (
+            prepared.personal_profile_block, prepared.memories_block, prepared.memory_snapshot_block,
+            prepared.market_watchlist_symbols, prepared.retrieved_memories,
+        ))
+        self.assertIn("ctx_embed_usage_ms", timings)
+        self.assertTrue({"ctx_watchlist_ms", "ctx_mem_query_ms", "ctx_snapshot_ms"}.isdisjoint(timings))
+
     async def test_prepare_maps_matching_observed_member_to_discord_mention(self) -> None:
         member_a = SimpleNamespace(
             user_id=987, display_name="MemberA", global_name="MemberA.global", username="MemberA_user",

@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+from enum import Enum, auto
 from dataclasses import MISSING, dataclass, field, fields
 from functools import cache
-from typing import Any, Self, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Any, Self, get_args, get_origin, get_type_hints
+from time import perf_counter
 from types import UnionType
 
+from nycti.chat.tool_io import Evidence as Evidence, RequestScope, ToolExecutionResult, ToolStatus
 from nycti.llm.payloads import parse_json_object_payload
+from nycti.timing import elapsed_ms
+
+if TYPE_CHECKING:
+    from nycti.chat.tools.executor import ChatToolExecutor
 
 WEB_SEARCH_TOOL_NAME = "web"
 STOCK_QUOTE_TOOL_NAME = "quote"
@@ -144,3 +153,122 @@ class ToolInput:
             return cls(**{arg.name: arg.decode(data.get(arg.name, MISSING)) for arg in specs})
         except (TypeError, ValueError, OverflowError):
             return None
+
+
+def argument_values(payload: dict[str, object], field: str, plural: str) -> list[str]:
+    # Accept older calls with the singular argument, after any batched values.
+    batch = payload.get(plural)
+    values = [str(item).strip() for item in batch if item is not None] if isinstance(batch, list) else []
+    if single := optional_string(payload, field):
+        values.append(single)
+    return values
+
+
+def optional_string(payload: dict[str, object], field: str) -> str | None:
+    value = payload.get(field)
+    if value is None:
+        return None
+    return str(value).strip() or None
+
+
+def scoped(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return scope.isolated is None and scope.guild_id is not None and scope.channel_id is not None
+
+
+def with_discord(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return scoped(runtime, scope) and runtime.bot is not None
+
+
+def with_message(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    return with_discord(runtime, scope) and scope.source_message_id is not None
+
+
+def prices(runtime: ChatToolExecutor, scope: RequestScope) -> bool:
+    primary = runtime.market_data_client
+    return runtime.yahoo_finance_client is not None or (primary is not None and bool(getattr(primary, "api_key", True)))
+
+
+class Schedule(Enum):
+    INDEPENDENT = auto()
+    SETTINGS = auto()  # Ordered, committed mutations, not action proposals.
+    AFTER_SETTINGS = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    name: str
+    description: str
+    handler: Callable[..., Awaitable[ToolExecutionResult]]
+    available: Callable[[ChatToolExecutor, RequestScope], bool]
+    read_only: bool
+    timeout_seconds: float
+    evidence: Evidence = Evidence.PRIVATE
+    schedule: Schedule = Schedule.INDEPENDENT
+    once_per_run: bool = False
+    budget_cost_units: int = 1
+    min_work_seconds_to_start: float = 0.0
+    fallback: str = "Explain the failed tool result briefly and answer from available context."
+
+
+    metric: str = ""  # Emit matching duration and count for completed calls.
+    counter: str = "count"
+    record_status: bool = False
+    inputs: type[ToolInput] = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Resolve once at registration; schema and dispatch cannot pick different parsers.
+        if self.timeout_seconds <= 0 or self.budget_cost_units < 1 or self.min_work_seconds_to_start < 0:
+            raise ValueError(f"Invalid execution limits for tool {self.name}")
+        if self.read_only and self.schedule is Schedule.SETTINGS:
+            raise ValueError(f"Read-only tool cannot commit settings: {self.name}")
+        inputs = get_type_hints(self.handler)["payload"]
+        if not issubclass(inputs, ToolInput):
+            raise TypeError(f"{self.name} requires a ToolInput payload")
+        if not self.read_only and not inputs.strict_json:
+            raise ValueError(f"Stateful tool must require an exact JSON object: {self.name}")
+        inputs.arguments()
+        object.__setattr__(self, "inputs", inputs)
+
+    @property
+    def parameters(self) -> dict[str, object]:
+        return self.inputs.schema()
+
+    def parse_arguments(self, arguments: str) -> ToolInput | None:
+        return self.inputs.parse(arguments)
+
+    async def invoke(self, runtime: ChatToolExecutor, arguments: str, scope: RequestScope) -> ToolExecutionResult:
+        """Admission, validation and timeout are the same for live and replayed provider calls."""
+        if not self.available(runtime, scope):
+            return ToolExecutionResult(f"`{self.name}` is unavailable for this request.", ToolStatus.ERROR)
+        payload = self.parse_arguments(arguments)
+        if payload is None:
+            return ToolExecutionResult(
+                f"Tool arguments were invalid for `{self.name}`.", ToolStatus.ERROR,
+                metrics={"invalid_tool_arguments_count": 1}, retryable=True,
+            )
+        start = perf_counter()
+        try:
+            result = await asyncio.wait_for(self.handler(runtime, payload, scope), timeout=self.timeout_seconds)
+        except TimeoutError:
+            return ToolExecutionResult(
+                f"{self.name} failed because it exceeded its {self.timeout_seconds:g}s timeout.",
+                ToolStatus.ERROR, metrics={"tool_timeout_count": 1}, retryable=True,
+            )
+        if self.metric:
+            result.metrics[f"{self.metric}_ms"] = elapsed_ms(start)
+            result.metrics.setdefault(f"{self.metric}_{self.counter}", 1)
+            if self.record_status:
+                result.metrics[f"{self.metric}_status"] = result.status.value
+        result.content = result.content.strip()
+        return result
+
+    def openai_schema(self) -> dict[str, object]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+                "strict": True,
+            },
+        }

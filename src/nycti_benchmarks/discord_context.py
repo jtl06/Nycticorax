@@ -216,7 +216,7 @@ async def build_live_benchmark_message_context(
                 prompt="", context_lines=(), image_context_lines=(), reply_text=item.content,
                 metrics={RECEIPTS_KEY: spec.report_receipts_json},
             )
-            fake_bot._response_diagnostic_cache.record(snapshot, bot_message_ids=[item.id])
+            fake_bot.diagnostics.record(snapshot, bot_message_ids=[item.id])
     # Only the adapter crosses from synthetic Discord objects to the real collector.
     collector = MessageContextCollector(bot=cast("discord.Client", fake_bot), channel_context_limit=channel_context_limit)
     timings: dict[str, int] = {}
@@ -313,10 +313,10 @@ class _SyntheticChannel:
 
 class _SyntheticBot:
     def __init__(self, *, channel: _SyntheticChannel, user: Any) -> None:
-        from nycti.feedback import ResponseDiagnosticCache
+        from nycti.feedback import ResponseDiagnostics
 
         self.user = user
-        self._response_diagnostic_cache = ResponseDiagnosticCache()
+        self.diagnostics = ResponseDiagnostics()
         self._channel = channel
         self.cached_messages = list(channel._messages)
 

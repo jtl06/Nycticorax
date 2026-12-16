@@ -22,13 +22,10 @@ from nycti.discord.common import (
 )
 from nycti.discord.invocation import DiscordInvocationPolicy
 from nycti.discord.message_pipeline import handle_discord_message
-from nycti.discord.reply_controls import LABELS, reply_view, report_message
-from nycti.discord.rate_limits import (
-    DISCORD_OUTBOUND_CIRCUIT_BREAKER,
-    try_discord_request,
-)
+from nycti.discord.reply_controls import LABELS, reply_view
+from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
 from nycti.discord.registration import register_bot_commands
-from nycti.feedback import ResponseDiagnosticCache, handle_bad_bot_feedback
+from nycti.feedback import ResponseDiagnostics, report_message
 from nycti.formatting import format_discord_message_link, render_custom_emoji_aliases
 from nycti.message_context import MessageContextCollector
 from nycti.memory.background import BackgroundMemoryWriter
@@ -57,14 +54,13 @@ class NyctiCommandTree(discord.app_commands.CommandTree["NyctiBot"]):
             configured_guild_id=self.client.settings.discord_guild_id,
         ):
             return True
-        if not interaction.response.is_done():
-            request: Callable[[], Awaitable[object]]
+        response = interaction.response
+        if not response.is_done():
             if interaction.type is discord.InteractionType.autocomplete:
-                request = lambda: interaction.response.autocomplete([])  # noqa: E731
+                await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: response.autocomplete([]))
             else:
                 notice = SERVER_ONLY_MESSAGE if interaction.guild_id is None else CONFIGURED_GUILD_ONLY_MESSAGE
-                request = lambda: interaction.response.send_message(notice, ephemeral=True)  # noqa: E731
-            await try_discord_request(request, circuit_breaker=DISCORD_OUTBOUND_CIRCUIT_BREAKER)
+                await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: response.send_message(notice, ephemeral=True))
         return False
 
     async def on_error(
@@ -102,7 +98,10 @@ class NyctiBot(commands.Bot):
         self._memory_debug_enabled_users: set[int] = set()
         self._thinking_enabled_users: set[int] = set()
         self._depth_preferences: dict[int, AnswerProfile] = {}
-        self._response_diagnostic_cache = ResponseDiagnosticCache()
+        self.diagnostics = ResponseDiagnostics(
+            database, persist_snapshots=settings.persist_bad_bot_diagnostics,
+            debug_channel_id=settings.error_debug_channel_id,
+        )
         self._message_context_collector = MessageContextCollector(
             bot=self, channel_context_limit=settings.channel_context_limit,
         )
@@ -183,7 +182,7 @@ class NyctiBot(commands.Bot):
 
     async def _run_reminder_poll_loop(self) -> None:
         async def tick() -> None:
-            self._response_diagnostic_cache.prune(now=datetime.now(timezone.utc))
+            self.diagnostics.prune(now=datetime.now(timezone.utc))
             profiler = getattr(self, "_resource_profiler", None)
             if profiler is not None:
                 profiler.sample_if_due()
@@ -265,11 +264,6 @@ class NyctiBot(commands.Bot):
         except Exception:
             LOGGER.exception("Could not observe emoji reaction in guild %s.", payload.guild_id)
 
-    async def _remember_observed_members(self, message: discord.Message) -> None:
-        if message.guild is None:
-            return
-        await self._remember_member_objects(guild_id=message.guild.id, members=[message.author, *message.mentions])
-
     async def _remember_member_objects(self, *, guild_id: int, members: list[object]) -> None:
         aliases = self.services.members
         if not any(aliases.needs_identity_update(guild_id=guild_id, member=member) for member in members):
@@ -281,16 +275,6 @@ class NyctiBot(commands.Bot):
         except Exception:
             aliases.forget_observed_members(guild_id=guild_id, members=members)
             LOGGER.warning("Failed to retain Discord member identities for guild %s.", guild_id, exc_info=True)
-
-    async def _handle_bad_bot_feedback(self, message: discord.Message) -> bool:
-        return await handle_bad_bot_feedback(
-            self,
-            database=self.database,
-            debug_channel_id=self.settings.error_debug_channel_id,
-            persist_snapshots=bool(getattr(self.settings, "persist_bad_bot_diagnostics", False)),
-            cache=self._response_diagnostic_cache,
-            feedback_message=message,
-        )
 
     async def _demote_response_procedures(self, metrics: dict[str, int | str]) -> int:
         if self.services.procedures is None:
@@ -324,10 +308,7 @@ class NyctiBot(commands.Bot):
                 if sent
                 else "I couldn't capture a `plsfix` diagnostics bundle."
             )
-        await try_discord_request(
-            lambda: message.reply(notice, mention_author=False),
-            circuit_breaker=DISCORD_OUTBOUND_CIRCUIT_BREAKER,
-        )
+        await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: message.reply(notice, mention_author=False))
 
     def emoji_prompt(self, guild_id: int, text: str) -> str:
         guild = self.get_guild(guild_id)

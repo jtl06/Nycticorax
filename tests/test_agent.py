@@ -10,15 +10,15 @@ from nycti.chat.tool_io import RequestScope
 from nycti.agent import AgentRequest
 from nycti.replay import ReplayRequest
 from nycti_benchmarks.discord_context import build_isolated_benchmark_context
-from nycti.chat.tools.market import MarketResult
-from nycti.chat.contracts import AgentStep, StopReason
+from nycti.market_models import MarketResult
+from nycti.chat.contracts import AgentReply, AgentStep, StopReason
 from nycti.chat.run_state import AgentRun
 from nycti.chat.tool_io import ToolStatus
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.llm.responses_adapter import build_responses_request
 from nycti.llm.tool_calls import LLMToolCall
-from nycti.llm.types import LLMChatTurn, LLMUsage
+from nycti.llm.types import LLMChatTurn, LLMResult, LLMUsage
 from nycti.bot import NyctiBot
 from nycti.runtime import Runtime, build_application
 
@@ -52,6 +52,35 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(enabled, bot._background_procedure_learner is not None)
             self.assertIsNotNone(bot.services.memory)
 
+    async def test_learning_uses_the_live_request_only_after_successful_delivery(self):
+        agent, _ = build_application(self.runtime)
+        self.addAsyncCleanup(agent.close)
+        recent = [f"line {n}" for n in range(agent.settings.channel_context_limit)]
+        for status, complete, live, learn in (
+            ("success", True, True, True), ("recovered", True, True, True),
+            ("failed", True, True, False), ("fallback", True, True, False),
+            ("success", False, True, False), ("success", True, False, False),
+        ):
+            with self.subTest(status=status, complete=complete, live=live):
+                request = replace(self.request, include_memories=live, context_lines=["old", *recent])
+                reply = AgentReply("answer", {}, StopReason.FINAL_TEXT, status, correction_context=True)
+                memory, procedures = Mock(), Mock()
+                procedures.schedule_from_reply.return_value = False
+                agent.after_delivery(request, reply, complete=complete, memory=memory, procedures=procedures)
+                if learn:
+                    memory.schedule.assert_called_once_with(
+                        guild_id=2, channel_id=3, user_id=1, source_message_id=4,
+                        current_message=request.prompt, recent_context="\n".join(recent), correction_context=True,
+                    )
+                    procedures.schedule_from_reply.assert_called_once_with(
+                        guild_id=2, channel_id=3, user_id=1, source_message_id=4, request_text=request.prompt, reply=reply,
+                    )
+                    self.assertEqual(reply.metrics, {"procedure_learning_queued": 0})
+                else:
+                    memory.schedule.assert_not_called()
+                    procedures.schedule_from_reply.assert_not_called()
+                    self.assertEqual(reply.metrics, {})
+
     async def test_discord_feedback_receipt_belongs_to_one_run(self):
         bot = NyctiBot(self.runtime)
         self.addAsyncCleanup(bot.close)
@@ -65,7 +94,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         ]
         with (
             patch("nycti.agent.prepare_chat_context", return_value=build_isolated_benchmark_context()),
-            patch("nycti.feedback.record_response_feedback", return_value=SimpleNamespace(found=True, logged=True)) as log,
+            patch("nycti.feedback.ResponseDiagnostics.report", return_value=SimpleNamespace(found=True, logged=True)) as log,
         ):
             first = await bot.agent.respond(self.request)
             second = await bot.agent.respond(self.request)
@@ -196,6 +225,35 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await agent.respond(self.request)
         self.assertTrue(stopped.is_set())
         self.llm.complete_chat_turn.assert_not_awaited()
+
+    async def test_only_separate_vision_uses_a_prepass_and_records_its_usage(self):
+        from sqlalchemy import select
+        from nycti.db.models import UsageEvent
+
+        await self.database.init_models()
+        usage = LLMUsage("vision_context", "fixture-vision", 7, 2, 9, 0.0)
+        self.llm.complete_chat = AsyncMock(return_value=LLMResult("blue chart", usage))
+        self.llm.complete_chat_turn.return_value = _turn("Done.")
+        url = "https://example.invalid/chart.png"
+        request = replace(self.request, image_attachment_urls=[url], image_context_lines=["current chart"])
+        for model in ("fixture", "fixture-vision"):
+            settings = replace(self.settings, openai_vision_model=model)
+            agent, _ = build_application(replace(self.runtime, settings=settings))
+            with patch("nycti.agent.prepare_chat_context", return_value=build_isolated_benchmark_context()):
+                await agent.respond(request)
+            await agent.close()
+            content = self.llm.complete_chat_turn.await_args.kwargs["messages"][1]["content"]
+            self.assertIn("current chart", str(content))
+            if model == "fixture":
+                self.llm.complete_chat.assert_not_awaited()
+                self.assertEqual(content[1]["image_url"]["url"], url)
+            else:
+                self.llm.complete_chat.assert_awaited_once()
+                self.assertIn("blue chart", content)
+                self.assertNotIn(url, content)
+        async with self.database.session() as session:
+            event = (await session.scalars(select(UsageEvent).where(UsageEvent.feature == "vision_context"))).one()
+            self.assertEqual((event.guild_id, event.channel_id, event.user_id, event.total_tokens), (2, 3, 1, 9))
 
     async def test_quote_coverage_counts_instruments_not_sessions_or_other_batches(self):
         agent, _ = build_application(self.runtime)

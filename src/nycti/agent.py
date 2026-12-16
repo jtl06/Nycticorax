@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import time
+from typing import TYPE_CHECKING
 
 from nycti.chat.context import (
     ChatContextBuilder, PreparedChatContext, required_watchlist_symbols_for_request,
@@ -13,10 +14,9 @@ from nycti.chat.context import (
 from nycti.chat.context_session import prepare_chat_context
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
-from nycti.chat.contracts import AgentReply, AnswerProfile, EvidenceMode
+from nycti.chat.contracts import AgentReply, AnswerProfile, EvidenceMode, StopReason
 from nycti.chat.tool_io import IsolatedUserData, RequestScope, WriteReceipts
 from nycti.chat.tool_runner import ToolRunner
-from nycti.chat.tools.schemas import GET_CHANNEL_CONTEXT_TOOL_NAME
 from nycti.config import Settings
 from nycti.db.session import Database
 from nycti.formatting import (
@@ -29,6 +29,10 @@ from nycti.replay import ReplayRequest
 from nycti.timing import elapsed_ms
 from nycti.usage import record_usage
 from nycti.vision import VisionContextService
+
+if TYPE_CHECKING:
+    from nycti.memory.background import BackgroundMemoryWriter
+    from nycti.procedures import BackgroundProcedureLearner
 
 
 @dataclass(frozen=True, slots=True, repr=False, kw_only=True)
@@ -53,6 +57,26 @@ class AgentRequest:
     progress: ResponseProgressReporter | None = None
     writes: WriteReceipts = field(default_factory=WriteReceipts, compare=False)
 
+    def scope(self) -> RequestScope:
+        return RequestScope(
+            guild_id=self.guild_id, channel_id=self.channel_id, user_id=self.user_id,
+            source_message_id=self.source_message_id, writes=self.writes,
+            isolated=None if self.include_memories else IsolatedUserData(),
+        )
+
+    def message_ids(self) -> dict[str, int]:
+        if self.guild_id is None or self.channel_id is None or self.source_message_id is None:
+            raise ValueError("A delivered message requires a guild, channel and source message.")
+        return dict(guild_id=self.guild_id, channel_id=self.channel_id, user_id=self.user_id,
+                    source_message_id=self.source_message_id)
+
+    def recent_context(self, limit: int) -> str:
+        return "\n".join(self.context_lines[-limit:])
+
+    def failed_reply(self) -> AgentReply:
+        text = self.writes.interrupted("I couldn't finish that request. Try again in a moment.")
+        return AgentReply(text, {"agent_final_status": "failed"}, StopReason.PROVIDER_ERROR, "failed")
+
 
 @dataclass(slots=True, kw_only=True, repr=False)
 class Agent:
@@ -74,22 +98,17 @@ class Agent:
 
     async def respond(self, request: AgentRequest | ReplayRequest) -> AgentReply:
         started = time.perf_counter()
+        scope = request.scope()
         if isinstance(request, ReplayRequest):
             replay = request
-            scope = replay.scope()
             request = AgentRequest(
                 prompt=replay.prompt, user_id=scope.user_id, user_name=replay.actor, user_global_name=replay.actor,
                 context_lines=list(replay.lines), image_attachment_urls=list(replay.image_attachment_urls),
                 image_context_lines=list(replay.image_context_lines), request_started_at=replay.request_started_at,
-                include_memories=False,
+                include_memories=False, writes=scope.writes,
             )
         else:
             replay = None
-            scope = RequestScope(
-                guild_id=request.guild_id, channel_id=request.channel_id, user_id=request.user_id,
-                source_message_id=request.source_message_id, writes=request.writes,
-                isolated=None if request.include_memories else IsolatedUserData(),
-            )
         model = self.settings.openai_chat_model
         metrics: dict[str, int | str] = {
             "chat_model": model, "active_chat_model": model,
@@ -97,12 +116,10 @@ class Agent:
             "vision_model": self.settings.openai_vision_model or "(none)",
             "image_attachment_count": len(request.image_attachment_urls),
         }
-        recent = "\n".join(request.context_lines[-self.settings.channel_context_limit:]) or "(no recent context)"
-        context, analysis = await self._prepare(request, recent, metrics, replay.prepared if replay else None)
-        messages = await self._messages(request, recent, context, analysis, metrics)
+        recent = request.recent_context(self.settings.channel_context_limit) or "(no recent context)"
+        context, messages = await self._prepare(request, recent, metrics, replay.prepared if replay else None)
         conversation = Conversation(
-            chat_model=model, messages=messages,
-            scope=scope,
+            chat_model=model, messages=messages, scope=scope,
             request_text=request.prompt, request_context_text=recent,
             market_watchlist_symbols=context.market_watchlist_symbols,
             required_quote_symbols=required_watchlist_symbols_for_request(
@@ -116,30 +133,47 @@ class Agent:
             conversation, metrics=metrics, progress=request.progress,
             tool_runner=replay.tools if replay else None,
         )
-        text = strip_think_blocks(reply.text) or "I didn't get enough signal there. Try asking again with a little more detail."
-        if request.show_think_enabled and reasoning:
-            if block := format_thinking_block(reasoning):
-                text = append_debug_block(text, block, limit=None)
+        text = strip_think_blocks(reply.answer)
+        if not text and not reply.receipts:
+            text = "I didn't get enough signal there. Try asking again with a little more detail."
+        if request.show_think_enabled and (block := format_thinking_block(reasoning)):
+            text = append_debug_block(text, block, limit=None)
         if request.collect_memory_debug:
             text = append_debug_block(text, self._memory_debug(context), limit=None)
         metrics["reply_generation_ms"] = elapsed_ms(started)
-        return replace(reply, text=text, procedure_ids=context.procedure_memory_ids)
+        return replace(reply, answer=text, procedure_ids=context.procedure_memory_ids)
 
-    def _direct_images(self, request: AgentRequest, analysis: str) -> bool:
-        return should_include_images_in_chat_request(
-            request.image_attachment_urls, vision_model=self.settings.openai_vision_model,
-            vision_context_block=analysis, chat_model=self.settings.openai_chat_model,
+    def after_delivery(
+        self, request: AgentRequest, reply: AgentReply, *, complete: bool,
+        memory: BackgroundMemoryWriter, procedures: BackgroundProcedureLearner | None,
+    ) -> None:
+        """Only a delivered live answer can feed learning. Procedures apply stricter checks."""
+        if not complete or not request.include_memories or reply.status not in {"success", "recovered"}:
+            return
+        ids = request.message_ids()
+        memory.schedule(
+            **ids, current_message=request.prompt,
+            recent_context=request.recent_context(self.settings.channel_context_limit),
+            correction_context=reply.correction_context,
         )
+        queued = procedures is not None and procedures.schedule_from_reply(
+            **ids, request_text=request.prompt, reply=reply,
+        )
+        if reply.metrics is not None:
+            reply.metrics["procedure_learning_queued"] = int(queued)
 
     async def _prepare(
         self, request: AgentRequest, recent: str, metrics: dict[str, int | str], prepared: PreparedChatContext | None,
-    ) -> tuple[PreparedChatContext, str]:
+    ) -> tuple[PreparedChatContext, list[dict[str, object]]]:
+        urls, settings = request.image_attachment_urls, self.settings
         analysis = NO_IMAGE_ANALYSIS
+        direct = should_include_images_in_chat_request(
+            urls, vision_model=settings.openai_vision_model, vision_context_block=analysis, chat_model=settings.openai_chat_model,
+        )
         task = None
-        if request.image_attachment_urls and self.settings.openai_vision_model and not self._direct_images(request, analysis):
+        if urls and settings.openai_vision_model and not direct:
             task = asyncio.create_task(self.vision.build_context(
-                prompt=request.prompt, image_attachment_urls=request.image_attachment_urls,
-                image_context_lines=request.image_context_lines,
+                prompt=request.prompt, image_attachment_urls=urls, image_context_lines=request.image_context_lines,
             ))
         try:
             if prepared is not None:
@@ -171,29 +205,31 @@ class Agent:
                     await record_usage(session, usage=result.usage, guild_id=request.guild_id,
                                        channel_id=request.channel_id, user_id=request.user_id)
                     await session.commit()
-        return context, analysis
+        prompt = self._prompt(request, recent, context, analysis, metrics)
+        content: object = prompt
+        if direct:
+            inputs = await self.vision.prepare_image_inputs_for_model(model=settings.openai_chat_model, image_urls=urls)
+            content = build_multimodal_user_content(prompt, inputs)
+        return context, [{"role": "system", "content": get_system_prompt()}, {"role": "user", "content": content}]
 
-    async def _messages(
+    def _prompt(
         self, request: AgentRequest, recent: str, context: PreparedChatContext,
         analysis: str, metrics: dict[str, int | str],
-    ) -> list[dict[str, object]]:
+    ) -> str:
         started = time.perf_counter()
-        images = "(no included images)"
+        owner = emoji = images = ""
         if request.image_attachment_urls:
             images = "\n".join(request.image_context_lines) or "(included image)"
-        emoji = ""
-        if self.emoji_prompt and request.guild_id:
-            emoji = self.emoji_prompt(request.guild_id, f"{request.prompt}\n{recent}")
+        if request.guild_id:
+            if request.user_id == self.settings.discord_admin_user_id:
+                owner = f"Current user is the configured bot owner/admin (Discord user ID {request.user_id})."
+            if self.emoji_prompt:
+                emoji = self.emoji_prompt(request.guild_id, f"{request.prompt}\n{recent}")
         prompt = build_user_prompt(
             context,
             user_name=request.user_name, user_id=request.user_id, user_global_name=request.user_global_name,
-            owner_context=self._owner_context(request.user_id) if request.guild_id else "",
-            prompt=request.prompt, context_block=recent,
-            extended_context_block="" if request.source_message_id is None else (
-                f"(not requested yet; use `{GET_CHANNEL_CONTEXT_TOOL_NAME}` if older Discord context is needed)"
-            ),
-            image_context_block=images, vision_context_block=analysis,
-            emoji_block=emoji,
+            prompt=request.prompt, context_block=recent, owner_context=owner,
+            image_context_block=images, vision_context_block=analysis, emoji_block=emoji,
         )
         metrics.update(
             ctx_prompt_ms=elapsed_ms(started), memory_snapshot_chars=len(context.memory_snapshot_block),
@@ -202,13 +238,7 @@ class Agent:
             procedure_memory_ids=", ".join(map(str, context.procedure_memory_ids)),
             procedure_memory_chars=len(context.procedure_memory_block),
         )
-        content: object = prompt
-        if self._direct_images(request, analysis):
-            inputs = await self.vision.prepare_image_inputs_for_model(
-                model=self.settings.openai_chat_model, image_urls=request.image_attachment_urls,
-            )
-            content = build_multimodal_user_content(prompt, inputs)
-        return [{"role": "system", "content": get_system_prompt()}, {"role": "user", "content": content}]
+        return prompt
 
     def _memory_debug(self, context: PreparedChatContext) -> str:
         settings = self.settings
@@ -223,9 +253,3 @@ class Agent:
             ),
             memories=context.retrieved_memories,
         )
-
-    def _owner_context(self, user_id: int) -> str:
-        owner_id = self.settings.discord_admin_user_id
-        if user_id == owner_id:
-            return f"Current user is the configured bot owner/admin (Discord user ID {owner_id})."
-        return ""

@@ -71,8 +71,8 @@ class ToolSessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_receipts_must_match_the_exact_call_unambiguously(self):
         call = LLMToolCall("report", "market_report", '{"symbols":["AMD"]}')
-        valid = tool_outcome(call.id, call.name, call.arguments, ToolStatus.OK, "evidence", direct_reply="AMD", terminal=True)
-        wrong = tool_outcome(call.id, call.name, '{"symbols":["MU"]}', ToolStatus.OK, "private", direct_reply="MU", terminal=True)
+        valid = tool_outcome(call.id, call.name, call.arguments, ToolStatus.OK, "evidence", receipt="AMD", terminal=True)
+        wrong = tool_outcome(call.id, call.name, '{"symbols":["MU"]}', ToolStatus.OK, "private", receipt="MU", terminal=True)
         for receipts in ([wrong], [valid, wrong], [valid, valid]):
             with self.subTest(receipts=receipts):
                 run = AgentRun(messages=[], metrics={}, answer_plan=AnswerPlan(

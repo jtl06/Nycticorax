@@ -6,7 +6,7 @@ import unittest
 
 from nycti.chat.tool_io import ToolStatus
 from nycti.chat.tools.memory import memory_search
-from nycti.chat.tools.parsing import MemorySearchToolArguments
+from nycti.chat.tools.memory import MemorySearchToolArguments
 
 
 class MemorySearchParsingTests(unittest.TestCase):

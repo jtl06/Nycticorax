@@ -8,7 +8,7 @@ never break replies.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 import logging
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -46,12 +46,11 @@ class ResponseDiagnosticSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
-class FeedbackArchiveEntry:
+class FeedbackEvent:
     feedback_message_id: int
     feedback_message_url: str
     feedback_user_id: int
     feedback_text: str
-    bundle: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,8 +73,7 @@ async def persist_response_diagnostic_snapshot(
         source_id = snapshot.source_message_id
         await prune_expired_response_diagnostics(session, now=snapshot.captured_at)
         await session.execute(delete(Message).where(Message.source_message_id == source_id))
-        await _upsert(session, Snapshot, source_id,
-                      {"source_message_id": source_id, **redacted_snapshot_payload(snapshot)})
+        await session.merge(Snapshot(source_message_id=source_id, **redacted_snapshot_payload(snapshot)))
         await session.flush()
         session.add_all(
             Message(bot_message_id=message_id, source_message_id=source_id)
@@ -169,27 +167,20 @@ async def archive_feedback(
     database: Database,
     *,
     snapshot: ResponseDiagnosticSnapshot,
-    entry: FeedbackArchiveEntry,
+    event: FeedbackEvent,
+    bundle: str,
 ) -> bool:
     """Keep redacted feedback after its source snapshot expires, once per reviewed response."""
 
     async def archive(session) -> bool:
         existing = await session.scalar(_archived_feedback_query(snapshot))
-        if existing is None or existing == entry.feedback_message_id:
-            await _upsert(session, BadBotFeedbackRecord, entry.feedback_message_id, {
-                "feedback_message_id": entry.feedback_message_id,
-                **_redact_fields({
-                    "source_message_id": snapshot.source_message_id,
-                    "guild_id": snapshot.guild_id,
-                    "channel_id": snapshot.channel_id,
-                    "source_user_id": snapshot.source_user_id,
-                    "feedback_user_id": entry.feedback_user_id,
-                    "source_message_url": snapshot.source_message_url,
-                    "feedback_message_url": entry.feedback_message_url,
-                    "feedback_text": entry.feedback_text,
-                    "bundle": entry.bundle,
-                }),
+        if existing is None or existing == event.feedback_message_id:
+            values = _redact_fields({
+                **asdict(event), "bundle": bundle, "source_message_id": snapshot.source_message_id,
+                "guild_id": snapshot.guild_id, "channel_id": snapshot.channel_id,
+                "source_user_id": snapshot.source_user_id, "source_message_url": snapshot.source_message_url,
             })
+            await session.merge(BadBotFeedbackRecord(**values))
             await session.commit()
         return True
 
@@ -238,15 +229,6 @@ async def _in_session(
     except Exception:
         LOGGER.warning(failure, exc_info=True)
         return default
-
-
-async def _upsert(session: Any, model: Any, key: int, values: dict[str, object]) -> None:
-    row = await session.get(model, key)
-    if row is None:
-        session.add(model(**values))
-        return
-    for name, value in values.items():
-        setattr(row, name, value)
 
 
 def redacted_snapshot_payload(snapshot: ResponseDiagnosticSnapshot) -> dict[str, object]:

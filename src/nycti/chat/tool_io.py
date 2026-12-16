@@ -5,14 +5,23 @@ import asyncio
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
+from enum import Enum, StrEnum, auto
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from nycti.chat.action_confirmation import ActionProposal
     from nycti.llm.tool_calls import LLMToolCall
-    from nycti.llm.types import LLMUsage
-    from nycti.market_models import MarketReceipt
+    from nycti.llm.types import LLMResult, LLMUsage, TextModel
+    from nycti.market_models import MarketResult
+    from nycti.market_reports import MarketReceipt
+
+
+class Evidence(Enum):
+    PRIVATE = auto()  # No URL harvesting or public buttons.
+    NONE = auto()
+    SOURCE = auto()
+    PUBLIC = auto()
+    IMAGE = auto()
 
 
 class ToolStatus(StrEnum):
@@ -28,12 +37,16 @@ class ToolExecutionResult:
     metrics: dict[str, int | str] = field(default_factory=dict)
     provenance: tuple[str, ...] = ()
     retryable: bool = False
-    direct_reply: str = ""
+    receipt: str | MarketReceipt = ""
     terminal: bool = False
-    report: MarketReceipt | None = None
     feedback_logged: bool = False
     proposal: ActionProposal | None = None
     fallback_reply: str = ""  # Optional user-facing copy; content is for the model only.
+    market: dict[str, MarketResult] = field(default_factory=dict, repr=False)
+
+    @property
+    def direct_reply(self) -> str:
+        return self.receipt if isinstance(self.receipt, str) else self.receipt.text
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +55,7 @@ class ToolOutcome:
     call: LLMToolCall
     result: ToolExecutionResult
     latency_ms: int = 0
+    evidence: Evidence = Evidence.PRIVATE
 
     def model_content(self) -> str:
         return self.result.content.strip() or f"{self.call.name} returned no usable result."
@@ -61,7 +75,7 @@ class WriteReceipts:
     ) -> None:
         # A database worker may already be committing when /cancel arrives. Only
         # settle the in-flight commit; never shield a new edit or the whole batch.
-        self.latest = ToolExecutionResult(unverified, ToolStatus.ERROR, direct_reply=unverified, terminal=True)
+        self.latest = ToolExecutionResult(unverified, ToolStatus.ERROR, receipt=unverified, terminal=True)
         task = asyncio.create_task(operation)
         try:
             await asyncio.shield(task)
@@ -100,3 +114,17 @@ class RequestScope:
     # Nested calls must be accounted even if the outer tool is cancelled before returning a receipt.
     usage_records: list[LLMUsage] = field(default_factory=list, repr=False, compare=False)
     work_deadline: float | None = field(default=None, repr=False, compare=False)
+
+    async def summarize(
+        self, client: TextModel, model: str, *, feature: str, system: str, prompt: str,
+    ) -> LLMResult | None:
+        """Charge nested usage as soon as it returns. None means use the bounded raw evidence."""
+        available = getattr(client, "is_model_available", None)
+        if callable(available) and not available(model):
+            return None
+        result = await client.complete_chat(
+            model=model, feature=feature, max_tokens=500, temperature=0.2,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        )
+        self.usage_records.append(result.usage)
+        return result

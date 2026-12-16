@@ -3,7 +3,7 @@ import unittest
 from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import discord
 
@@ -17,7 +17,7 @@ from nycti.replay import BENCHMARK_USER_ID, ReplayRequest
 from nycti_benchmarks.discord_context import build_isolated_benchmark_context
 from nycti.chat.contracts import AgentReply, AnswerProfile, EvidenceMode, StopReason
 from nycti.chat.run_state import AgentRun
-from nycti.chat.tool_io import ToolStatus
+from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
 from nycti.discord.core import (
     format_runtime_preference_status,
     register_core_commands,
@@ -56,7 +56,7 @@ from nycti.discord.message_pipeline import select_human_mentioned_user_ids
 from nycti.discord.progress import _send_typing_while_pending, _try_send_typing_once
 from nycti.discord.rate_limits import DiscordRateLimitCircuitBreaker
 from nycti.error_debug import format_error_debug_message, send_error_debug_message
-from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
+from nycti.feedback import ResponseDiagnostics, ResponseDiagnosticSnapshot
 from nycti.procedures import BackgroundProcedureLearner
 
 
@@ -112,19 +112,29 @@ def _command_tree():
 
 
 def _pipeline_bot(reason=None, **extra):
-    return SimpleNamespace(
-        settings=SimpleNamespace(discord_guild_id=123, discord_invocation_name="nycti", channel_context_limit=10),
-        user=SimpleNamespace(id=9),
-        _remember_observed_members=AsyncMock(),
+    fields = dict(
+        settings=SimpleNamespace(discord_guild_id=123, discord_invocation_name="nycti", channel_context_limit=10,
+                                 error_debug_channel_id=99, persist_bad_bot_diagnostics=False),
+        user=SimpleNamespace(id=9), database=SimpleNamespace(),
+        _remember_member_objects=AsyncMock(), _emoji_learner=Mock(),
+        emoji_catalog=SimpleNamespace(observe=AsyncMock(), replacements=Mock(return_value={})),
         _invocation_policy=SimpleNamespace(reason_for=AsyncMock(return_value=reason)),
-        **extra,
+        _active_requests=ActiveRequestRegistry(), _latency_debug_enabled_users=set(),
+        _memory_debug_enabled_users=set(), _thinking_enabled_users=set(), _depth_preferences={},
+        _message_context_collector=SimpleNamespace(build_message_context_with_members=AsyncMock(
+            return_value=(["recent context"], [], [], []))),
+        _render_discord_emojis=Mock(side_effect=lambda text, _guild: text),
+        _background_memory_writer=Mock(), _background_procedure_learner=Mock(),
     )
+    fields.update(extra)
+    fields["diagnostics"] = ResponseDiagnostics(fields["database"], debug_channel_id=99)
+    return SimpleNamespace(**fields)
 
 
 def _pipeline_message(**overrides):
     fields = dict(
-        id=44, content="hello", author=SimpleNamespace(bot=False, id=7),
-        guild=SimpleNamespace(id=123), channel=SimpleNamespace(id=55),
+        id=44, content="hello", author=SimpleNamespace(bot=False, id=7, display_name="User", global_name=None, name="user"),
+        guild=SimpleNamespace(id=123), channel=SimpleNamespace(id=55), mentions=[],
     )
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -154,12 +164,10 @@ def _plsfix_bot(admin_id):
 
 
 def _feedback_bot(*, with_snapshot: bool):
-    bot = object.__new__(NyctiBot)
-    bot._response_diagnostic_cache = ResponseDiagnosticCache()
-    bot.database = SimpleNamespace()
-    bot.settings = SimpleNamespace(error_debug_channel_id=99)
+    bot = _pipeline_bot(InvocationReason.REPLY)
+    bot.settings.discord_guild_id = 1
     if with_snapshot:
-        bot._response_diagnostic_cache.record(
+        bot.diagnostics.record(
             ResponseDiagnosticSnapshot(
                 captured_at=datetime.now(timezone.utc), guild_id=1, channel_id=2, source_message_id=3,
                 source_message_url="https://discord.com/channels/1/2/3", source_user_id=4, prompt="request",
@@ -365,15 +373,18 @@ class BotUtilitiesTests(unittest.TestCase):
 
     def test_message_handling_ignores_other_guilds_when_configured(self) -> None:
         bot = _pipeline_bot()
-        message = _pipeline_message(guild=SimpleNamespace(id=999))
+        message = _pipeline_message(guild=SimpleNamespace(id=999), mentions=[SimpleNamespace(id=42)])
 
         asyncio.run(NyctiBot.on_message(bot, message))
         bot._invocation_policy.reason_for.assert_not_awaited()
-        bot._remember_observed_members.assert_not_awaited()
+        bot._remember_member_objects.assert_not_awaited()
+        bot.emoji_catalog.observe.assert_not_awaited()
 
         message.guild.id = 123
         asyncio.run(NyctiBot.on_message(bot, message))
-        bot._remember_observed_members.assert_awaited_once_with(message)
+        bot._remember_member_objects.assert_awaited_once_with(guild_id=123, members=[message.author, *message.mentions])
+        bot.emoji_catalog.observe.assert_awaited_once_with(123, message.content)
+        bot._emoji_learner.schedule.assert_called_once_with(message)
         bot._invocation_policy.reason_for.assert_awaited_once_with(message, bot_user=bot.user)
 
     def test_message_cooldown_skips_member_writes_and_addressedness_model(self) -> None:
@@ -383,14 +394,12 @@ class BotUtilitiesTests(unittest.TestCase):
         with patch("nycti.discord.message_pipeline.DISCORD_OUTBOUND_CIRCUIT_BREAKER", breaker):
             asyncio.run(NyctiBot.on_message(bot, _pipeline_message()))
 
-        bot._remember_observed_members.assert_not_awaited()
+        bot._remember_member_objects.assert_not_awaited()
         bot._invocation_policy.reason_for.assert_not_awaited()
 
     def test_active_request_notice_429_opens_cooldown(self) -> None:
         breaker = _breaker()
-        bot = _pipeline_bot(
-            InvocationReason.MENTION, _active_requests=ActiveRequestRegistry(),
-        )
+        bot = _pipeline_bot(InvocationReason.MENTION)
         message = _pipeline_message(reply=AsyncMock(side_effect=_RateLimit()))
 
         async def busy():
@@ -410,12 +419,7 @@ class BotUtilitiesTests(unittest.TestCase):
 
     def test_initial_typing_429_aborts_before_progress_and_context(self) -> None:
         breaker = _breaker()
-        context_collector = SimpleNamespace(build_message_context_with_members=AsyncMock())
-        bot = _pipeline_bot(
-            InvocationReason.MENTION,
-            _active_requests=ActiveRequestRegistry(),
-            _message_context_collector=context_collector,
-        )
+        bot = _pipeline_bot(InvocationReason.MENTION)
 
         async def trip_typing(_channel) -> None:
             breaker.record_exception(_RateLimit())
@@ -426,39 +430,33 @@ class BotUtilitiesTests(unittest.TestCase):
                 asyncio.run(NyctiBot.on_message(bot, _pipeline_message()))
 
         progress_factory.assert_not_called()
-        context_collector.build_message_context_with_members.assert_not_awaited()
+        bot._message_context_collector.build_message_context_with_members.assert_not_awaited()
 
     def test_context_period_429_aborts_before_llm_and_cleans_progress(self) -> None:
         breaker = _breaker()
         progress = SimpleNamespace(discard=AsyncMock())
         progress_factory = Mock(return_value=SimpleNamespace(start=Mock(return_value=progress)))
-        active_requests = ActiveRequestRegistry()
 
         async def collect_context(_message, **_kwargs):
             breaker.record_exception(_RateLimit())
             return [], [], [], []
 
-        bot = _pipeline_bot(
-            InvocationReason.MENTION,
-            _remember_member_objects=AsyncMock(),
-            _active_requests=active_requests,
-            agent=SimpleNamespace(respond=AsyncMock()),
-            _message_context_collector=SimpleNamespace(
-                build_message_context_with_members=AsyncMock(side_effect=collect_context)
-            ),
-        )
-
+        bot = _pipeline_bot(InvocationReason.MENTION, agent=SimpleNamespace(respond=AsyncMock()))
+        bot._message_context_collector.build_message_context_with_members.side_effect = collect_context
+        message = _pipeline_message()
         with _pipeline_patches(
             breaker,
             patch("nycti.discord.message_pipeline._try_send_typing_once", new=AsyncMock()),
             patch("nycti.discord.message_pipeline._send_typing_while_pending", new=AsyncMock()),
             patch("nycti.discord.message_pipeline.DiscordResponseProgress", progress_factory),
         ):
-            asyncio.run(NyctiBot.on_message(bot, _pipeline_message()))
+            asyncio.run(NyctiBot.on_message(bot, message))
 
-        bot._remember_member_objects.assert_awaited_once_with(guild_id=123, members=[])
+        self.assertEqual(bot._remember_member_objects.await_args_list, [
+            call(guild_id=123, members=[message.author]), call(guild_id=123, members=[]),
+        ])
         bot.agent.respond.assert_not_awaited()
-        self.assertEqual(len(active_requests), 0)
+        self.assertEqual(len(bot._active_requests), 0)
         progress.discard.assert_awaited_once()
 
     def test_context_fetch_owns_slot_and_can_be_cancelled(self):
@@ -469,12 +467,10 @@ class BotUtilitiesTests(unittest.TestCase):
                 started.set()
                 await asyncio.Future()
 
-            registry = ActiveRequestRegistry()
-            collector = AsyncMock(side_effect=collect)
-            bot = _pipeline_bot(
-                InvocationReason.MENTION, _active_requests=registry, agent=SimpleNamespace(respond=AsyncMock()),
-                _message_context_collector=SimpleNamespace(build_message_context_with_members=collector),
-            )
+            bot = _pipeline_bot(InvocationReason.MENTION, agent=SimpleNamespace(respond=AsyncMock()))
+            registry = bot._active_requests
+            collector = bot._message_context_collector.build_message_context_with_members
+            collector.side_effect = collect
             first, second = _pipeline_message(reply=AsyncMock()), _pipeline_message(id=45, reply=AsyncMock())
             with _pipeline_patches(_breaker()):
                 pending = asyncio.create_task(NyctiBot.on_message(bot, first))
@@ -495,33 +491,17 @@ class BotUtilitiesTests(unittest.TestCase):
         progress = SimpleNamespace(advance=AsyncMock(), claim=AsyncMock(return_value=None), discard=AsyncMock())
 
         async def deliver(*_args, **_kwargs):
+            self.assertFalse(bot._active_requests.has_active((55, 7)))
             events.append("delivery")
             return DiscordReplyDelivery((), complete=True)
 
-        bot = _pipeline_bot(
-            InvocationReason.MENTION,
-            _remember_member_objects=AsyncMock(),
-            _active_requests=ActiveRequestRegistry(),
-            _message_context_collector=SimpleNamespace(
-                build_message_context_with_members=AsyncMock(return_value=(["recent context"], [], [], []))
-            ),
-            agent=SimpleNamespace(respond=AsyncMock(
-                return_value=AgentReply("answer", None, StopReason.FINAL_TEXT, "success"))),
-            _render_discord_emojis=Mock(side_effect=lambda text, _guild: text),
-            _background_memory_writer=SimpleNamespace(schedule=Mock(side_effect=lambda **_: events.append("memory"))),
-            _background_procedure_learner=SimpleNamespace(schedule_from_reply=Mock()),
-            _latency_debug_enabled_users=set(),
-            _memory_debug_enabled_users=set(),
-            _thinking_enabled_users=set(),
-            _depth_preferences={},
-        )
-        message = _pipeline_message(
-            content="I follow NVDA.",
-            author=SimpleNamespace(bot=False, id=7, display_name="User", global_name=None, name="user"),
-            mentions=[],
-        )
+        bot = _pipeline_bot(InvocationReason.MENTION, agent=_test_agent())
+        bot._background_memory_writer.schedule.side_effect = lambda **_: events.append("memory")
+        message = _pipeline_message(content="I follow NVDA.")
+        reply = AgentReply("answer", None, StopReason.FINAL_TEXT, "success")
 
         with (
+            patch.object(Agent, "respond", return_value=reply),
             patch("nycti.discord.message_pipeline.send_message_reply_chunks", side_effect=deliver),
             patch("nycti.discord.message_pipeline.clean_trigger_content", return_value="I follow NVDA."),
             patch("nycti.discord.message_pipeline._try_send_typing_once", new=AsyncMock()),
@@ -540,8 +520,44 @@ class BotUtilitiesTests(unittest.TestCase):
         )
         bot._background_procedure_learner.schedule_from_reply.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, request_text="I follow NVDA.",
-            reply=bot.agent.respond.return_value,
+            reply=reply,
         )
+
+    def test_generation_error_retains_committed_receipt_and_diagnostics_without_learning(self) -> None:
+        bot = _pipeline_bot(InvocationReason.MENTION, agent=_test_agent())
+        message = _pipeline_message(jump_url="https://discord.com/channels/123/55/44")
+        receipt = "Saved your watchlist: AMD."
+
+        @asynccontextmanager
+        async def transaction():
+            yield SimpleNamespace(add=Mock(), flush=AsyncMock(), commit=AsyncMock())
+
+        bot.database.session = transaction
+
+        async def fail(request):
+            request.scope().writes.latest = ToolExecutionResult(receipt, ToolStatus.OK, receipt=receipt)
+            raise RuntimeError("provider unavailable")
+
+        delivery = DiscordReplyDelivery((SimpleNamespace(id=77),), complete=True)
+        with (
+            _pipeline_patches(_breaker()),
+            patch.object(Agent, "respond", side_effect=fail),
+            patch("nycti.discord.message_pipeline.send_reply_diagnostics") as debug,
+            patch("nycti.discord.message_pipeline.send_message_reply_chunks", return_value=delivery) as send,
+            self.assertLogs("nycti.discord.message_pipeline", level="ERROR"),
+        ):
+            asyncio.run(NyctiBot.on_message(bot, message))
+        self.assertEqual(1, sum("exc" in call.kwargs for call in debug.await_args_list))
+        snapshot = bot.diagnostics.find(channel_id=55, reference_message_id=77, now=datetime.now(timezone.utc))
+        self.assertEqual((snapshot.guild_id, snapshot.channel_id, snapshot.source_user_id, snapshot.source_message_id),
+                         (123, 55, 7, 44))
+        self.assertEqual(snapshot.context_lines, ("recent context",))
+        self.assertEqual(send.await_args.args[2], snapshot.reply_text)
+        self.assertIn(receipt, snapshot.reply_text)
+        self.assertEqual(snapshot.metrics["agent_final_status"], "failed")
+        self.assertEqual(snapshot.metrics["reply_chunks_delivered"], 1)
+        bot._background_memory_writer.schedule.assert_not_called()
+        bot._background_procedure_learner.schedule_from_reply.assert_not_called()
 
     def test_bad_bot_shortcut_requires_an_accepted_invocation(self) -> None:
         cases = (
@@ -550,14 +566,14 @@ class BotUtilitiesTests(unittest.TestCase):
         )
         for name, reason, content, handled in cases:
             with self.subTest(name):
-                bot = _pipeline_bot(reason, _handle_bad_bot_feedback=AsyncMock(return_value=True))
-                message = SimpleNamespace(author=SimpleNamespace(bot=False), guild=SimpleNamespace(id=123),
-                                          content=content)
-                asyncio.run(NyctiBot.on_message(bot, message))
+                bot = _pipeline_bot(reason)
+                message = _pipeline_message(content=content)
+                with patch("nycti.discord.message_pipeline.handle_bad_bot_feedback", return_value=True) as feedback:
+                    asyncio.run(NyctiBot.on_message(bot, message))
                 if handled:
-                    bot._handle_bad_bot_feedback.assert_awaited_once_with(message)
+                    feedback.assert_awaited_once_with(bot, message)
                 else:
-                    bot._handle_bad_bot_feedback.assert_not_awaited()
+                    feedback.assert_not_awaited()
 
     def test_plsfix_requires_an_explicit_exact_admin_id(self) -> None:
         cases = (("unset admin", None, False, "disabled"), ("other admin", 7, False, "admin-only"),
@@ -711,14 +727,15 @@ class BotUtilitiesTests(unittest.TestCase):
         for name, with_snapshot, delivered, send_count, expected in cases:
             with self.subTest(name):
                 bot = _feedback_bot(with_snapshot=with_snapshot)
-                message = SimpleNamespace(
+                message = _pipeline_message(
                     id=11, content="bad bot", jump_url="https://discord.com/channels/1/2/11",
-                    channel=SimpleNamespace(id=2), guild=SimpleNamespace(id=1), author=SimpleNamespace(id=5),
+                    channel=SimpleNamespace(id=2), guild=SimpleNamespace(id=1), author=SimpleNamespace(id=5, bot=False),
                     reference=SimpleNamespace(message_id=10), reply=AsyncMock(),
                 )
-                with patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=delivered)) as send:
-                    handled = asyncio.run(bot._handle_bad_bot_feedback(message))
-                self.assertTrue(handled)
+                with (patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=delivered)) as send,
+                      patch("nycti.discord.message_pipeline.DiscordTurn") as turn):
+                    asyncio.run(NyctiBot.on_message(bot, message))
+                turn.assert_not_called()
                 self.assertEqual(send_count, send.await_count)
                 message.reply.assert_awaited_once_with(expected, mention_author=False)
 

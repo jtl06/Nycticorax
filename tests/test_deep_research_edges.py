@@ -7,7 +7,6 @@ import unittest
 from unittest.mock import AsyncMock
 
 from research_fakes import FakeLLM, FakeTavily, make_service, usage
-from tool_fakes import tool_outcome
 from nycti.chat.deep_research import (
     DeepResearchModelCall,
     DeepResearchResult,
@@ -16,7 +15,7 @@ from nycti.chat.deep_research import (
 )
 from nycti.chat.research_evidence import evidence_excerpt, extracted_content, normalize_sources
 from nycti.chat.tool_io import RequestScope, ToolStatus
-from nycti.chat.tools.parsing import DeepResearchToolArguments
+from nycti.chat.tools.research import DeepResearchToolArguments
 from nycti.chat.tools.research import deep_research
 from nycti.tavily.models import TavilyExtractResult, TavilySearchResponse, TavilySearchResult
 
@@ -98,7 +97,7 @@ class CompositeResearchEvidenceTests(unittest.IsolatedAsyncioTestCase):
 
         result = await make_service(llm, tavily, max_extracts=8).research("Compare the complete evidence rigorously.")
 
-        self.assertTrue(result.has_evidence)
+        self.assertTrue(result.successful)
         messages = [
             str(call["messages"][-1]["content"]) for call in llm.calls if call["feature"] == "deep_research_reduce"
         ]
@@ -120,34 +119,23 @@ class ModelCallableResearchToolTests(unittest.IsolatedAsyncioTestCase):
             usage=plan_usage,
         )
         cases = (
-            # name, call id, queries, url, content, model calls, focus, expected usages (None: unchecked)
+            # name, query, url, content, model calls, focus, expected usages (None: unchecked)
             (
-                "usage and source provenance", "deep-1", ("official Alpha", "independent Alpha"),
+                "usage and source provenance", "official Alpha",
                 "https://agency.gov/report", "Official web evidence: https://agency.gov/report",
                 (planning,), "primary evidence", (plan_usage,),
             ),
             (
-                "large evidence is bounded", "deep-large", ("broad Alpha research",),
+                "large evidence is bounded", "broad Alpha research",
                 "https://broad.example/report",
                 "Broad web evidence: https://broad.example/report\n" + ("W" * 30_000), (), None, None,
             ),
         )
-        for name, call_id, queries, url, content, model_calls, focus, expected_usages in cases:
+        for name, query, url, content, model_calls, focus, expected_usages in cases:
             with self.subTest(name):
-                query = queries[0]
                 research_result = DeepResearchResult(
-                    question="Compare Alpha",
-                    queries=queries,
-                    outcomes=(
-                        tool_outcome(
-                            call_id, "deep_research", json.dumps({"query": query}, separators=(",", ":")),
-                            ToolStatus.OK, content, provenance=(url,),
-                        ),
-                    ),
-                    model_calls=model_calls,
-                    search_calls=(DeepResearchSearchCall(query, "ok", 1, 1),),
-                    extract_calls=(),
-                    used_fallback=False,
+                    model_calls=model_calls, extract_calls=(),
+                    search_calls=(DeepResearchSearchCall(query, "ok", 1, 1, content=content, provenance=(url,)),),
                 )
                 service = SimpleNamespace(research=AsyncMock(return_value=research_result))
 

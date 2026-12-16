@@ -9,7 +9,7 @@ from nycti.chat.contracts import AgentBudget
 from nycti.chat.run_state import AgentRun
 from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tool_plan import select_tool_calls_within_budget
-from nycti.chat.tools.parsing import DeepResearchToolArguments
+from nycti.chat.tools.research import DeepResearchToolArguments
 from nycti.chat.tools.research import deep_research
 from nycti.chat.tools.registry import get_tool_spec
 
@@ -166,28 +166,22 @@ class _BlockingDeepResearchHandler:
             await self.release.wait()
         finally:
             self.active -= 1
-        return SimpleNamespace(metrics={}, usages=(), outcomes=[
-            tool_outcome("research", "web", "{}", ToolStatus.OK, "Research complete."),
+        return SimpleNamespace(metrics={}, usages=(), successful=[
+            SimpleNamespace(content="Research complete.", provenance=()),
         ])
 
 
 class _CapabilityGatedResearchExecutor:
     def __init__(self) -> None:
-        web_outcome = tool_outcome(
-            call_id="web-1",
-            tool_name="deep_research",
-            arguments='{"query":"Alpha"}',
-            status=ToolStatus.OK,
-            content="Web evidence: https://example.com/evidence",
-            provenance=("https://example.com/evidence",),
-        )
+        url = "https://example.com/evidence"
+        evidence = SimpleNamespace(content=f"Web evidence: {url}", provenance=(url,))
         self.deep_research_semaphore = asyncio.Semaphore(2)
         self.deep_research_service = SimpleNamespace(
             research=_async_result(
                 SimpleNamespace(
                     metrics={"deep_research_status": "ok"},
                     usages=(),
-                    outcomes=(web_outcome,),
+                    successful=(evidence,),
                     status="ok",
                 )
             )

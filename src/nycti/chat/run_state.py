@@ -7,12 +7,14 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from nycti.agent_trace import argument_field_names, project_completion, project_step, project_tool_metrics, steps_json
+from nycti.agent_trace import RunRecord, argument_field_names, project_completion, project_step
 from nycti.chat.contracts import AgentBudget, AgentReply, AgentStep, AgentStepRecord, AnswerPlan, EvidenceMode, StopReason
 from nycti.chat.evidence import EvidenceLedger, build_evidence_ledger
 from nycti.chat.tool_io import ToolOutcome, ToolStatus
 from nycti.llm.tool_calls import argument_digest
-from nycti.market_receipts import MAX_RECEIPTS, RECEIPTS_KEY, serialize_receipts
+from nycti.market_reports import MarketReceipt
+from nycti.market_receipts import MAX_RECEIPTS
+from nycti.chat.contracts import render_reply_text
 
 if TYPE_CHECKING:
     from nycti.llm.types import LLMUsage
@@ -49,7 +51,7 @@ class AgentRun:
     final_status: str = "running"
     final_failure_reason: str = ""
 
-    _duration_ms: int | None = field(default=None, init=False, repr=False)
+    _record: RunRecord | None = field(default=None, init=False, repr=False)
     _ledger: tuple[tuple[ToolOutcome, ...], EvidenceLedger] | None = field(default=None, init=False, repr=False)
 
     @property
@@ -68,41 +70,61 @@ class AgentRun:
     def successful_tools(self) -> set[str]:
         return {o.call.name for o in self.outcomes if o.result.status == ToolStatus.OK}
 
-    def summary(self) -> dict[str, str | int]:
-        """Stable counters for the live reply, diagnostics and database writer."""
-        return {
-            "run_id": self.run_id, "final_status": self.final_status,
-            "stop_reason": str(self.stop_reason or StopReason.FINAL_TEXT), "latency_ms": self.elapsed_ms(),
-            "model_turn_count": self.model_turns, "tool_call_count": self.tool_calls,
-            "correction_count": self.corrections, "continuation_count": self.continuations,
-        }
-
-    def finish(self, text: str) -> AgentReply:
-        """Freeze the user-facing result before any optional telemetry is queued."""
-        self._duration_ms = self.elapsed_ms()
+    def freeze(self, *, answer_text: str | None = None) -> RunRecord:
+        """Snapshot completed work, including partial runs on cancellation and exceptional exits."""
+        if self._record is not None:
+            return self._record
+        latency_ms = self.elapsed_ms()
+        categories = tuple(sorted(map(str, self.correction_kinds)))
         stop = self.stop_reason or StopReason.FINAL_TEXT
-        reports = tuple(o.result.report for o in self.outcomes if o.result.report is not None)[-MAX_RECEIPTS:]
-        self.step = AgentStep.DONE
-        details = project_completion(self, text)
-        self.add_step_record(state=AgentStep.DONE, status="stopped", stop_reason=str(stop), details=details)
-        if self.metrics is not None:
-            self.metrics["_diagnostic_agent_steps_json"] = steps_json(self.step_records)
-            if reports:
-                self.metrics[RECEIPTS_KEY] = serialize_receipts(reports)
-        return AgentReply(
-            text=text, metrics=self.metrics, status=self.final_status, stop_reason=stop,
-            run_id=self.run_id, corrections=self.corrections,
-            usage=tuple(self.usage_records), steps=tuple(self.step_records), sources=self.evidence.public_sources,
-            successful_tools=frozenset(self.successful_tools), reports=reports,
-            correction_context=any(o.result.feedback_logged for o in self.outcomes),
+        if answer_text is not None:
+            from nycti.chat.routing_metrics import record_runtime_routing_metrics
+
+            self.step = AgentStep.DONE
+            self.add_step_record(
+                state=self.step, status="stopped", stop_reason=str(stop),
+                details={
+                    "correction_categories": list(categories),
+                    "tool_budget": {"cost_units": self.tool_cost_units, "deep_research_calls": self.deep_research_calls},
+                    "routing": record_runtime_routing_metrics(
+                        self.metrics, run=self, answer_text=answer_text, latency_ms=latency_ms,
+                    ),
+                },
+            )
+        return RunRecord(
+            run_id=self.run_id, final_status=self.final_status, stop_reason=stop, latency_ms=latency_ms,
+            model_turn_count=self.model_turns, tool_call_count=self.tool_calls, continuation_count=self.continuations,
+            tool_cost_units=self.tool_cost_units, deep_research_calls=self.deep_research_calls,
+            correction_categories=categories, failure_reason=self.final_failure_reason,
+            steps=tuple(self.step_records), usage=tuple(self.usage_records),
         )
 
-    def record_outcome(self, outcome: ToolOutcome, *, model_chars: int | None = None) -> None:
+    def finish(self, text: str) -> AgentReply:
+        # Only server-authored blocks can turn into attachments. Older reports remain as text.
+        blocks: dict[str, str | MarketReceipt] = {}
+        for outcome in self.outcomes:
+            if outcome.result.receipt:
+                blocks.setdefault(outcome.result.direct_reply, outcome.result.receipt)
+        retained = [key for key, value in blocks.items() if isinstance(value, MarketReceipt)]
+        for key in retained[:-MAX_RECEIPTS]:
+            blocks[key] = key
+        receipts = tuple(blocks.values())
+        record = self.freeze(answer_text=render_reply_text(text, receipts))
+        reply = AgentReply(
+            answer=text, metrics=self.metrics, status=record.final_status, stop_reason=record.stop_reason,
+            run_id=record.run_id, corrections=record.correction_count, usage=record.usage, steps=record.steps,
+            sources=self.evidence.public_sources, successful_tools=frozenset(self.successful_tools), receipts=receipts,
+            correction_context=any(o.result.feedback_logged for o in self.outcomes),
+        )
         if self.metrics is not None:
-            project_tool_metrics(self.metrics, outcome, model_chars)
+            project_completion(self.metrics, record, self.messages, self.outcomes, reply.reports)
+        self._record = record
+        return reply
+
+    def record_outcome(self, outcome: ToolOutcome, *, model_chars: int | None = None) -> None:
         self.outcomes.append(outcome)
         self.add_step_record(
-            state=AgentStep.TOOLS,
+            state=AgentStep.TOOLS, outcome=outcome, model_chars=model_chars,
             tool_name=outcome.call.name,
             argument_hash=argument_digest(outcome.call.arguments),
             status=str(outcome.result.status),
@@ -156,13 +178,15 @@ class AgentRun:
         self.correction_kinds.add(kind)
         return True
 
-    def add_step_record(self, **values: Any) -> None:
+    def add_step_record(
+        self, *, outcome: ToolOutcome | None = None, model_chars: int | None = None, **values: Any,
+    ) -> None:
         record = AgentStepRecord(step_index=len(self.step_records) + 1, **values)
         self.step_records.append(record)
         if self.metrics is not None:
-            project_step(record, self.metrics)
+            project_step(record, self.metrics, outcome=outcome, model_chars=model_chars)
 
     def elapsed_ms(self) -> int:
-        if self._duration_ms is not None:
-            return self._duration_ms
+        if self._record is not None:
+            return self._record.latency_ms
         return max(round((time.perf_counter() - self.started_at) * 1000), 0)

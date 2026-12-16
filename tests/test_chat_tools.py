@@ -18,8 +18,8 @@ from nycti.chat.tools.content import (
 from tool_fakes import offline_executor
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.registry import TOOL_SPECS, build_chat_tools
-from nycti.chat.tools import parsing
-from nycti.chat.tools.parsing import PythonArguments
+from nycti.chat.tools import content, handlers, market
+from nycti.chat.tools.content import PythonArguments
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,
     DEEP_RESEARCH_TOOL_NAME,
@@ -41,78 +41,78 @@ def _schema_names(tools: list[dict[str, object]]) -> list[str]:
 
 # (case name, parser, raw JSON, expected payload fields)
 TYPED_PAYLOAD_CASES = (
-    ("image_query", parsing.ImageSearchArguments.parse, '{"query":"latest nvda earnings"}',
+    ("image_query", content.ImageSearchArguments.parse, '{"query":"latest nvda earnings"}',
      {"query": "latest nvda earnings"}),
     ("python_code", PythonArguments.parse, '{"code":"result = 2 + 2"}', {"code": "result = 2 + 2"}),
-    ("query_list_dedupes_case_insensitively", parsing.WebSearchToolArguments.parse,
+    ("query_list_dedupes_case_insensitively", content.WebSearchToolArguments.parse,
      '{"queries":["NVDA earnings", "AMD earnings", "nvda earnings", "TSMC guidance", "AI capex"]}',
      {"queries": ("NVDA earnings", "AMD earnings", "TSMC guidance", "AI capex")}),
-    ("query_list_single_query_compatibility", parsing.WebSearchToolArguments.parse, '{"query":"latest NVIDIA earnings"}',
+    ("query_list_single_query_compatibility", content.WebSearchToolArguments.parse, '{"query":"latest NVIDIA earnings"}',
      {"queries": ("latest NVIDIA earnings",)}),
-    ("symbols_comma_string", parsing.QuoteArguments.parse, '{"symbol":"SPX, ES, NQ"}', {"symbols": ("SPX", "ES", "NQ")}),
-    ("symbols_array_uppercases_and_dedupes", parsing.QuoteArguments.parse,
+    ("symbols_comma_string", market.QuoteArguments.parse, '{"symbol":"SPX, ES, NQ"}', {"symbols": ("SPX", "ES", "NQ")}),
+    ("symbols_array_uppercases_and_dedupes", market.QuoteArguments.parse,
      '{"symbols":["SPX", "es", "SPX", "NQ", "RTY", "YM", "CL", "GC", "SI", "HG", "ZB"]}',
      {"symbols": ("SPX", "ES", "NQ", "RTY", "YM", "CL", "GC", "SI", "HG", "ZB")}),
-    ("symbols_limited_to_ten", parsing.QuoteArguments.parse,
+    ("symbols_limited_to_ten", market.QuoteArguments.parse,
      '{"symbols":["AAPL","MSFT","NVDA","AMZN","GOOG","META","TSLA","AVGO","BRK.B","JPM","LLY"]}',
      {"symbols": ("AAPL", "MSFT", "NVDA", "AMZN", "GOOG", "META", "TSLA", "AVGO", "BRK.B", "JPM")}),
     (
         "reminder",
-        parsing.ReminderToolArguments.parse,
+        handlers.ReminderToolArguments.parse,
         '{"message":"check NVDA","remind_at":"2026-03-22"}',
         {"message": "check NVDA", "remind_at": "2026-03-22"},
     ),
     (
         "annual_performance_uppercases_symbols",
-        parsing.AnnualPerformanceToolArguments.parse,
+        market.AnnualPerformanceToolArguments.parse,
         '{"symbols":["jepi","spx"],"start_year":2020}',
         {"symbols": ("JEPI", "SPX"), "start_year": 2020},
     ),
     (
         "send_channel_message",
-        parsing.ChannelMessageToolArguments.parse,
+        handlers.ChannelMessageToolArguments.parse,
         '{"channel":"alerts","message":"deploy live"}',
         {"channel": "alerts", "message": "deploy live"},
     ),
     (
         "extract_url",
-        parsing.UrlExtractToolArguments.parse,
+        content.UrlExtractToolArguments.parse,
         '{"url":"https://example.com/post","query":"latest guidance"}',
         {"url": "https://example.com/post", "query": "latest guidance"},
     ),
     (
         "extract_url_null_query_is_omitted",
-        parsing.UrlExtractToolArguments.parse,
+        content.UrlExtractToolArguments.parse,
         '{"url":"https://example.com","query":null}',
         {"query": None},
     ),
     (
         "youtube_transcript",
-        parsing.YouTubeTranscriptToolArguments.parse,
+        content.YouTubeTranscriptToolArguments.parse,
         '{"url":"https://youtu.be/dQw4w9WgXcQ","query":"chorus"}',
         {"url": "https://youtu.be/dQw4w9WgXcQ", "query": "chorus"},
     ),
     (
         "web_search_freshness_controls",
-        parsing.WebSearchToolArguments.parse,
+        content.WebSearchToolArguments.parse,
         '{"queries":["Palworld 1.0 status July 2026"],"topic":"news","time_range":"month","country":null}',
         {"queries": ("Palworld 1.0 status July 2026",), "topic": "news", "time_range": "month", "country": None},
     ),
     (
         "web_search_general_country_boost_lowercases",
-        parsing.WebSearchToolArguments.parse,
+        content.WebSearchToolArguments.parse,
         '{"queries":["沈阳 暴雨 内涝"],"topic":"general","time_range":"week","country":"China"}',
         {"country": "china"},
     ),
     (
         "web_search_strict_nullable_options",
-        parsing.WebSearchToolArguments.parse,
+        content.WebSearchToolArguments.parse,
         '{"queries":["Tesla market cap in 2020"],"topic":null,"time_range":null}',
         {"queries": ("Tesla market cap in 2020",), "topic": None, "time_range": None},
     ),
     (
         "price_history_optional_fields",
-        parsing.PriceHistoryToolArguments.parse,
+        market.PriceHistoryToolArguments.parse,
         '{"symbol":"spy","mode":"extrema","interval":"1week","outputsize":8,'
         '"start_date":"2026-01-01","end_date":"2026-03-31"}',
         {
@@ -126,19 +126,19 @@ TYPED_PAYLOAD_CASES = (
     ),
     (
         "price_history_strict_nulls_use_defaults",
-        parsing.PriceHistoryToolArguments.parse,
+        market.PriceHistoryToolArguments.parse,
         '{"symbol":"SPY","mode":null,"interval":null,"outputsize":null,"start_date":null,"end_date":null}',
         {"mode": "recent", "interval": "1day", "outputsize": 5, "start_date": None, "end_date": None},
     ),
     (
         "channel_context_defaults_multiplier",
-        parsing.ChannelContextToolArguments.parse,
+        handlers.ChannelContextToolArguments.parse,
         '{"mode":"summary"}',
         {"mode": "summary", "multiplier": 1, "expand": False},
     ),
     (
         "channel_context_expand",
-        parsing.ChannelContextToolArguments.parse,
+        handlers.ChannelContextToolArguments.parse,
         '{"mode":"raw","multiplier":2,"expand":true}',
         {"mode": "raw", "multiplier": 2, "expand": True},
     ),
@@ -146,18 +146,18 @@ TYPED_PAYLOAD_CASES = (
 
 # (case name, parser, raw JSON) that must parse to None
 REJECTED_PAYLOAD_CASES = (
-    ("reminder_missing_remind_at", parsing.ReminderToolArguments.parse, '{"message":"check NVDA"}'),
-    ("reminder_null_message", parsing.ReminderToolArguments.parse, '{"message":null,"remind_at":"2026-03-22"}'),
-    ("send_missing_message", parsing.ChannelMessageToolArguments.parse, '{"channel":"alerts"}'),
-    ("extract_missing_url", parsing.UrlExtractToolArguments.parse, '{"query":"latest guidance"}'),
-    ("youtube_missing_url", parsing.YouTubeTranscriptToolArguments.parse, '{"query":"chorus"}'),
-    ("web_unknown_time_range", parsing.WebSearchToolArguments.parse, '{"query":"test","time_range":"decade"}'),
-    ("web_country_with_news_topic", parsing.WebSearchToolArguments.parse, '{"queries":["沈阳 暴雨"],"topic":"news","country":"china"}'),
-    ("price_history_bad_outputsize", parsing.PriceHistoryToolArguments.parse, '{"symbol":"SPY","outputsize":99}'),
-    ("price_history_unknown_mode", parsing.PriceHistoryToolArguments.parse, '{"symbol":"SPY","mode":"raw"}'),
-    ("channel_context_unknown_mode", parsing.ChannelContextToolArguments.parse, '{"mode":"all"}'),
-    ("channel_context_multiplier_too_large", parsing.ChannelContextToolArguments.parse, '{"mode":"raw","multiplier":4}'),
-    ("channel_context_non_bool_expand", parsing.ChannelContextToolArguments.parse, '{"mode":"raw","expand":"maybe"}'),
+    ("reminder_missing_remind_at", handlers.ReminderToolArguments.parse, '{"message":"check NVDA"}'),
+    ("reminder_null_message", handlers.ReminderToolArguments.parse, '{"message":null,"remind_at":"2026-03-22"}'),
+    ("send_missing_message", handlers.ChannelMessageToolArguments.parse, '{"channel":"alerts"}'),
+    ("extract_missing_url", content.UrlExtractToolArguments.parse, '{"query":"latest guidance"}'),
+    ("youtube_missing_url", content.YouTubeTranscriptToolArguments.parse, '{"query":"chorus"}'),
+    ("web_unknown_time_range", content.WebSearchToolArguments.parse, '{"query":"test","time_range":"decade"}'),
+    ("web_country_with_news_topic", content.WebSearchToolArguments.parse, '{"queries":["沈阳 暴雨"],"topic":"news","country":"china"}'),
+    ("price_history_bad_outputsize", market.PriceHistoryToolArguments.parse, '{"symbol":"SPY","outputsize":99}'),
+    ("price_history_unknown_mode", market.PriceHistoryToolArguments.parse, '{"symbol":"SPY","mode":"raw"}'),
+    ("channel_context_unknown_mode", handlers.ChannelContextToolArguments.parse, '{"mode":"all"}'),
+    ("channel_context_multiplier_too_large", handlers.ChannelContextToolArguments.parse, '{"mode":"raw","multiplier":4}'),
+    ("channel_context_non_bool_expand", handlers.ChannelContextToolArguments.parse, '{"mode":"raw","expand":"maybe"}'),
     ("python_missing_code", PythonArguments.parse, "{}"),
     ("python_blank_code", PythonArguments.parse, '{"code":"   "}'),
 )
@@ -368,11 +368,12 @@ class ChatToolExecutorActionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_report_issue_marks_current_message_for_correction_learning(self) -> None:
         channel = _FakeSendChannel(guild_id=7)
         executor = self._build_executor(channel)
-        executor.bot._response_diagnostic_cache = object()
+        from nycti.feedback import ResponseDiagnostics
+        executor.bot.diagnostics = ResponseDiagnostics()
         feedback_result = SimpleNamespace(logged=True, found=True)
 
         with patch(
-            "nycti.feedback.record_response_feedback",
+            "nycti.feedback.ResponseDiagnostics.report",
             new=AsyncMock(return_value=feedback_result),
         ):
             execution = await executor.execute(

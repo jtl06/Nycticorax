@@ -404,7 +404,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
         async def lookup(runtime, payload: _Lookup, context: RequestScope) -> ToolExecutionResult:
             calls.append((payload.key, context.user_id))
-            return ToolExecutionResult("internal metadata", ToolStatus.OK, direct_reply="Found it.", terminal=True)
+            return ToolExecutionResult("internal metadata", ToolStatus.OK, receipt="Found it.", terminal=True)
 
         spec = ToolSpec(
             name="lookup", description="Read a test value.", handler=lookup,
@@ -449,7 +449,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
         def respond(call):
             if call.name == "market_report":
-                return reply_to(call, "internal price", direct_reply="ACME $100", terminal=True)
+                return reply_to(call, "internal price", receipt="ACME $100", terminal=True)
             return reply_to(call, "not the real preview", proposal=proposal)
 
         for final in (chat_turn("Done. I already sent something else."),
@@ -584,7 +584,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("answer_repair", result.metrics["agent_correction_categories"])
         self.assertEqual(["chat_reply"] * 4, result.model.features)
         self.assertEqual(
-            ["answer_repair"], result.telemetry.runs[0].step_records[-1].details["correction_categories"],
+            ["answer_repair"], result.telemetry.runs[0].steps[-1].details["correction_categories"],
         )
 
     async def test_dividend_history_extracts_source_before_final_answer(self) -> None:
@@ -681,7 +681,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["chat_reply", "chat_reply_final"], result.model.features)
         self.assertIsNone(result.model.calls[-1]["tools"])
         self.assertEqual(1, result.metrics["agent_provider_error_count"])
-        records = result.telemetry.runs[0].step_records
+        records = result.telemetry.runs[0].steps
         self.assertEqual("error", records[0].status)
         self.assertEqual("provider_error", records[-1].stop_reason)
 
@@ -834,11 +834,11 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(result.telemetry.runs))
         run = result.telemetry.runs[0]
         self.assertTrue(run.run_id)
-        self.assertEqual(["model", "tools", "model", "done"], [str(record.state) for record in run.step_records])
-        self.assertEqual([1, 2, 3, 4], [record.step_index for record in run.step_records])
-        self.assertEqual("web", run.step_records[1].tool_name)
-        self.assertEqual(64, len(run.step_records[1].argument_hash))
-        self.assertEqual("final_text", run.step_records[-1].stop_reason)
+        self.assertEqual(["model", "tools", "model", "done"], [str(record.state) for record in run.steps])
+        self.assertEqual([1, 2, 3, 4], [record.step_index for record in run.steps])
+        self.assertEqual("web", run.steps[1].tool_name)
+        self.assertEqual(64, len(run.steps[1].argument_hash))
+        self.assertEqual("final_text", run.steps[-1].stop_reason)
 
     async def test_request_arrival_timestamp_starts_agent_deadline(self) -> None:
         request_started_at = time.perf_counter() - 1
@@ -850,7 +850,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual([], result.model.calls)
-        self.assertEqual(request_started_at, result.telemetry.runs[0].started_at)
+        self.assertGreaterEqual(result.telemetry.runs[0].latency_ms, 1000)
         self.assertEqual(StopReason.DEADLINE, result.telemetry.runs[0].stop_reason)
 
     async def test_deadline_stops_work_and_records_deadline_reason(self) -> None:
@@ -862,7 +862,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("couldn't generate a clean reply", result.text)
-        self.assertEqual("deadline", result.telemetry.runs[0].step_records[-1].stop_reason)
+        self.assertEqual("deadline", result.telemetry.runs[0].steps[-1].stop_reason)
 
     async def test_model_request_timeout_is_bounded_by_provider_limit_and_work_budget(self) -> None:
         # (name, total timeout, finalization reserve, exact timeout or None, exclusive min, inclusive max)

@@ -8,8 +8,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from nycti.chat.tool_io import RequestScope
-from nycti.chat.tool_io import ToolStatus
+from nycti.chat.evidence import QuoteCoverage
+from nycti.chat.tool_io import RequestScope, ToolOutcome, ToolStatus
+from nycti.llm.tool_calls import LLMToolCall
 from tool_fakes import offline_executor
 from nycti.chat.tools.market import single_quote
 from nycti.chat.tools.executor import ChatToolExecutor
@@ -194,6 +195,13 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("`SLOW` unavailable: batch deadline reached", execution.content)
         self.assertIn("`BAD` unavailable: provider recovery failed", execution.content)
         self.assertEqual(["SLOW"], cancelled)
+        # Coverage survives partial failures independently of formatting and debug metrics.
+        call = LLMToolCall("batch", STOCK_QUOTE_TOOL_NAME, '{"symbols":["AAA","SLOW","BAD"]}')
+        stripped = replace(execution, metrics={}, content="")
+        coverage = QuoteCoverage.from_outcomes([ToolOutcome(call, stripped)])
+        self.assertEqual({"AAA", "SLOW", "BAD"}, coverage.attempted)
+        self.assertEqual(("AAA",), coverage.complete)
+        self.assertEqual(1, coverage.timestamped)
 
     async def test_annual_results_survive_malformed_history_and_a_stalled_ticker(self):
         stopped = asyncio.Event()

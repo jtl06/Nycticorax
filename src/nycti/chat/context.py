@@ -5,6 +5,7 @@ import time
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import chain
 from typing import Any, TypeVar
 
 from nycti.db.models import Memory
@@ -49,6 +50,7 @@ WATCHLIST_REPORT_RE = re.compile(
     re.IGNORECASE,
 )
 
+
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class PreparedChatContext:
     current_datetime_text: str
@@ -72,24 +74,17 @@ class PreparedChatContext:
 class MemberContext:
     aliases: list[MatchedMemberAlias]
     identities: list[MatchedMemberIdentity]
-    related_user_ids: list[int]
+    related_user_ids: set[int]
 
 
+@dataclass(kw_only=True, repr=False, eq=False)
 class ChatContextBuilder:
     """Load prompt context sequentially on one short-lived session, timing each stage."""
 
-    def __init__(
-        self,
-        *,
-        memory_service: Any,
-        channel_alias_service: Any,
-        member_alias_service: Any,
-        procedure_memory_service: Any | None = None,
-    ) -> None:
-        self.memory_service = memory_service
-        self.channel_alias_service = channel_alias_service
-        self.member_alias_service = member_alias_service
-        self.procedure_memory_service = procedure_memory_service
+    memory_service: Any
+    channel_alias_service: Any
+    member_alias_service: Any
+    procedure_memory_service: Any | None = None
 
     async def resolve_members(
         self, session, *, guild_id: int | None, user_id: int, prompt: str, context_text: str,
@@ -102,19 +97,26 @@ class ChatContextBuilder:
                 metrics, "ctx_member_refs_ms",
                 self.member_alias_service.list_matching_references(session, guild_id=guild_id, text=f"{prompt}\n{context_text}"),
             )
-            _record_values(metrics, ctx_member_alias_ms=0, ctx_member_ids_ms=0)
-        related = select_related_memory_user_ids(
-            current_user_id=user_id, mentioned_user_ids=mentioned_user_ids,
+            if metrics is not None:
+                metrics.update(ctx_member_alias_ms=0, ctx_member_ids_ms=0)
+        if not include_memories:
+            return MemberContext(aliases, identities, set())
+
+        # Context-only speakers can supply a display name, not a reason to recall their facts.
+        requested = select_related_memory_user_ids(
+            current_user_id=user_id,
+            mentioned_user_ids=mentioned_user_ids,
             member_aliases=(a for a in aliases if member_alias_matches(a.alias, prompt)),
-            member_identities=(m for m in identities if any(
-                member_alias_matches(name, prompt) for name in member_identity_names(m)
-            )),
-        ) if include_memories else []
-        if related:
-            related = list(await _timed(
-                metrics, "ctx_related_auth_ms", self.memory_service.get_enabled_user_ids(session, user_ids=related),
-            ))
-        return MemberContext(aliases, identities, related)
+            member_identities=(
+                m for m in identities if any(member_alias_matches(name, prompt) for name in member_identity_names(m))
+            ),
+        )
+        if not requested:
+            return MemberContext(aliases, identities, set())
+        enabled = await _timed(
+            metrics, "ctx_related_auth_ms", self.memory_service.get_enabled_user_ids(session, user_ids=requested),
+        )
+        return MemberContext(aliases, identities, set(enabled))
 
     async def prepare(
         self,
@@ -134,9 +136,9 @@ class ChatContextBuilder:
         memory = self.memory_service
         current_now = now or datetime.now(timezone.utc)
         settings = await _timed(metrics, "ctx_settings_ms", memory.get_prompt_settings(session, user_id))
-        memory_enabled = settings.memory_enabled
-        memory_relevant = include_memories and memory_enabled
-        _record_values(metrics, ctx_tz_ms=0, ctx_mem_flag_ms=0, ctx_profile_ms=0)
+        memory_relevant = include_memories and settings.memory_enabled
+        if metrics is not None:
+            metrics.update(ctx_tz_ms=0, ctx_mem_flag_ms=0, ctx_profile_ms=0)
         format_datetime = (
             format_current_datetime_context if should_include_datetime_for_prompt(prompt)
             else format_current_date_context
@@ -154,7 +156,6 @@ class ChatContextBuilder:
             channel_aliases = await _timed(metrics, "ctx_chan_alias_ms", self.channel_alias_service.list_aliases(
                 session, guild_id=guild_id,
             ))
-        member_aliases, member_identities = members.aliases, members.identities
         procedures: list[Any] = []
         if guild_id is not None and self.procedure_memory_service is not None:
             procedures = await _timed(metrics, "ctx_procedure_ms", self.procedure_memory_service.retrieve(
@@ -162,16 +163,14 @@ class ChatContextBuilder:
             ))
 
         retrieval_started_at = time.perf_counter()
-        related_user_ids = set(members.related_user_ids)
         embedding_result, embedding_ms = prefetched_embedding
-        _record_values(metrics, ctx_embed_ms=embedding_ms, ctx_embed_wait_ms=0)
-        shared_embedding = None
+        if metrics is not None:
+            metrics.update(ctx_embed_ms=embedding_ms, ctx_embed_wait_ms=0)
         if embedding_result is not None:
             # The prefetch ran outside any session; account for it exactly once here.
             await _timed(metrics, "ctx_embed_usage_ms", memory.record_retrieval_query_embedding_usage(
                 session, guild_id=guild_id, usage_user_id=user_id, embedding_result=embedding_result,
             ))
-            shared_embedding = embedding_result.embedding
 
         memories: list[Memory] = []
         if memory_relevant:
@@ -182,21 +181,25 @@ class ChatContextBuilder:
             started = time.perf_counter()
             snapshots, memories = await memory.recall_for_prompt(
                 session, user_id=user_id, guild_id=guild_id, query=prompt, now=current_now,
-                query_embedding=shared_embedding, settings=settings,
-                limit=plan.limit, include_history=plan.include_history, timings=metrics, related_user_ids=related_user_ids,
+                query_embedding=embedding_result.embedding if embedding_result is not None else None,
+                settings=settings,
+                limit=plan.limit, include_history=plan.include_history,
+                timings=metrics, related_user_ids=members.related_user_ids,
             )
             if metrics is not None:
                 metrics["ctx_mem_query_ms"] = max(0, elapsed_ms(started) - metrics.setdefault("ctx_snapshot_ms", 0))
         retrieval_ms = elapsed_ms(retrieval_started_at) if memory_relevant else 0
 
-        # Named members' shared hits are part of the same ranked, authorized result set.
-        related_memories: dict[int, list[object]] = {}
-        general: list[Memory] = []
-        for row in memories:
-            if related_user_ids and is_member_fact(row, related_user_ids):
-                related_memories.setdefault(row.user_id, []).append(row)
-            else:
-                general.append(row)
+        # Keep rank order within each block and group named members by first hit.
+        general = memories
+        related: dict[int, list[object]] = {}
+        if members.related_user_ids:
+            general = []
+            for row in memories:
+                if is_member_fact(row, members.related_user_ids):
+                    related.setdefault(row.user_id, []).append(row)
+                else:
+                    general.append(row)
 
         format_started_at = time.perf_counter()
         prepared = PreparedChatContext(
@@ -206,35 +209,29 @@ class ChatContextBuilder:
                 settings.personal_profile_md if memory_relevant else ""
             ),
             channel_alias_block=format_channel_alias_block(channel_aliases),
-            member_alias_block=format_member_reference_block(member_aliases, member_identities),
-            mentioned_user_memories_block=format_related_memories_block(related_memories),
+            member_alias_block=format_member_reference_block(members.aliases, members.identities),
+            mentioned_user_memories_block=format_related_memories_block(related),
             memory_snapshot_block=snapshots.rendered if snapshots is not None else "",
             memory_snapshot_source_count=snapshots.source_count if snapshots is not None else 0,
             market_watchlist_block=format_market_watchlist_block(watchlist),
             market_watchlist_symbols=tuple(getattr(watchlist, "symbols", ()) or ()),
-            memory_enabled=memory_enabled,
+            memory_enabled=settings.memory_enabled,
             retrieved_memories=memories,
             memory_retrieval_ms=retrieval_ms + embedding_ms,
             procedure_memory_block=format_procedure_matches(procedures),
             procedure_memory_ids=tuple(match.procedure_id for match in procedures),
         )
-        _record_values(
-            metrics,
-            ctx_prepare_format_ms=elapsed_ms(format_started_at),
-        )
+        if metrics is not None:
+            metrics["ctx_prepare_format_ms"] = elapsed_ms(format_started_at)
         return prepared
 
 
 async def _timed(metrics: dict[str, int] | None, key: str, awaitable: Awaitable[T]) -> T:
     started_at = time.perf_counter()
     result = await awaitable
-    _record_values(metrics, **{key: elapsed_ms(started_at)})
-    return result
-
-
-def _record_values(metrics: dict[str, int] | None, **values: int) -> None:
     if metrics is not None:
-        metrics.update(values)
+        metrics[key] = elapsed_ms(started_at)
+    return result
 
 
 def _normalized_symbols(values: Iterable[object]) -> tuple[str, ...]:
@@ -262,40 +259,38 @@ def required_watchlist_symbols_for_request(request_text: str, symbols: Iterable[
     return _normalized_symbols(symbols)
 
 
-def _memory_tags(memory: object, *, detailed: bool) -> str:
-    status = str(getattr(memory, "status", "active") or "active")
-    predicate = str(getattr(memory, "predicate", "") or "").strip()
-    tags = [str(getattr(memory, "memory_kind", "fact") or "fact")]
+def _memory_line(memory: Any, member_id: int | None = None) -> str:
+    tags = [str(getattr(memory, "memory_kind", None) or "fact")]
+    status = getattr(memory, "status", None) or "active"
     if status != "active":
         tags.append(f"status={status}")
-        valid_until = getattr(memory, "valid_until", None)
-        if detailed and valid_until is not None:
-            tags.append(f"ended={valid_until.date().isoformat()}")
+        end = getattr(memory, "valid_until", None)
+        if member_id is None and end is not None:
+            tags.append(f"ended={end.date().isoformat()}")
+    predicate = str(getattr(memory, "predicate", "") or "").strip()
     if predicate:
         tags.append(f"key={predicate}")
-    entities = list(getattr(memory, "related_entities", None) or [])[:3]
-    if detailed and entities:
-        tags.append("entities=" + ",".join(entities))
-    tags.append(str(getattr(memory, "category")))
-    return "; ".join(tags)
+    if member_id is None:
+        entities = list(getattr(memory, "related_entities", None) or ())[:3]
+        if entities:
+            tags.append("entities=" + ",".join(entities))
+    tags.append(str(memory.category))
+    metadata = "; ".join(tags)
+    if member_id is not None:
+        return f"- user_id={member_id} [{metadata}] {memory.summary}"
+    visibility = str(getattr(memory, "visibility", "private"))
+    owner = "" if visibility == "private" else f"owner_user_id={memory.user_id}; "
+    return f"- [{visibility}; {owner}{metadata}] {memory.summary}"
 
 
 def format_memories_block(memories: Iterable[object]) -> str:
-    rendered = []
-    for memory in memories:
-        visibility = str(getattr(memory, "visibility", "private"))
-        owner = "" if visibility == "private" else f"owner_user_id={getattr(memory, 'user_id')}; "
-        rendered.append(f"- [{visibility}; {owner}{_memory_tags(memory, detailed=True)}] {getattr(memory, 'summary')}")
-    return "\n".join(rendered) if rendered else "(none)"
+    return "\n".join(_memory_line(row) for row in memories) or "(none)"
 
 
 def format_related_memories_block(related_memories: dict[int, list[object]]) -> str:
-    lines = [
-        f"- user_id={target_user_id} [{_memory_tags(memory, detailed=False)}] {getattr(memory, 'summary')}"
-        for target_user_id, memories in related_memories.items()
-        for memory in memories
-    ]
-    return "\n".join(lines) if lines else "(none)"
+    return "\n".join(
+        _memory_line(row, owner) for owner, rows in related_memories.items() for row in rows
+    ) or "(none)"
 
 
 def format_personal_profile_block(profile_md: str) -> str:
@@ -314,12 +309,18 @@ def select_related_memory_user_ids(
     member_aliases: Iterable[MatchedMemberAlias],
     member_identities: Iterable[MatchedMemberIdentity] = (),
 ) -> list[int]:
-    candidates = [
-        *(int(user_id) for user_id in mentioned_user_ids),
-        *(item.user_id for item in member_aliases),
-        *(item.user_id for item in member_identities),
-    ]
-    return [uid for uid in dict.fromkeys(candidates) if uid != current_user_id][:MAX_RELATED_MEMORY_USERS]
+    candidates = chain(
+        map(int, mentioned_user_ids),
+        (alias.user_id for alias in member_aliases),
+        (identity.user_id for identity in member_identities),
+    )
+    selected: list[int] = []
+    for owner in candidates:
+        if owner != current_user_id and owner not in selected:
+            selected.append(owner)
+            if len(selected) == MAX_RELATED_MEMORY_USERS:
+                break
+    return selected
 
 
 def should_include_channel_aliases_for_prompt(*, prompt: str, context_text: str) -> bool:

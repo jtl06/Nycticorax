@@ -30,10 +30,15 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    [ToolRunner](../src/nycti/chat/tool_runner.py) overlaps independent work. A report
    waits for watchlist edits; a failed edit must not silently quote the old list.
    A complete report and its save receipt can finish together without a second model turn.
-5. [AgentReply](../src/nycti/chat/contracts.py) carries text, usage, sources, typed report receipts and diagnostics.
-   Buttons and images use the typed result. Only delivered messages get durable
-   links for callbacks. [Run summaries](../src/nycti/chat/run_state.py) freeze at completion,
-   before background logging. Never use diagnostics as permission to act.
+5. [AgentReply](../src/nycti/chat/contracts.py) separates the model answer from
+   server receipts. Discord renders charts from [typed reports](../src/nycti/market_reports.py);
+   text clients and rendering failures use the same values. The agent schedules learning
+   only after complete delivery. [Feedback](../src/nycti/feedback.py) binds delivered
+   messages to scoped snapshots for buttons, corrections and reports.
+6. A [run record](../src/nycti/agent_trace.py) freezes counters, steps and model
+   usage before background logging. The writer never queues prompts or tool results.
+   [Usage reports](../src/nycti/usage.py) serve both Discord and diagnostics.
+   Never use diagnostics as permission to act.
 
 ## Add a tool
 
@@ -46,15 +51,17 @@ to [the registry](../src/nycti/chat/tools/registry.py).
    annotation. Append nested model usage to `context.usage_records` immediately,
    even if the tool can time out later. Return `ToolExecutionResult`. Separate data from formatting;
    see [market history](../src/nycti/market_history.py) and [the adapter](../src/nycti/chat/tools/history.py).
-3. Register one `ToolSpec` for availability, policy, cost and timeout. `invoke` checks
+3. Add a `ToolSpec` to the handler module's `TOOLS` tuple. Declare availability,
+   evidence visibility (private by default), timing, cost and timeout. `invoke` checks
    availability and input before dispatch. Use `once_per_run` for single-use tools.
    Wire clients in `runtime.py`. Independent tools run together. Set `strict_json = True`
    for writes. Use `Schedule.SETTINGS` and [scope.writes.commit](../src/nycti/chat/tool_io.py)
    for personal edits, `Schedule.AFTER_SETTINGS` for dependent reads. External actions
    still need [server-validated confirmation](../src/nycti/chat/action_confirmation.py).
 4. `content` is model evidence, never a fallback. Set `fallback_reply` only for text
-   safe to show if synthesis fails. Use `direct_reply` for authoritative receipts,
-   and `terminal=True` only if that receipt answers the entire request.
+   safe to show if synthesis fails. Use `receipt` for an authoritative confirmation or
+   market report, and `terminal=True` only if it answers the entire request.
+   Quote coverage comes from per-symbol results, never by parsing prose or counters.
 5. Follow the [single-registration test](../tests/test_chat_orchestrator.py) for
    offline success, invalid input and permissions. Test partial failure and add a
    synthetic [replay](../benchmarks/README.md) for multi-turn behavior. Don't put
@@ -62,6 +69,10 @@ to [the registry](../src/nycti/chat/tools/registry.py).
 
 ## Other extension points
 
+- **Settings and storage:** Declare parsing, limits and aliases with the field in
+  [Settings](../src/nycti/config.py). Record schema upgrades in the existing
+  [migration ledger](../src/nycti/db/session.py); adding a model column alone
+  does not migrate an existing SQLite file.
 - **Providers:** [endpoint](../src/nycti/llm/endpoint.py) owns one transport and
   provider attempts. [Client](../src/nycti/llm/client.py) owns quota and fallback
   across endpoints. Depend on `ChatModel` for tool turns, [TextModel](../src/nycti/llm/types.py)
@@ -71,7 +82,7 @@ to [the registry](../src/nycti/chat/tools/registry.py).
   Recheck controls under the catalog lock before rotating a managed slot.
 - **Memory:** [extraction](../src/nycti/memory/extractor.py) checks each fact against
   the current author's words in one background call. Only bounded attribute names,
-  not stored values, help it reuse keys. [Writes](../src/nycti/memory/writes.py)
+  not stored values, help it reuse keys. [Writes](../src/nycti/memory/service.py)
   recheck opt-in and apply corrections to the contributor's own rows. Prompt and
   tool recall share [ranking](../src/nycti/memory/retriever.py) over
   [visible rows](../src/nycti/memory/queries.py). [Preferences](../src/nycti/memory/profile.py)

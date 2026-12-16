@@ -86,7 +86,7 @@ class ChatOrchestrator:
             raise
         finally:
             if self.telemetry_writer is not None:
-                queued = self.telemetry_writer.submit(run, scope=scope)
+                queued = self.telemetry_writer.submit(run.freeze(), scope=scope)
                 if metrics is not None:
                     metrics["agent_telemetry_queued"] = int(queued)
 
@@ -142,9 +142,9 @@ class TurnEngine:
                 break
 
             if turn.tool_calls:
-                if direct := await self.tools.handle(turn):
+                if await self.tools.handle(turn):
                     await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
-                    return direct
+                    return prepare_answer_for_delivery(run, "", metrics=run.metrics)
             elif unusable_answer(turn.text):
                 self._correct_empty(turn)
             elif not self._repair(turn):

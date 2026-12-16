@@ -5,9 +5,6 @@ from typing import Annotated
 
 from sqlalchemy import (
     BigInteger,
-    Boolean,
-    Date,
-    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -21,6 +18,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from nycti.memory.visibility import MemoryVisibility
 from nycti.db.sqlite_schema import UTCDateTime
+from nycti.timezones import DEFAULT_TIMEZONE_NAME
 
 
 def utcnow() -> datetime:
@@ -28,77 +26,90 @@ def utcnow() -> datetime:
 
 
 class Base(DeclarativeBase):
-    type_annotation_map = {datetime: UTCDateTime()}
+    type_annotation_map = {
+        datetime: UTCDateTime(), str: Text,
+        list[str]: JSON, list[int]: JSON, list[float]: JSON, dict[str, object]: JSON,
+    }
 
 
 # Keep column types, defaults and UTC handling identical across models. Mapped[T | None] is nullable.
 AutoId = Annotated[int, mapped_column(Integer, primary_key=True, autoincrement=True)]
 MessageKey = Annotated[int, mapped_column(BigInteger, primary_key=True, autoincrement=False)]
+BigInt = Annotated[int, mapped_column(BigInteger)]
 IndexedDiscordId = Annotated[int, mapped_column(BigInteger, index=True)]
-Counter = Annotated[int, mapped_column(Integer, default=0)]
+Counter = Annotated[int, mapped_column(default=0)]
 CreatedAt = Annotated[datetime, mapped_column(default=utcnow)]
 UpdatedAt = Annotated[datetime, mapped_column(default=utcnow, onupdate=utcnow)]
+StringList = Annotated[list[str], mapped_column(default=list)]
+Str32 = Annotated[str, mapped_column(String(32))]
+Str64 = Annotated[str, mapped_column(String(64))]
+Str255 = Annotated[str, mapped_column(String(255))]
+IndexedStr64 = Annotated[str, mapped_column(String(64), index=True)]
 
 
-class UserSettings(Base):
-    __tablename__ = "user_settings"
+# Never reuse generated IDs referenced by older receipts or memory links.
+_AUTOINCREMENT = {"sqlite_autoincrement": True}
 
-    id: Mapped[AutoId]
-    user_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
-    memory_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    timezone_name: Mapped[str] = mapped_column(String(64), default="America/Los_Angeles")
-    personal_profile_md: Mapped[str] = mapped_column(Text, default="")
-    market_watchlist: Mapped[list[str] | None] = mapped_column(JSON)
+
+class _Row(Base):
+    __abstract__ = True
+    __table_args__: dict[str, bool] | tuple[object, ...] = _AUTOINCREMENT
+    id: Mapped[AutoId] = mapped_column(sort_order=-1)
+
+
+class _Timestamps:
     created_at: Mapped[CreatedAt]
     updated_at: Mapped[UpdatedAt]
 
 
-class Memory(Base):
+def _label(default: str, length: int = 24, *, index: bool | None = None) -> Mapped[str]:
+    return mapped_column(String(length), default=default, server_default=default, index=index)
+
+
+class UserSettings(_Timestamps, _Row):
+    __tablename__ = "user_settings"
+
+    user_id: Mapped[IndexedDiscordId] = mapped_column(unique=True)
+    memory_enabled: Mapped[bool] = mapped_column(default=False)
+    timezone_name: Mapped[Str64] = mapped_column(default=DEFAULT_TIMEZONE_NAME)
+    personal_profile_md: Mapped[str] = mapped_column(default="")
+    market_watchlist: Mapped[list[str] | None]
+
+
+class Memory(_Timestamps, _Row):
     __tablename__ = "memories"
 
-    id: Mapped[AutoId]
     guild_id: Mapped[IndexedDiscordId | None]
     channel_id: Mapped[IndexedDiscordId | None]
     user_id: Mapped[IndexedDiscordId]
-    source_message_id: Mapped[int | None] = mapped_column(BigInteger)
-    visibility: Mapped[str] = mapped_column(
-        String(24),
-        default=MemoryVisibility.PRIVATE.value,
-        server_default=MemoryVisibility.PRIVATE.value,
-        nullable=False,
-    )
-    category: Mapped[str] = mapped_column(String(32))
-    memory_kind: Mapped[str] = mapped_column(
-        String(24), default="fact", server_default="fact", nullable=False
-    )
-    status: Mapped[str] = mapped_column(
-        String(24), default="active", server_default="active", nullable=False, index=True
-    )
-    subject_key: Mapped[str | None] = mapped_column(String(255), index=True)
-    predicate: Mapped[str | None] = mapped_column(String(64), index=True)
-    object_text: Mapped[str | None] = mapped_column(Text)
-    summary: Mapped[str] = mapped_column(Text)
-    source_excerpt: Mapped[str | None] = mapped_column(Text)
-    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
-    embedding: Mapped[list[float] | None] = mapped_column(JSON)
-    embedding_model: Mapped[str | None] = mapped_column(String(255))
-    confidence: Mapped[float] = mapped_column(Float)
-    reinforcement_count: Mapped[int] = mapped_column(Integer, default=1)
+    source_message_id: Mapped[BigInt | None]
+    visibility: Mapped[str] = _label(MemoryVisibility.PRIVATE.value)
+    category: Mapped[Str32]
+    memory_kind: Mapped[str] = _label("fact")
+    status: Mapped[str] = _label("active", index=True)
+    subject_key: Mapped[Str255 | None] = mapped_column(index=True)
+    predicate: Mapped[IndexedStr64 | None]
+    object_text: Mapped[str | None]
+    summary: Mapped[str]
+    source_excerpt: Mapped[str | None]
+    tags: Mapped[StringList]
+    embedding: Mapped[list[float] | None]
+    embedding_model: Mapped[Str255 | None]
+    confidence: Mapped[float]
+    reinforcement_count: Mapped[int] = mapped_column(default=1)
     consolidation_count: Mapped[Counter]
-    related_entities: Mapped[list[str] | None] = mapped_column(JSON)
-    source_memory_ids: Mapped[list[int] | None] = mapped_column(JSON)
-    supersedes_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    related_entities: Mapped[list[str] | None]
+    source_memory_ids: Mapped[list[int] | None]
+    supersedes_id: Mapped[int | None] = mapped_column(index=True)
     valid_from: Mapped[datetime | None]
     valid_until: Mapped[datetime | None]
     expires_at: Mapped[datetime | None] = mapped_column(index=True)
     last_confirmed_at: Mapped[datetime | None]
     times_retrieved: Mapped[Counter]
     last_retrieved_at: Mapped[datetime | None]
-    created_at: Mapped[CreatedAt]
-    updated_at: Mapped[UpdatedAt]
 
 
-class MemorySnapshot(Base):
+class MemorySnapshot(_Timestamps, Base):
     """Legacy cache table, emptied at upgrade. Prompt views now use the current visible source rows."""
 
     __tablename__ = "memory_snapshots"
@@ -107,88 +118,76 @@ class MemorySnapshot(Base):
     scope_type: Mapped[str] = mapped_column(String(16), index=True)
     user_id: Mapped[IndexedDiscordId | None]
     guild_id: Mapped[IndexedDiscordId | None]
-    content_md: Mapped[str] = mapped_column(Text, default="")
-    source_memory_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    content_md: Mapped[str] = mapped_column(default="")
+    source_memory_ids: Mapped[list[int]] = mapped_column(default=list)
     item_count: Mapped[Counter]
-    source_fingerprint: Mapped[str] = mapped_column(String(64))
-    created_at: Mapped[CreatedAt]
-    updated_at: Mapped[UpdatedAt]
+    source_fingerprint: Mapped[Str64]
 
 
-class ProcedureMemory(Base):
+class ProcedureMemory(_Timestamps, _Row):
     """A generalized, guild-scoped tool-use playbook learned from successful runs."""
 
     __tablename__ = "procedure_memories"
     __table_args__ = (
-        UniqueConstraint(
-            "guild_id",
-            "task_key",
-            name="uq_procedure_memory_guild_task",
-        ),
-        Index(
-            "ix_procedure_memory_guild_status_updated",
-            "guild_id",
-            "status",
-            "updated_at",
-        ),
+        UniqueConstraint("guild_id", "task_key", name="uq_procedure_memory_guild_task"),
+        Index("ix_procedure_memory_guild_status_updated", "guild_id", "status", "updated_at"),
+        _AUTOINCREMENT,
     )
 
-    id: Mapped[AutoId]
     guild_id: Mapped[IndexedDiscordId]
-    task_key: Mapped[str] = mapped_column(String(64))
-    task_pattern: Mapped[str] = mapped_column(Text)
-    steps: Mapped[list[str]] = mapped_column(JSON, default=list)
-    tool_names: Mapped[list[str]] = mapped_column(JSON, default=list)
-    match_terms: Mapped[list[str]] = mapped_column(JSON, default=list)
-    status: Mapped[str] = mapped_column(
-        String(16), default="candidate", server_default="candidate", nullable=False
-    )
-    confidence: Mapped[float] = mapped_column(Float, default=0.5)
-    success_count: Mapped[int] = mapped_column(Integer, default=1)
-    success_streak: Mapped[int] = mapped_column(Integer, default=1)
+    task_key: Mapped[Str64]
+    task_pattern: Mapped[str]
+    steps: Mapped[StringList]
+    tool_names: Mapped[StringList]
+    match_terms: Mapped[StringList]
+    status: Mapped[str] = _label("candidate", 16)
+    confidence: Mapped[float] = mapped_column(default=0.5)
+    success_count: Mapped[int] = mapped_column(default=1)
+    success_streak: Mapped[int] = mapped_column(default=1)
     failure_count: Mapped[Counter]
     times_retrieved: Mapped[Counter]
-    source_message_id: Mapped[int | None] = mapped_column(BigInteger)
-    source_run_id: Mapped[str | None] = mapped_column(String(64))
+    source_message_id: Mapped[BigInt | None]
+    source_run_id: Mapped[Str64 | None]
     last_success_at: Mapped[datetime | None]
     last_failure_at: Mapped[datetime | None]
     last_retrieved_at: Mapped[datetime | None]
-    created_at: Mapped[CreatedAt]
-    updated_at: Mapped[UpdatedAt]
 
 
-class UsageEvent(Base):
-    __tablename__ = "usage_events"
+class _Event(_Row):
+    """Event-specific fields precede the scope; trailing metrics stay before created_at."""
 
-    id: Mapped[AutoId]
-    feature: Mapped[str] = mapped_column(String(32))
-    provider: Mapped[str] = mapped_column(String(32), default="openai")
-    model: Mapped[str] = mapped_column(String(128))
+    __abstract__ = True
     guild_id: Mapped[IndexedDiscordId | None]
     channel_id: Mapped[IndexedDiscordId | None]
     user_id: Mapped[IndexedDiscordId | None]
-    prompt_tokens: Mapped[Counter]
-    completion_tokens: Mapped[Counter]
-    total_tokens: Mapped[Counter]
-    estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
-    created_at: Mapped[CreatedAt]
+    created_at: Mapped[CreatedAt] = mapped_column(sort_order=2)
 
 
-class DailyModelTokenCounter(Base):
+class UsageEvent(_Event):
+    __tablename__ = "usage_events"
+
+    feature: Mapped[Str32]
+    provider: Mapped[Str32] = mapped_column(default="openai")
+    model: Mapped[str] = mapped_column(String(128))
+    prompt_tokens: Mapped[Counter] = mapped_column(sort_order=1)
+    completion_tokens: Mapped[Counter] = mapped_column(sort_order=1)
+    total_tokens: Mapped[Counter] = mapped_column(sort_order=1)
+    estimated_cost_usd: Mapped[float] = mapped_column(default=0.0, sort_order=1)
+
+
+class DailyModelTokenCounter(_Timestamps, Base):
     """Durable UTC-day accounting for a provider/model token allowance."""
 
     __tablename__ = "daily_model_token_counters"
 
-    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
-    model: Mapped[str] = mapped_column(String(255), primary_key=True)
-    usage_day: Mapped[date] = mapped_column(Date, primary_key=True)
-    daily_limit: Mapped[int] = mapped_column(BigInteger)
-    consumed_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
-    reserved_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
-    provider_exhausted: Mapped[bool] = mapped_column(Boolean, default=False)
+    provider: Mapped[Str64] = mapped_column(primary_key=True)
+    model: Mapped[Str255] = mapped_column(primary_key=True)
+    usage_day: Mapped[date] = mapped_column(primary_key=True)
+    daily_limit: Mapped[BigInt]
+    consumed_tokens: Mapped[BigInt] = mapped_column(default=0)
+    reserved_tokens: Mapped[BigInt] = mapped_column(default=0)
+    provider_exhausted: Mapped[bool] = mapped_column(default=False)
     provider_exhausted_at: Mapped[datetime | None]
-    created_at: Mapped[CreatedAt]
-    updated_at: Mapped[UpdatedAt]
 
 
 class ModelTokenReservation(Base):
@@ -198,116 +197,85 @@ class ModelTokenReservation(Base):
     __table_args__ = (
         ForeignKeyConstraint(
             ["provider", "model", "usage_day"],
-            [
-                "daily_model_token_counters.provider",
-                "daily_model_token_counters.model",
-                "daily_model_token_counters.usage_day",
-            ],
+            [DailyModelTokenCounter.provider, DailyModelTokenCounter.model, DailyModelTokenCounter.usage_day],
             ondelete="CASCADE",
         ),
-        Index(
-            "ix_model_token_reservation_active",
-            "provider",
-            "model",
-            "usage_day",
-            "status",
-        ),
+        Index("ix_model_token_reservation_active", "provider", "model", "usage_day", "status"),
     )
 
     reservation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    provider: Mapped[str] = mapped_column(String(64))
-    model: Mapped[str] = mapped_column(String(255))
-    usage_day: Mapped[date] = mapped_column(Date)
-    reserved_tokens: Mapped[int] = mapped_column(BigInteger)
-    actual_tokens: Mapped[int | None] = mapped_column(BigInteger)
-    status: Mapped[str] = mapped_column(String(32), default="active")
+    provider: Mapped[Str64]
+    model: Mapped[Str255]
+    usage_day: Mapped[date]
+    reserved_tokens: Mapped[BigInt]
+    actual_tokens: Mapped[BigInt | None]
+    status: Mapped[Str32] = mapped_column(default="active")
     created_at: Mapped[CreatedAt]
     expires_at: Mapped[datetime] = mapped_column(index=True)
     finalized_at: Mapped[datetime | None]
 
 
-class ToolCallEvent(Base):
+class ToolCallEvent(_Event):
     __tablename__ = "tool_call_events"
 
-    id: Mapped[AutoId]
-    tool_name: Mapped[str] = mapped_column(String(64))
+    tool_name: Mapped[Str64]
     status: Mapped[str] = mapped_column(String(24), default="ok")
-    guild_id: Mapped[IndexedDiscordId | None]
-    channel_id: Mapped[IndexedDiscordId | None]
-    user_id: Mapped[IndexedDiscordId | None]
-    latency_ms: Mapped[Counter]
-    created_at: Mapped[CreatedAt]
+    latency_ms: Mapped[Counter] = mapped_column(sort_order=1)
 
 
-class AgentStepEvent(Base):
+class AgentStepEvent(_Event):
     __tablename__ = "agent_step_events"
 
-    id: Mapped[AutoId]
-    run_id: Mapped[str] = mapped_column(String(64), index=True)
-    step_index: Mapped[int] = mapped_column(Integer)
+    run_id: Mapped[IndexedStr64]
+    step_index: Mapped[int]
     state: Mapped[str] = mapped_column(String(24))
     feature: Mapped[str | None] = mapped_column(String(48))
-    requested_model: Mapped[str | None] = mapped_column(String(255))
-    active_model: Mapped[str | None] = mapped_column(String(255))
-    provider: Mapped[str | None] = mapped_column(String(255))
+    requested_model: Mapped[Str255 | None]
+    active_model: Mapped[Str255 | None]
+    provider: Mapped[Str255 | None]
     attempt: Mapped[Counter]
-    tool_name: Mapped[str | None] = mapped_column(String(64))
-    argument_hash: Mapped[str | None] = mapped_column(String(64))
-    status: Mapped[str | None] = mapped_column(String(32))
-    stop_reason: Mapped[str | None] = mapped_column(String(32))
-    prompt_version: Mapped[str] = mapped_column(String(32))
+    tool_name: Mapped[Str64 | None]
+    argument_hash: Mapped[Str64 | None]
+    status: Mapped[Str32 | None]
+    stop_reason: Mapped[Str32 | None]
+    prompt_version: Mapped[Str32]
     latency_ms: Mapped[Counter]
     prompt_tokens: Mapped[Counter]
     completion_tokens: Mapped[Counter]
     total_tokens: Mapped[Counter]
-    details: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
-    guild_id: Mapped[IndexedDiscordId | None]
-    channel_id: Mapped[IndexedDiscordId | None]
-    user_id: Mapped[IndexedDiscordId | None]
-    created_at: Mapped[CreatedAt]
+    details: Mapped[dict[str, object]] = mapped_column(default=dict)
 
 
-class AgentRunEvent(Base):
+class AgentRunEvent(_Event):
     __tablename__ = "agent_run_events"
 
-    id: Mapped[AutoId]
-    run_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    run_id: Mapped[IndexedStr64] = mapped_column(unique=True)
     final_status: Mapped[str] = mapped_column(String(24))
-    stop_reason: Mapped[str | None] = mapped_column(String(32))
-    failure_reason: Mapped[str | None] = mapped_column(String(255))
+    stop_reason: Mapped[Str32 | None]
+    failure_reason: Mapped[Str255 | None]
     model_turn_count: Mapped[Counter]
     tool_call_count: Mapped[Counter]
     correction_count: Mapped[Counter]
     continuation_count: Mapped[Counter]
     latency_ms: Mapped[Counter]
-    guild_id: Mapped[IndexedDiscordId | None]
-    channel_id: Mapped[IndexedDiscordId | None]
-    user_id: Mapped[IndexedDiscordId | None]
-    created_at: Mapped[CreatedAt]
 
 
-class MessageDebugEvent(Base):
+class MessageDebugEvent(_Event):
     __tablename__ = "message_debug_events"
 
-    id: Mapped[AutoId]
-    part: Mapped[str] = mapped_column(String(64), index=True)
-    guild_id: Mapped[IndexedDiscordId | None]
-    channel_id: Mapped[IndexedDiscordId | None]
-    user_id: Mapped[IndexedDiscordId | None]
-    source_message_id: Mapped[int | None] = mapped_column(BigInteger)
-    latency_ms: Mapped[Counter]
-    created_at: Mapped[CreatedAt]
+    part: Mapped[IndexedStr64]
+    source_message_id: Mapped[BigInt | None] = mapped_column(sort_order=1)
+    latency_ms: Mapped[Counter] = mapped_column(sort_order=1)
 
 
-class Reminder(Base):
+class Reminder(_Row):
     __tablename__ = "reminders"
 
-    id: Mapped[AutoId]
     guild_id: Mapped[IndexedDiscordId | None]
     channel_id: Mapped[IndexedDiscordId]
     user_id: Mapped[IndexedDiscordId]
-    source_message_id: Mapped[int | None] = mapped_column(BigInteger)
-    reminder_text: Mapped[str] = mapped_column(Text)
+    source_message_id: Mapped[BigInt | None]
+    reminder_text: Mapped[str]
     remind_at: Mapped[datetime] = mapped_column(index=True)
     delivered_at: Mapped[datetime | None]
     created_at: Mapped[CreatedAt]
@@ -316,8 +284,8 @@ class Reminder(Base):
 class AppState(Base):
     __tablename__ = "app_state"
 
-    key: Mapped[str] = mapped_column(String(64), primary_key=True)
-    value: Mapped[str] = mapped_column(Text)
+    key: Mapped[Str64] = mapped_column(primary_key=True)
+    value: Mapped[str]
     updated_at: Mapped[UpdatedAt]
 
 
@@ -331,41 +299,29 @@ class SchemaMigration(Base):
 class ResponseDiagnosticSnapshotRecord(Base):
     __tablename__ = "response_diagnostic_snapshots"
     __table_args__ = (
-        Index(
-            "ix_response_diag_scope_expiry",
-            "guild_id",
-            "channel_id",
-            "expires_at",
-            "captured_at",
-        ),
+        Index("ix_response_diag_scope_expiry", "guild_id", "channel_id", "expires_at", "captured_at"),
     )
 
     source_message_id: Mapped[MessageKey]
-    guild_id: Mapped[int] = mapped_column(BigInteger)
-    channel_id: Mapped[int] = mapped_column(BigInteger)
-    source_user_id: Mapped[int] = mapped_column(BigInteger)
-    source_message_url: Mapped[str] = mapped_column(Text)
+    guild_id: Mapped[BigInt]
+    channel_id: Mapped[BigInt]
+    source_user_id: Mapped[BigInt]
+    source_message_url: Mapped[str]
     captured_at: Mapped[datetime]
     expires_at: Mapped[datetime] = mapped_column(index=True)
-    prompt: Mapped[str] = mapped_column(Text)
-    context_lines: Mapped[list[str]] = mapped_column(JSON, default=list)
-    image_context_lines: Mapped[list[str]] = mapped_column(JSON, default=list)
-    reply_text: Mapped[str] = mapped_column(Text)
-    metrics: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    prompt: Mapped[str]
+    context_lines: Mapped[StringList]
+    image_context_lines: Mapped[StringList]
+    reply_text: Mapped[str]
+    metrics: Mapped[dict[str, object]] = mapped_column(default=dict)
 
 
 class ResponseDiagnosticMessageRecord(Base):
     __tablename__ = "response_diagnostic_messages"
 
     bot_message_id: Mapped[MessageKey]
-    source_message_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey(
-            "response_diagnostic_snapshots.source_message_id",
-            ondelete="CASCADE",
-        ),
-        index=True,
-        nullable=False,
+    source_message_id: Mapped[IndexedDiscordId] = mapped_column(
+        ForeignKey(ResponseDiagnosticSnapshotRecord.source_message_id, ondelete="CASCADE")
     )
 
 
@@ -379,114 +335,85 @@ class BadBotFeedbackRecord(Base):
 
     feedback_message_id: Mapped[MessageKey]
     source_message_id: Mapped[IndexedDiscordId]
-    guild_id: Mapped[int] = mapped_column(BigInteger)
-    channel_id: Mapped[int] = mapped_column(BigInteger)
-    source_user_id: Mapped[int] = mapped_column(BigInteger)
-    feedback_user_id: Mapped[int] = mapped_column(BigInteger)
-    source_message_url: Mapped[str] = mapped_column(Text)
-    feedback_message_url: Mapped[str] = mapped_column(Text)
-    feedback_text: Mapped[str] = mapped_column(Text)
-    bundle: Mapped[str] = mapped_column(Text)
+    guild_id: Mapped[BigInt]
+    channel_id: Mapped[BigInt]
+    source_user_id: Mapped[BigInt]
+    feedback_user_id: Mapped[BigInt]
+    source_message_url: Mapped[str]
+    feedback_message_url: Mapped[str]
+    feedback_text: Mapped[str]
+    bundle: Mapped[str]
     created_at: Mapped[CreatedAt]
 
 
-class ChannelAlias(Base):
+class ChannelAlias(_Row):
     __tablename__ = "channel_aliases"
 
-    id: Mapped[AutoId]
     guild_id: Mapped[IndexedDiscordId]
-    alias: Mapped[str] = mapped_column(String(64), index=True)
-    channel_id: Mapped[int] = mapped_column(BigInteger)
+    alias: Mapped[IndexedStr64]
+    channel_id: Mapped[BigInt]
     created_at: Mapped[CreatedAt]
 
 
-class MemberAlias(Base):
+class MemberAlias(_Row):
     __tablename__ = "member_aliases"
 
-    id: Mapped[AutoId]
     guild_id: Mapped[IndexedDiscordId]
     user_id: Mapped[IndexedDiscordId]
-    alias: Mapped[str] = mapped_column(String(64), index=True)
+    alias: Mapped[IndexedStr64]
     note: Mapped[str] = mapped_column(String(180), default="")
-    created_by_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_by_id: Mapped[BigInt | None]
     created_at: Mapped[CreatedAt]
 
 
-class MemberIdentity(Base):
+class MemberIdentity(_Row):
     """Latest Discord names observed for a guild member."""
 
     __tablename__ = "member_identities"
     __table_args__ = (
-        UniqueConstraint(
-            "guild_id",
-            "user_id",
-            name="uq_member_identity_guild_user",
-        ),
+        UniqueConstraint("guild_id", "user_id", name="uq_member_identity_guild_user"),
         Index("ix_member_identity_guild_updated", "guild_id", "updated_at"),
+        _AUTOINCREMENT,
     )
 
-    id: Mapped[AutoId]
     guild_id: Mapped[IndexedDiscordId]
     user_id: Mapped[IndexedDiscordId]
-    username: Mapped[str] = mapped_column(String(64), default="")
-    global_name: Mapped[str] = mapped_column(String(64), default="")
-    display_name: Mapped[str] = mapped_column(String(64), default="")
+    username: Mapped[Str64] = mapped_column(default="")
+    global_name: Mapped[Str64] = mapped_column(default="")
+    display_name: Mapped[Str64] = mapped_column(default="")
     updated_at: Mapped[UpdatedAt]
 
 
-class LiveBenchmarkAttemptRecord(Base):
+class LiveBenchmarkAttemptRecord(_Row):
     """One isolated attempt from an explicitly requested live-model benchmark."""
 
     __tablename__ = "live_benchmark_attempts"
     __table_args__ = (
-        UniqueConstraint(
-            "batch_id",
-            "case_id",
-            "attempt_index",
-            name="uq_live_benchmark_batch_case_attempt",
-        ),
-        Index(
-            "ix_live_benchmark_case_status_created",
-            "case_id",
-            "status",
-            "created_at",
-        ),
-        Index(
-            "ix_live_benchmark_status_created",
-            "status",
-            "created_at",
-        ),
+        UniqueConstraint("batch_id", "case_id", "attempt_index", name="uq_live_benchmark_batch_case_attempt"),
+        Index("ix_live_benchmark_case_status_created", "case_id", "status", "created_at"),
+        Index("ix_live_benchmark_status_created", "status", "created_at"),
+        _AUTOINCREMENT,
     )
 
-    id: Mapped[AutoId]
-    batch_id: Mapped[str] = mapped_column(String(64), index=True)
-    suite_version: Mapped[str] = mapped_column(String(32))
+    batch_id: Mapped[IndexedStr64]
+    suite_version: Mapped[Str32]
     case_id: Mapped[str] = mapped_column(String(96))
-    attempt_index: Mapped[int] = mapped_column(Integer)
+    attempt_index: Mapped[int]
     mode: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(16))
-    score: Mapped[float] = mapped_column(Float, default=0.0)
-    max_score: Mapped[float] = mapped_column(Float, default=0.0)
-    failed_checks: Mapped[list[str]] = mapped_column(JSON, default=list)
-    agent_run_id: Mapped[str | None] = mapped_column(
-        String(64), index=True, nullable=True
-    )
-    model: Mapped[str | None] = mapped_column(String(255))
-    provider: Mapped[str | None] = mapped_column(String(64))
-    profile: Mapped[str | None] = mapped_column(String(32))
+    score: Mapped[float] = mapped_column(default=0.0)
+    max_score: Mapped[float] = mapped_column(default=0.0)
+    failed_checks: Mapped[StringList]
+    agent_run_id: Mapped[IndexedStr64 | None]
+    model: Mapped[Str255 | None]
+    provider: Mapped[Str64 | None]
+    profile: Mapped[Str32 | None]
     prompt_tokens: Mapped[Counter]
     completion_tokens: Mapped[Counter]
     total_tokens: Mapped[Counter]
     latency_ms: Mapped[Counter]
-    tools_called: Mapped[list[str]] = mapped_column(JSON, default=list)
-    error: Mapped[str | None] = mapped_column(Text)
-    failure_artifact_json: Mapped[str | None] = mapped_column(Text)
+    tools_called: Mapped[StringList]
+    error: Mapped[str | None]
+    failure_artifact_json: Mapped[str | None]
     created_at: Mapped[CreatedAt]
     expires_at: Mapped[datetime] = mapped_column(index=True)
-
-
-# Do not reuse deleted IDs: older receipts and memory links may still refer to them.
-for table in Base.metadata.tables.values():
-    primary_key = list(table.primary_key.columns)
-    if len(primary_key) == 1 and type(primary_key[0].type) is Integer and primary_key[0].autoincrement:
-        table.dialect_options["sqlite"]["autoincrement"] = True

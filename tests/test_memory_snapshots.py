@@ -9,6 +9,7 @@ from nycti.memory.snapshots import (
     USER_SNAPSHOT_SCOPE,
     build_memory_snapshot,
     memory_snapshot_score,
+    prompt_snapshot,
 )
 
 
@@ -23,6 +24,8 @@ def _memory(memory_id: int, summary: str, **overrides: object) -> SimpleNamespac
         "category": "preference",
         "memory_kind": "fact",
         "status": "active",
+        "valid_from": None,
+        "predicate": None,
         "summary": summary,
         "source_memory_ids": None,
         "confidence": 0.9,
@@ -41,6 +44,16 @@ def _memory(memory_id: int, summary: str, **overrides: object) -> SimpleNamespac
 
 
 class MemorySnapshotPolicyTests(unittest.TestCase):
+    def test_legacy_private_spellings_never_become_server_memory(self):
+        for spelling in ("private", "PRIVATE", " PRIVATE "):
+            with self.subTest(spelling=spelling):
+                memory = _memory(1, "Private preference", visibility=spelling, guild_id=10)
+                for viewer in (1, 2):
+                    blocks = prompt_snapshot([memory], user_id=viewer, guild_id=10, now=NOW,
+                                             user_max_chars=500, guild_max_chars=500)
+                    self.assertFalse(blocks.guild)
+                    self.assertEqual(viewer == 1, "Private preference" in blocks.user)
+
     def test_reinforced_retrieved_fact_outranks_weak_recent_chatter(self) -> None:
         durable = _memory(
             1,

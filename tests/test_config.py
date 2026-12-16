@@ -26,6 +26,27 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertEqual(settings.openai_chat_model, "example")
         self.assertNotIn("OPENAI_CHAT_MODEL", BASE_ENV)
 
+    def test_env_aliases_blank_values_and_secret_repr(self) -> None:
+        env = dict(BASE_ENV, OPENAI_MEMORY_MODEL="preferred", OPENAI_EFFICIENCY_MODEL=" fallback ",
+                   NYCTI_MAINTENANCE_MODE=" on ", ANTHROPIC_CREDIT="123", ANTHROPIC_API_KEY="fixture-secret")
+        settings = Settings.from_env(env, overrides={
+            "OPENAI_MEMORY_MODEL": " ", "DISCORD_GUILD_ID": " ", "DISCORD_ADMIN_USER_ID": "0",
+            "DISCORD_INVOCATION_MODES": " , ", "PYTHON_TOOL_ENABLED": "", "CHANNEL_CONTEXT_LIMIT": "",
+        })
+        self.assertEqual(settings.openai_memory_model, "fallback")
+        self.assertTrue(settings.maintenance_mode)
+        self.assertEqual(settings.anthropic_credit_usd, 123)
+        self.assertIsNone(settings.discord_guild_id)
+        self.assertEqual(settings.discord_admin_user_id, 0)
+        self.assertEqual(settings.discord_invocation_modes, ("mention_reply",))
+        self.assertTrue(settings.python_tool_enabled)
+        self.assertEqual(settings.channel_context_limit, 12)
+        for secret in ("discord-token", "openai-key", "fixture-secret"):
+            self.assertNotIn(secret, repr(settings))
+        for key in ("DISCORD_TOKEN", "CHANNEL_CONTEXT_LIMIT", "PYTHON_TOOL_ENABLED", "PYTHON_TOOL_TIMEOUT_SECONDS"):
+            with self.subTest(key), self.assertRaisesRegex(ConfigurationError, key):
+                _settings(**{key: " "})
+
     def assert_loads(self, cases: tuple[LoadCase, ...]) -> None:
         for name, env, expected in cases:
             with self.subTest(case=name):
@@ -290,6 +311,10 @@ class ConfigValidationTests(unittest.TestCase):
         cases: tuple[tuple[str, dict[str, Any], str], ...] = (
             ("unsupported database", {"database_url": "postgresql://host/db"}, "DATABASE_URL"),
             ("max completion tokens above limit", {"max_completion_tokens": 8193}, ""),
+            ("bool is not an int", {"io_max_workers": True}, "IO_MAX_WORKERS"),
+            ("float is not an int", {"memory_retrieval_limit": 3.0}, "MEMORY_RETRIEVAL_LIMIT"),
+            ("bool is not a timeout", {"python_tool_timeout_seconds": True}, "PYTHON_TOOL_TIMEOUT_SECONDS"),
+            ("choice normalization is env-only", {"openai_service_tier": "FAST"}, "OPENAI_SERVICE_TIER"),
         )
         for name, kwargs, pattern in cases:
             with self.subTest(case=name), self.assertRaisesRegex(ConfigurationError, pattern):

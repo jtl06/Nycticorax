@@ -27,9 +27,9 @@ def register_channel_commands(bot: Any, *, guild: Any = None) -> None:
         if normalized is None or not channel_id.isdigit():
             await respond(interaction, "Alias must use letters, numbers, `-`, or `_`, and channel_id must be numeric.")
             return
-        row = await in_transaction(bot, lambda session: aliases.set_alias(
-            session, guild_id=guild.id, alias=normalized, channel_id=int(channel_id),
-        ))
+        row = await in_transaction(
+            bot, aliases.set_alias, guild_id=guild.id, alias=normalized, channel_id=int(channel_id),
+        )
         await respond(interaction, f"Alias `{row.alias}` now points to <#{row.channel_id}>.")
 
     @channel_group.command(name="delete", description="Delete a channel alias.")
@@ -38,9 +38,7 @@ def register_channel_commands(bot: Any, *, guild: Any = None) -> None:
         guild = await require_guild(interaction, manage=_MANAGE)
         if guild is None:
             return
-        deleted = await in_transaction(
-            bot, lambda session: aliases.delete_alias(session, guild_id=guild.id, alias=alias)
-        )
+        deleted = await in_transaction(bot, aliases.delete_alias, guild_id=guild.id, alias=alias)
         await respond(interaction, "Channel alias deleted." if deleted else "No channel alias found for that name.")
 
     @channel_group.command(name="list", description="List configured channel aliases.")
@@ -48,7 +46,7 @@ def register_channel_commands(bot: Any, *, guild: Any = None) -> None:
         guild = await require_guild(interaction)
         if guild is None:
             return
-        rows = await read_session(bot, lambda session: aliases.list_aliases(session, guild_id=guild.id))
+        rows = await read_session(bot, aliases.list_aliases, guild_id=guild.id)
         await respond(interaction, format_channel_alias_list(rows))
 
     bot.tree.add_command(channel_group, guild=guild)

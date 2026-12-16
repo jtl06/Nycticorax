@@ -99,7 +99,7 @@ async def build_plsfix_diagnostic_bundle(
     from sqlalchemy import desc, select
 
     from nycti.db.models import AgentStepEvent, MessageDebugEvent, ToolCallEvent
-    from nycti.discord.logs import build_usage_logs_snapshot, format_usage_logs_report
+    from nycti.usage import build_usage_logs_snapshot, format_usage_logs_report
 
     tables: tuple[tuple[str, Any, str, Callable[[Any], list[object]]], ...] = (
         (

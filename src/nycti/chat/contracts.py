@@ -7,7 +7,15 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from nycti.llm.types import LLMUsage
-    from nycti.market_models import MarketReceipt
+    from nycti.market_reports import MarketReceipt
+
+
+def render_reply_text(answer: str, receipts: tuple[str | MarketReceipt, ...]) -> str:
+    """Render server receipts in order before the model's answer."""
+    if not receipts:
+        return answer
+    sections = [item if isinstance(item, str) else item.text for item in receipts]
+    return "\n\n".join([*sections, answer]).strip()
 
 
 class AgentStep(StrEnum):
@@ -44,19 +52,27 @@ class StopReason(StrEnum):
 @dataclass(frozen=True, slots=True, repr=False)
 class AgentReply:
     """Completed foreground run. Diagnostics and steps are internal, not public reply content."""
-    text: str
+    answer: str
     metrics: dict[str, int | str] | None
     stop_reason: StopReason
     status: str
     usage: tuple[LLMUsage, ...] = ()
     steps: tuple[AgentStepRecord, ...] = ()
     sources: tuple[str, ...] = ()
-    reports: tuple[MarketReceipt, ...] = ()
+    receipts: tuple[str | MarketReceipt, ...] = ()
     successful_tools: frozenset[str] = frozenset()
     correction_context: bool = False
     run_id: str | None = None
     corrections: int = 0
     procedure_ids: tuple[int, ...] = ()
+
+    @property
+    def text(self) -> str:
+        return render_reply_text(self.answer, self.receipts)
+
+    @property
+    def reports(self) -> tuple[MarketReceipt, ...]:
+        return tuple(r for r in self.receipts if not isinstance(r, str))
 
 
 @dataclass(frozen=True, slots=True)

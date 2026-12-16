@@ -8,20 +8,17 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from nycti.request_control import RequestCancelled
 from nycti.discord.common import SERVER_ONLY_MESSAGE, require_guild, respond
-from nycti.discord.rate_limits import (
-    DISCORD_OUTBOUND_CIRCUIT_BREAKER,
-    try_discord_request,
-)
+from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
 from nycti.error_debug import send_error_debug_message
+from nycti.request_control import RequestBusy, RequestCancelled, RequestKey
 from nycti_benchmarks.storage import (
     get_live_benchmark_failure_artifact,
     list_recent_live_benchmark_failures,
     save_live_benchmark_attempt,
 )
 from nycti_benchmarks.contracts import (
-    LiveBenchmarkAttempt, LiveBenchmarkMode, LiveBenchmarkStatus, LiveBenchmarkSuiteResult,
+    MAX_LIVE_BENCHMARK_REPEATS, LiveBenchmarkAttempt, LiveBenchmarkMode, LiveBenchmarkStatus, LiveBenchmarkSuiteResult,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -36,7 +33,7 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
     @app_commands.describe(
         mode="Pinned fixture tools, changing live providers, or both",
         case_id="Optional exact case id from benchmarks/live_cases.json",
-        repeats="Attempts per selected case (1-3)",
+        repeats=f"Attempts per selected case (1-{MAX_LIVE_BENCHMARK_REPEATS})",
     )
     @app_commands.choices(
         mode=[app_commands.Choice(name=mode.value.title(), value=mode.value) for mode in LiveBenchmarkMode]
@@ -50,10 +47,11 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
         request_key = await _managed_request_context(interaction, "run real-LLM benchmarks")
         if request_key is None:
             return
-        if not 1 <= repeats <= 3:
-            await respond(interaction, "`repeats` must be between 1 and 3.")
+        if not 1 <= repeats <= MAX_LIVE_BENCHMARK_REPEATS:
+            await respond(interaction, f"`repeats` must be between 1 and {MAX_LIVE_BENCHMARK_REPEATS}.")
             return
-        if bot._active_requests.has_active(request_key):
+        requests = bot._active_requests
+        if requests.has_active(request_key):
             await respond(interaction, "You already have an active request in this channel. Use `/cancel` to stop it.")
             return
         if suite_lock.locked():
@@ -61,28 +59,24 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
             return
 
         async with suite_lock:
-            if not await try_discord_request(
-                lambda: interaction.response.defer(thinking=True, ephemeral=True),
-                circuit_breaker=DISCORD_OUTBOUND_CIRCUIT_BREAKER,
-            ):
-                return
-            if bot._active_requests.has_active(request_key):
-                await _deliver(interaction, "A request started while this suite was being prepared. Try again later.")
+            deferred, _ = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(
+                lambda: interaction.response.defer(thinking=True, ephemeral=True)
+            )
+            if not deferred:
                 return
             try:
-                result, stored_ids = await bot._active_requests.run(
+                result, stored_ids = await requests.run(
                     request_key, _run_suite(bot, mode=mode, case_id=case_id, repeats=repeats),
                 )
+            except RequestBusy:
+                return await _deliver(interaction, "A request started while this suite was being prepared. Try again later.")
             except RequestCancelled:
-                await _deliver(interaction, "Cancelled the suite. Completed attempts remain stored.")
-                return
+                return await _deliver(interaction, "Cancelled the suite. Completed attempts remain stored.")
             except (FileNotFoundError, ValueError) as exc:
-                await _deliver(interaction, f"The live benchmark suite could not start: {exc}")
-                return
+                return await _deliver(interaction, f"The live benchmark suite could not start: {exc}")
             except Exception:
                 LOGGER.exception("Live benchmark suite crashed before producing a result.")
-                await _deliver(interaction, "The live benchmark suite crashed. Check the bot logs.")
-                return
+                return await _deliver(interaction, "The live benchmark suite crashed. Check the bot logs.")
 
         from nycti_benchmarks.reporting import format_live_benchmark_batch_report, format_live_benchmark_suite_summary
 
@@ -106,16 +100,10 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
                 attachment_filename=f"nycti-live-benchmark-{result.batch_id[:12]}.md",
             )
 
-    @benchmark_group.command(
-        name="failures",
-        description="List recent stored live-benchmark failures and errors.",
-    )
+    @benchmark_group.command(name="failures", description="List recent stored live-benchmark failures and errors.")
     @app_commands.guild_only()
-    @app_commands.describe(limit="Number of recent failures to show (1-25)")
-    async def benchmark_failures(
-        interaction: discord.Interaction,
-        limit: int = 10,
-    ) -> None:
+    @app_commands.describe(limit=f"Number of recent failures to show (1-{LIVE_BENCHMARK_FAILURE_LIST_LIMIT})")
+    async def benchmark_failures(interaction: discord.Interaction, limit: int = 10) -> None:
         if await _managed_request_context(interaction, "inspect benchmark failures") is None:
             return
         from nycti_benchmarks.reporting import format_live_benchmark_failures
@@ -125,16 +113,10 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
         )
         await respond(interaction, format_live_benchmark_failures(failures))
 
-    @benchmark_group.command(
-        name="trace",
-        description="Download one stored redacted live-benchmark failure trace.",
-    )
+    @benchmark_group.command(name="trace", description="Download one stored redacted live-benchmark failure trace.")
     @app_commands.guild_only()
     @app_commands.describe(failure_id="Numeric id shown by /benchmark failures")
-    async def benchmark_trace(
-        interaction: discord.Interaction,
-        failure_id: int,
-    ) -> None:
+    async def benchmark_trace(interaction: discord.Interaction, failure_id: int) -> None:
         if await _managed_request_context(interaction, "inspect benchmark traces") is None:
             return
         if failure_id < 1:
@@ -144,7 +126,7 @@ def register_live_benchmark_commands(bot: Any, benchmark_group: Any) -> None:
         if artifact is None:
             await respond(interaction, "No unexpired failure trace exists with that id.")
             return
-        await try_discord_request(lambda: interaction.response.send_message(
+        await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: interaction.response.send_message(
             f"Redacted failure trace `#{failure_id}`.", ephemeral=True,
             file=discord.File(BytesIO(artifact.encode()), filename=f"nycti-live-benchmark-{failure_id}.json"),
         ))
@@ -165,14 +147,8 @@ async def _run_suite(
     stored_ids: dict[str, int] = {}
 
     async def store_attempt(attempt: LiveBenchmarkAttempt) -> None:
-        row_id = await save_live_benchmark_attempt(
-            bot.database,
-            attempt=build_live_benchmark_attempt_input(
-                attempt,
-                manifest_version=manifest.version,
-            ),
-        )
-        stored_ids[attempt.attempt_id] = row_id
+        record = build_live_benchmark_attempt_input(attempt, manifest_version=manifest.version)
+        stored_ids[attempt.attempt_id] = await save_live_benchmark_attempt(bot.database, attempt=record)
 
     result = await run_agent_suite(
         bot.agent, manifest, mode=mode, case_id=case_id, repeats=repeats, on_attempt=store_attempt,
@@ -192,9 +168,7 @@ async def _deliver(interaction: Any, message: str, *, report: str | None = None)
     breaker = DISCORD_OUTBOUND_CIRCUIT_BREAKER
     if not interaction.is_expired():
         try:
-            await try_discord_request(
-                lambda: interaction.followup.send(message, ephemeral=True, **attachment()), circuit_breaker=breaker,
-            )
+            await breaker.request(lambda: interaction.followup.send(message, ephemeral=True, **attachment()))
             return
         except discord.HTTPException:
             LOGGER.warning("Benchmark followup expired; falling back to its channel.", exc_info=True)
@@ -203,17 +177,16 @@ async def _deliver(interaction: Any, message: str, *, report: str | None = None)
     if not callable(send):
         LOGGER.error("Could not deliver benchmark notice: %s", message[:120])
         return
-    await try_discord_request(
+    await breaker.request(
         lambda: send(
             bounded_notice(f"<@{interaction.user.id}> {message}", limit=1950),
             **attachment(),
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[interaction.user], replied_user=False),
-        ),
-        circuit_breaker=breaker,
+        )
     )
 
 
-async def _managed_request_context(interaction: Any, action: str) -> tuple[int, int] | None:
+async def _managed_request_context(interaction: Any, action: str) -> RequestKey | None:
     if not await require_guild(interaction, manage=action):
         return None
     channel_id, user_id = getattr(interaction.channel, "id", None), getattr(interaction.user, "id", None)

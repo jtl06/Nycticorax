@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import logging
 from typing import Any
 
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.timezones import as_utc
@@ -13,10 +14,13 @@ from nycti.config import Settings
 from nycti.db.models import AppState, Memory
 from nycti.llm.payloads import coerce_json_bool, parse_json_object_payload
 from nycti.llm.types import LLMResult, TextModel
+from nycti.memory.extractor import complete_memory
 from nycti.memory.filtering import contains_sensitive_pattern, contains_transient_memory_pattern
-from nycti.memory.lifecycle import MemoryKind, MemoryStatus, close_memory, normalize_related_entities, valid_source_ids
+from nycti.memory.lifecycle import (
+    SUMMARY_SOURCES, MemoryKind, MemoryStatus, close_memory, new_memory, normalize_related_entities, valid_source_ids,
+)
 from nycti.memory.profile import MemoryPreferences
-from nycti.memory.queries import active_rows, insert_memory, newest, owner_scope, window_open
+from nycti.memory.queries import current_values
 from nycti.memory.visibility import MemoryVisibility
 
 LOGGER = logging.getLogger(__name__)
@@ -33,21 +37,12 @@ _CONSOLIDATION_PROMPT = (
 
 
 @dataclass(frozen=True, slots=True)
-class MemoryConsolidationSource:
-    id: int
-    memory_kind: str
-    predicate: str | None
-    object_text: str | None
-    summary: str
-
-
-@dataclass(frozen=True, slots=True)
 class MemoryConsolidationPlan:
     user_id: int
     guild_id: int | None
     current_time: datetime
     state_key: str
-    sources: tuple[MemoryConsolidationSource, ...]
+    sources: tuple[Row[tuple[int, str, str | None, str | None, str]], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,18 +54,8 @@ class MemoryConsolidationDecision:
 
 def _consolidation_sources(user_id: int, now: datetime) -> Any:
     """Active private fact/episode rows eligible to feed a consolidated summary."""
-    return active_rows(
-        window_open(now),
-        Memory.user_id == user_id,
-        Memory.visibility == _PRIVATE.value,
-        Memory.memory_kind.in_([MemoryKind.FACT.value, MemoryKind.EPISODE.value]),
-    )
-
-
-def _source_of(memory: Memory) -> MemoryConsolidationSource:
-    return MemoryConsolidationSource(
-        id=int(memory.id), memory_kind=memory.memory_kind, predicate=memory.predicate,
-        object_text=memory.object_text, summary=memory.summary,
+    return current_values(now, Memory.id, Memory.memory_kind, Memory.predicate, Memory.object_text, Memory.summary).where(
+        Memory.user_id == user_id, Memory.visibility == _PRIVATE, Memory.memory_kind.in_(SUMMARY_SOURCES),
     )
 
 
@@ -94,8 +79,8 @@ class MemoryConsolidator:
         cooldown = getattr(self.settings, "memory_consolidation_cooldown_seconds", 21600)
         if last_run is not None and (current_time - last_run).total_seconds() < cooldown:
             return None
-        rows = await session.scalars(newest(_consolidation_sources(user_id, current_time)).limit(MAX_CONSOLIDATION_SOURCES))
-        sources = tuple(_source_of(memory) for memory in rows.all())
+        stmt = _consolidation_sources(user_id, current_time).order_by(Memory.updated_at.desc(), Memory.created_at.desc())
+        sources = tuple(await session.execute(stmt.limit(MAX_CONSOLIDATION_SOURCES)))
         if len(sources) < getattr(self.settings, "memory_consolidation_min_memories", 6):
             return None
         return MemoryConsolidationPlan(user_id, guild_id, current_time, state_key, sources)
@@ -103,40 +88,23 @@ class MemoryConsolidator:
     async def generate(
         self, plan: MemoryConsolidationPlan,
     ) -> tuple[MemoryConsolidationDecision | None, LLMResult | None]:
-        model = getattr(self.settings, "openai_memory_model", None)
-        if not model:
-            return None, None
-        availability_check = getattr(self.llm_client, "is_model_available", None)
-        if callable(availability_check) and not availability_check(model):
-            return None, None
         memory_lines = "\n".join(
             f"- id={source.id}; kind={source.memory_kind}; predicate={source.predicate or '(legacy)'}; "
             f"summary={source.summary}"
             for source in plan.sources
         )
         try:
-            result = await self.llm_client.complete_chat(
-                model=model,
-                feature="memory_consolidate",
-                max_tokens=480,
-                temperature=0,
-                request_timeout_seconds=8.0,
-                request_max_retries=0,
-                messages=[
-                    {"role": "system", "content": _CONSOLIDATION_PROMPT},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Active memories for user_id={plan.user_id}:\n{memory_lines}\n\n"
-                            "Keep summary under 480 characters and choose 2-12 source IDs from this list."
-                        ),
-                    },
-                ],
+            result = await complete_memory(
+                self.llm_client, getattr(self.settings, "openai_memory_model", None),
+                feature="memory_consolidate", max_tokens=480, system=_CONSOLIDATION_PROMPT, prompt=(
+                    f"Active memories for user_id={plan.user_id}:\n{memory_lines}\n\n"
+                    "Keep summary under 480 characters and choose 2-12 source IDs from this list."
+                ),
             )
         except Exception as exc:
-            LOGGER.warning(
-                "Memory consolidation deferred after provider failure: %s", type(exc).__name__,
-            )
+            LOGGER.warning("Memory consolidation deferred after provider failure: %s", type(exc).__name__)
+            return None, None
+        if result is None:
             return None, None
         payload = parse_json_object_payload(result.text)
         if not payload or not coerce_json_bool(payload.get("should_consolidate")):
@@ -150,12 +118,9 @@ class MemoryConsolidator:
         ids = payload.get("source_ids")
         if not valid_source_ids(ids) or not set(ids) <= {source.id for source in plan.sources}:
             return None, result
-        decision = MemoryConsolidationDecision(
-            summary=summary,
-            source_ids=tuple(ids),
-            related_entities=normalize_related_entities(payload.get("related_entities")),
-        )
-        return decision, result
+        return MemoryConsolidationDecision(
+            summary, tuple(ids), normalize_related_entities(payload.get("related_entities")),
+        ), result
 
     async def apply(
         self, session: AsyncSession, *, plan: MemoryConsolidationPlan,
@@ -174,21 +139,18 @@ class MemoryConsolidator:
             return None
         # A summary cannot be edited by dropping citations: every cited fact must still match.
         planned = {source.id: source for source in plan.sources}
-        rows = await session.scalars(
-            _consolidation_sources(plan.user_id, datetime.now(timezone.utc))
-            .where(Memory.id.in_(decision.source_ids)).execution_options(populate_existing=True)
-        )
-        unchanged = [memory for memory in rows.all() if planned.get(int(memory.id)) == _source_of(memory)]
+        stmt = _consolidation_sources(plan.user_id, datetime.now(timezone.utc)).where(Memory.id.in_(decision.source_ids))
+        # Compare the same projected columns, but use the latest confidences for the mean.
+        rows = await session.execute(stmt.add_columns(Memory.confidence))
+        confidences = [row.confidence for row in rows if row[:-1] == planned.get(row.id)]
         source_ids = list(decision.source_ids)
-        if len(unchanged) < 2 or len(unchanged) != len(source_ids):
+        if not valid_source_ids(source_ids) or len(confidences) != len(source_ids):
             return None
-        subject_key = f"user:{plan.user_id}"
-        existing = await session.scalar(newest(active_rows(
-            *owner_scope(plan.user_id, plan.guild_id, _PRIVATE, MemoryKind.SUMMARY),
-            Memory.subject_key == subject_key,
+        existing = await session.scalar(select(Memory).where(
+            Memory.user_id == plan.user_id, Memory.visibility == _PRIVATE, Memory.memory_kind == MemoryKind.SUMMARY,
+            Memory.status == MemoryStatus.ACTIVE, Memory.subject_key == f"user:{plan.user_id}",
             Memory.predicate == "consolidated_context",
-        )))
-        supersedes_id, consolidation_count = None, 1
+        ).order_by(Memory.updated_at.desc(), Memory.created_at.desc()))
         if existing is not None:
             if existing.source_memory_ids == source_ids and existing.summary == decision.summary:
                 existing.last_confirmed_at = plan.current_time
@@ -196,15 +158,14 @@ class MemoryConsolidator:
                 await session.flush()
                 return existing
             close_memory(existing, MemoryStatus.CONSOLIDATED, plan.current_time)
-            supersedes_id = existing.id
-            consolidation_count = (existing.consolidation_count or 0) + 1
-        confidences = [memory.confidence for memory in unchanged]
-        return await insert_memory(
-            session, plan.current_time, guild_id=plan.guild_id, user_id=plan.user_id,
+        summary = new_memory(
+            plan.current_time, guild_id=plan.guild_id, user_id=plan.user_id,
             visibility=_PRIVATE.value, category="project", memory_kind=MemoryKind.SUMMARY.value,
-            subject_key=subject_key, predicate="consolidated_context", object_text=decision.summary,
-            summary=decision.summary, source_excerpt=None, tags=["consolidated"],
-            confidence=min(sum(confidences) / len(source_ids), 1.0),
-            consolidation_count=consolidation_count, related_entities=list(decision.related_entities),
-            source_memory_ids=source_ids, supersedes_id=supersedes_id,
+            predicate="consolidated_context", object_text=decision.summary, summary=decision.summary, tags=["consolidated"],
+            confidence=min(sum(confidences) / len(source_ids), 1.0), related_entities=list(decision.related_entities),
+            consolidation_count=(existing.consolidation_count or 0) + 1 if existing else 1,
+            source_memory_ids=source_ids, supersedes_id=existing.id if existing else None,
         )
+        session.add(summary)
+        await session.flush()
+        return summary

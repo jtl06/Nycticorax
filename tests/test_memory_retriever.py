@@ -11,8 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from nycti.config import Settings
 from nycti.db.models import Base, Memory, UserSettings
-from nycti.memory.retriever import MemoryRetriever
-from nycti.memory.scoring import cosine_similarity
+from nycti.memory.retriever import MemoryRetriever, cosine_similarity
 
 NOW = datetime.now(timezone.utc)
 KEYBOARD_QUERY = "What keyboard do I use?"

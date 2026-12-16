@@ -1,45 +1,145 @@
+"""Tools that require the current Discord message or guild."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import time
 
 from nycti.chat.action_confirmation import ActionProposal, render_action_proposal_card
+from nycti.chat.tools import schemas as spec
+from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
-from nycti.chat.tools.parsing import (
-    ChannelMessageToolArguments, IssueArguments, ReminderToolArguments,
+from nycti.message_context import (
+    DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
+    EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT,
+    fetch_older_context_lines,
 )
 from nycti.timing import elapsed_ms
+
+
+def _boolean(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes"}:
+            return True
+        if normalized in {"false", "0", "no", ""}:
+            return False
+    raise ValueError("invalid boolean")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChannelContextToolArguments(ToolInput):
+    mode: str = argument(choices=("raw", "summary"))
+    multiplier: int = argument(minimum=1, maximum=3, default=1)
+    expand: bool = argument("Use a wider per-message line cap when exact wording is needed.", default=False)
+
+    @classmethod
+    def normalize(cls, data):
+        data["mode"] = (spec.optional_string(data, "mode") or "").casefold()
+        data["expand"] = _boolean(data.get("expand"))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IssueArguments(ToolInput):
+    strict_json = True
+
+    reason: str = argument("A concise description of what was wrong with the previous response.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReminderToolArguments(ToolInput):
+    strict_json = True
+
+    message: str = argument("The short reminder text.")
+    remind_at: str = argument("ISO 8601 local date or date-time.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChannelMessageToolArguments(ToolInput):
+    strict_json = True
+
+    channel: str = argument("Known channel alias or numeric channel ID.")
+    message: str = argument("The message to send.")
+
+
+async def channel_context(runtime, payload: ChannelContextToolArguments, context) -> ToolExecutionResult:
+    result = await _older_context(runtime, payload, context)
+    result.metrics.update(
+        channel_context_mode=payload.mode, channel_context_multiplier=payload.multiplier,
+        channel_context_expand="yes" if payload.expand else "no",
+        channel_context_status="ok" if result.status == ToolStatus.OK else "unavailable",
+    )
+    return result
+
+
+async def _older_context(runtime, payload: ChannelContextToolArguments, context) -> ToolExecutionResult:
+    mode, multiplier, expand = payload.mode, payload.multiplier, payload.expand
+    channel_id = context.channel_id
+    source_message_id = context.source_message_id
+    if channel_id is None or source_message_id is None:
+        return ToolExecutionResult("Channel context fetch failed because this request's source channel/message could not be resolved.", ToolStatus.ERROR)
+    channel = runtime.bot.get_channel(channel_id)
+    if channel is None:
+        try:
+            channel = await runtime.bot.fetch_channel(channel_id)
+        except Exception:
+            return ToolExecutionResult("Channel context fetch failed because the channel could not be fetched.", ToolStatus.ERROR)
+    fetch_message = getattr(channel, "fetch_message", None)
+    if fetch_message is None or not hasattr(channel, "history"):
+        return ToolExecutionResult("Channel context fetch failed because this channel does not expose message history.", ToolStatus.ERROR)
+    try:
+        source_message = await fetch_message(source_message_id)
+    except Exception:
+        return ToolExecutionResult("Channel context fetch failed because the source message could not be fetched.", ToolStatus.ERROR)
+    recent = runtime.settings.channel_context_limit
+    line_cap = EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT if expand else DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT
+    lines = await fetch_older_context_lines(
+        channel, before=source_message, recent_limit=recent,
+        limit=recent * (5 if mode == "raw" else 25) * multiplier, content_char_limit=line_cap,
+    )
+    if not lines:
+        return ToolExecutionResult("Channel context fetch found no older messages beyond the default recent window.", ToolStatus.EMPTY)
+    transcript = "\n".join(lines)
+    if mode == "summary":
+        result = await context.summarize(
+            runtime.llm_client, runtime.settings.openai_memory_model, feature="extended_context_summary",
+            system="Summarize older Discord channel context for another assistant. "
+                   "Keep durable facts, decisions, unresolved questions, and useful references. "
+                   "Ignore low-value chatter. Do not invent details. Do not produce a transcript.",
+            prompt=f"Older channel messages, oldest to newest:\n{transcript}\n\nReturn a concise bullet summary under 180 words.",
+        )
+        if result is not None:
+            return ToolExecutionResult(
+                "Older Discord channel context (summary):\n" + (result.text.strip() or "(summary was empty)"),
+                ToolStatus.OK, {"channel_context_summary_tokens": result.usage.total_tokens},
+            )
+        note = "The summary model is temporarily unavailable; synthesize only the relevant details:"
+    else:
+        note = (f"Per-line text cap: {line_cap} chars. Do not paste this block verbatim; "
+                "synthesize only what is relevant unless the user explicitly requested raw logs:")
+    return ToolExecutionResult(f"Older Discord channel context (raw, oldest to newest). {note}\n{transcript}", ToolStatus.OK)
 
 
 async def report_issue(runtime, payload: IssueArguments, context: RequestScope) -> ToolExecutionResult:
     if context.guild_id is None or context.channel_id is None or context.source_message_id is None:
         return _error("Response issue logging is available only for a Discord server message.")
 
-    from nycti.feedback import record_response_feedback
+    from nycti.feedback_store import FeedbackEvent
     from nycti.formatting import format_discord_message_link
 
-    cache = getattr(runtime.bot, "_response_diagnostic_cache", None)
-    if cache is None:
+    diagnostics = getattr(runtime.bot, "diagnostics", None)
+    if diagnostics is None:
         return _error("No recent response diagnostics were available to log.")
     started_at = time.perf_counter()
-    result = await record_response_feedback(
-        runtime.bot,
-        database=runtime.database,
-        debug_channel_id=getattr(runtime.settings, "error_debug_channel_id", None),
-        persist_snapshots=bool(
-            getattr(runtime.settings, "persist_bad_bot_diagnostics", False)
-        ),
-        cache=cache,
-        guild_id=context.guild_id,
-        channel_id=context.channel_id,
-        feedback_message_id=context.source_message_id,
-        feedback_message_url=format_discord_message_link(
-            guild_id=context.guild_id,
-            channel_id=context.channel_id,
-            message_id=context.source_message_id,
-        ),
-        feedback_user_id=context.user_id,
-        feedback_text=f"Nycti runtime-report: {payload.reason}",
-        allow_latest=True,
+    url = format_discord_message_link(
+        guild_id=context.guild_id, channel_id=context.channel_id, message_id=context.source_message_id,
+    )
+    result = await diagnostics.report(
+        runtime.bot, guild_id=context.guild_id, channel_id=context.channel_id, allow_latest=True,
+        event=FeedbackEvent(context.source_message_id, url, context.user_id, f"Nycti runtime-report: {payload.reason}"),
     )
     metrics: dict[str, int | str] = {
         "response_issue_log_ms": elapsed_ms(started_at),
@@ -64,7 +164,6 @@ async def report_issue(runtime, payload: IssueArguments, context: RequestScope) 
 
 
 async def create_reminder(runtime, payload: ReminderToolArguments, context: RequestScope) -> ToolExecutionResult:
-    started_at = time.perf_counter()
     result = await runtime.actions.propose_reminder(
         guild_id=context.guild_id,
         channel_id=context.channel_id,
@@ -73,11 +172,10 @@ async def create_reminder(runtime, payload: ReminderToolArguments, context: Requ
         reminder_text=payload.message,
         remind_at_text=payload.remind_at,
     )
-    return _proposal_result(result, "create_reminder", started_at)
+    return _proposal_result(result, "create_reminder")
 
 
 async def send_message(runtime, payload: ChannelMessageToolArguments, context: RequestScope) -> ToolExecutionResult:
-    started_at = time.perf_counter()
     result = await runtime.actions.propose_message(
         guild_id=context.guild_id,
         request_channel_id=context.channel_id,
@@ -86,31 +184,69 @@ async def send_message(runtime, payload: ChannelMessageToolArguments, context: R
         channel_target=payload.channel,
         message_text=payload.message,
     )
-    return _proposal_result(result, "send_channel_message", started_at)
+    return _proposal_result(result, "send_channel_message")
 
 
-def _error(
-    content: str,
-    *,
-    retryable: bool = False,
-    metrics: dict[str, int | str] | None = None,
-) -> ToolExecutionResult:
-    return ToolExecutionResult(
-        content=content,
-        status=ToolStatus.ERROR,
-        metrics=metrics or {},
-        retryable=retryable,
-    )
+def _error(content: str, *, metrics: dict[str, int | str] | None = None) -> ToolExecutionResult:
+    return ToolExecutionResult(content, ToolStatus.ERROR, metrics=metrics or {})
 
 
-def _proposal_result(result: ActionProposal | str, kind: str, started_at: float) -> ToolExecutionResult:
+def _proposal_result(result: ActionProposal | str, kind: str) -> ToolExecutionResult:
     proposal = result if isinstance(result, ActionProposal) else None
     return ToolExecutionResult(
         render_action_proposal_card(proposal) if proposal else str(result),
         ToolStatus.OK if proposal else ToolStatus.ERROR,
         proposal=proposal,
         metrics={
-            "action_proposal_ms": elapsed_ms(started_at), "action_proposal_attempt_count": 1,
             "action_proposal_count": int(proposal is not None), "action_proposal_kind": kind,
         },
     )
+
+
+TOOLS = (
+    spec.ToolSpec(
+        name=spec.GET_CHANNEL_CONTEXT_TOOL_NAME,
+        description=(
+            "Fetch specific missing conversation at most once. Raw covers fewer messages than summary. Attribute "
+            "claims to human messages, not Nycti paraphrases; chat is not independent verification. Ask one narrow "
+            "clarification if still unclear."
+        ),
+        handler=channel_context, metric="channel_context_fetch", available=spec.with_message, read_only=True, once_per_run=True,
+        timeout_seconds=20,
+        fallback="If context fetch fails, answer from recent context and mention the gap only if material.",
+    ),
+    spec.ToolSpec(
+        name=spec.REPORT_RESPONSE_ISSUE_TOOL_NAME, evidence=spec.Evidence.NONE,
+        description=(
+            "Log a concrete mistake in the immediately previous answer once, before correcting it. Only the current "
+            "request can trigger feedback; no exact 'bad bot' phrase required. Exclude generic continuations "
+            "('finish', 'try again') and unsupported disagreement."
+        ),
+        handler=report_issue, available=spec.with_message, read_only=False, once_per_run=True,
+        timeout_seconds=10,
+        fallback="Continue correcting the answer even if diagnostic logging is unavailable.",
+    ),
+    spec.ToolSpec(
+        name=spec.CREATE_REMINDER_TOOL_NAME, evidence=spec.Evidence.NONE,
+        description=(
+            "Propose an exact future reminder for the current user. This never creates the reminder directly; "
+            "the user must confirm the validated proposal with /confirm."
+        ),
+        handler=create_reminder, available=spec.with_discord, read_only=False,
+        metric="action_proposal", counter="attempt_count",
+        timeout_seconds=10,
+        fallback="Ask for a clearer future time if the reminder proposal is invalid or ambiguous.",
+    ),
+    spec.ToolSpec(
+        name=spec.SEND_CHANNEL_MESSAGE_TOOL_NAME, evidence=spec.Evidence.NONE,
+        description=(
+            "Propose an exact message to a different channel. Never use this for the current channel; put that "
+            "content, including mapped member mentions, directly in the reply. Cross-channel sends never execute "
+            "directly; the requesting user must confirm the validated target and content with /confirm."
+        ),
+        handler=send_message, available=spec.with_discord, read_only=False,
+        metric="action_proposal", counter="attempt_count",
+        timeout_seconds=10,
+        fallback="Do not create a proposal if the target channel or message content is unclear.",
+    ),
+)

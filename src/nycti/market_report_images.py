@@ -6,8 +6,9 @@ import random
 
 from PIL import Image, ImageDraw
 
-from nycti.market_models import MarketReceipt, MarketReport
-from nycti.market_reports import DISPLAY_SESSIONS, render_market_report
+from nycti.chat.contracts import render_reply_text
+from nycti.market_models import MarketReport
+from nycti.market_reports import DISPLAY_SESSIONS, MarketReceipt
 from nycti.table_images import TableImage, TableImageExtraction, encode_png, load_font
 
 IMAGE_PREFIX = "nycti-watchlist-"
@@ -137,18 +138,15 @@ def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableIm
     return encode_png(image, filename)
 
 
-def extract_market_report_images(text: str, receipts: tuple[MarketReceipt, ...]) -> TableImageExtraction:
-    """Render only exact server-authored blocks. Model text alone cannot produce a watchlist image."""
-    sections = text.split("\n\n")
+def render_receipt_images(answer: str, receipts: tuple[str | MarketReceipt, ...]) -> TableImageExtraction:
+    """Select only server receipts for rendering. Never search or edit the model's commentary."""
+    remaining: list[str | MarketReceipt] = []
     images: list[TableImage] = []
     for receipt in receipts:
-        report = receipt.report
-        if receipt.display != "image" or not isinstance(report, MarketReport):
-            continue
-        if (rendered_text := render_market_report(report)) not in sections:
-            continue
-        if len(images) + math.ceil(len(report.rows) / ROWS_PER_IMAGE) > MAX_IMAGES:
-            continue
-        images.extend(render_market_report_images(report, index=len(images) + 1))
-        sections.remove(rendered_text)
-    return TableImageExtraction("\n\n".join(sections).strip(), images)
+        if (isinstance(receipt, MarketReceipt) and receipt.display == "image"
+                and isinstance(receipt.report, MarketReport)
+                and len(images) + math.ceil(len(receipt.report.rows) / ROWS_PER_IMAGE) <= MAX_IMAGES):
+            images.extend(render_market_report_images(receipt.report, index=len(images) + 1))
+        else:
+            remaining.append(receipt)
+    return TableImageExtraction(render_reply_text(answer, tuple(remaining)), images)

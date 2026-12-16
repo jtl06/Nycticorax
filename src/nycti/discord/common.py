@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 import discord
 
 from nycti.discord.rate_limits import try_discord_request
 
+P = ParamSpec("P")
 T = TypeVar("T")
 
 SERVER_ONLY_MESSAGE = "This command only works in a server channel."
@@ -37,17 +38,21 @@ async def require_user(interaction: discord.Interaction) -> bool:
     return False
 
 
-async def in_transaction(bot: Any, operation: Callable[[Any], Awaitable[T]]) -> T:
+async def in_transaction(
+    bot: Any, operation: Callable[Concatenate[Any, P], Awaitable[T]], *args: P.args, **kwargs: P.kwargs,
+) -> T:
     """Run one command write in a short-lived session and commit it."""
     async with bot.database.session() as session:
-        result = await operation(session)
+        result = await operation(session, *args, **kwargs)
         await session.commit()
     return result
 
 
-async def read_session(bot: Any, operation: Callable[[Any], Awaitable[T]]) -> T:
+async def read_session(
+    bot: Any, operation: Callable[Concatenate[Any, P], Awaitable[T]], *args: P.args, **kwargs: P.kwargs,
+) -> T:
     async with bot.database.session() as session:
-        return await operation(session)
+        return await operation(session, *args, **kwargs)
 
 
 async def require_guild(interaction: discord.Interaction, *, manage: str | None = None) -> discord.Guild | None:

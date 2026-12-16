@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from nycti.discord.logs import usage_logs_report
+from nycti.usage import usage_logs_report
 
 if TYPE_CHECKING:
     from nycti.config import Settings

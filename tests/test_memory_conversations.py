@@ -148,6 +148,19 @@ class MemoryConversationTests(DatabaseCase):
             self.assertEqual(2, await db.scalar(select(func.count()).select_from(UsageEvent)
                                                .where(UsageEvent.feature == "memory_store_embed")))
 
+    async def test_rekey_embeds_the_stored_summary_not_the_incoming_case_variant(self):
+        text = "I prefer Helix."
+        await self.say(1, text, fact(text, "editor", "Uses Helix"))
+        self.memory.embedding_model = "vectors"
+        usage = LLMUsage("memory_store_embed", "vectors", 6, 0, 6, 0)
+        provider = self.memory.llm_client.create_embedding = AsyncMock(return_value=EmbeddingResult([[0.1]], usage))
+        await self.say(1, text, fact(text, "preferred_editor", "uses helix"))
+        provider.assert_awaited_once()
+        self.assertEqual(["Uses Helix"], provider.await_args.kwargs["text"])
+        async with self.sessions() as db:
+            row = (await db.scalars(select(Memory))).one()
+            self.assertEqual(("preferred_editor", "Uses Helix", [0.1]), (row.predicate, row.summary, row.embedding))
+
     async def test_guild_conventions_resolve_by_confirmation_not_popularity_or_author(self):
         for owner, name, guild in [(1, "moon launches", 10), (2, "test flights", 10), (3, "dry runs", 11)]:
             text = f"We call broken deploys {name}."

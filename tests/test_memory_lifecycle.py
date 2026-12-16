@@ -30,12 +30,6 @@ from nycti.memory.maintenance import repair_memory_store
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.service import MemoryService
 from nycti.memory.visibility import MemoryVisibility
-from nycti.memory.writes import (
-    WriteAction,
-    admit_memory_candidate,
-    decide_memory_write,
-    is_sensitive_candidate,
-)
 
 
 def _settings(**overrides: object) -> object:
@@ -162,54 +156,66 @@ class MemoryLifecyclePolicyTests(unittest.TestCase):
 
     def test_validity_windows_fail_closed(self) -> None:
         now = datetime.now(timezone.utc)
-        self.assertFalse(memory_is_recallable(SimpleNamespace(status="active", expires_at=now - timedelta(seconds=1)), now=now))
-        self.assertFalse(memory_is_recallable(SimpleNamespace(status="superseded"), now=now))
+        self.assertFalse(memory_is_recallable(_row("Expired", expires_at=now - timedelta(seconds=1)), now=now))
+        self.assertFalse(memory_is_recallable(_row("Closed", status="superseded"), now=now))
 
 
-class MemoryWritePolicyTests(unittest.TestCase):
-    @staticmethod
-    def _write(value: str, **kwargs: object):  # type: ignore[no-untyped-def]
-        return admit_memory_candidate(
-            _candidate(value, **kwargs),  # type: ignore[arg-type]
-            user_id=1, guild_id=10, channel_id=20, source_message_id=30,
-        )
+class MemoryWritePolicyTests(DatabaseCase):
+    async def test_decision_covers_every_write_outcome(self) -> None:
+        service = _service()
+        async with self.sessions() as session:
+            await service.set_enabled(session, 1, True)
 
-    @staticmethod
-    def _row(value: str) -> Memory:
-        return cast(Memory, SimpleNamespace(object_text=value, summary=f"Prefers {value}"))
+            async def write(candidate: MemoryCandidate) -> Memory | None:
+                return await service.store_memory_candidate(
+                    session, candidate=candidate, user_id=1, guild_id=10, channel_id=20, source_message_id=30,
+                )
 
-    def test_decision_covers_every_write_outcome(self) -> None:
-        current, twin = self._row("Helix"), self._row("Vim")
-        retract = self._write("", operation=MemoryOperation.RETRACT)
-        self.assertIs(WriteAction.IGNORE, decide_memory_write(retract, current=None, twin=None).action)
-        retracted = decide_memory_write(retract, current=current, twin=None)
-        self.assertEqual((WriteAction.RETRACT, current, None), (retracted.action, retracted.target, retracted.superseded))
+            retract = _candidate("", operation=MemoryOperation.RETRACT)
+            self.assertIsNone(await write(retract))
+            current = await write(_candidate("Helix"))
+            assert current is not None
+            self.assertIsNone(current.supersedes_id)
+            twin = await write(_candidate("Vim", predicate="secondary_editor"))
+            assert twin is not None
+            same = await write(replace(_candidate("  helix "), summary=twin.summary))
+            self.assertIs(current, same)
+            self.assertEqual((2, 1), (current.reinforcement_count, twin.reinforcement_count))
 
-        same = decide_memory_write(self._write("  helix "), current=current, twin=twin)
-        self.assertEqual((WriteAction.REINFORCE, current, None), (same.action, same.target, same.superseded))
-        rekey = decide_memory_write(self._write("Zed"), current=current, twin=twin)
-        self.assertEqual((WriteAction.REKEY, twin, current), (rekey.action, rekey.target, rekey.superseded))
-        changed = decide_memory_write(self._write("Zed"), current=current, twin=None)
-        self.assertEqual((WriteAction.INSERT, None, current), (changed.action, changed.target, changed.superseded))
-        fresh = decide_memory_write(self._write("Zed"), current=None, twin=None)
-        self.assertEqual((WriteAction.INSERT, None), (fresh.action, fresh.superseded))
-        # The current row is history to supersede, never a twin to revive.
-        self_twin = decide_memory_write(self._write("Zed"), current=current, twin=current)
-        self.assertEqual((WriteAction.INSERT, current), (self_twin.action, self_twin.superseded))
+            moved = await write(replace(_candidate("Zed"), summary=twin.summary))
+            self.assertIs(twin, moved)
+            self.assertEqual((MemoryStatus.SUPERSEDED, "preferred_editor", "Zed"),
+                             (current.status, twin.predicate, twin.object_text))
+            self.assertIs(twin, await write(retract))
+            self.assertEqual(MemoryStatus.RETRACTED, twin.status)
+
+            fresh = await write(_candidate("Zed"))
+            assert fresh is not None
+            self.assertIsNone(fresh.supersedes_id)
+            changed = await write(_candidate("Vim"))
+            assert changed is not None
+            self.assertEqual((MemoryStatus.SUPERSEDED, fresh.id), (fresh.status, changed.supersedes_id))
+            # A changed value with identical summary must not revive its own predecessor.
+            replacement = await write(replace(_candidate("Helix"), summary=changed.summary))
+            assert replacement is not None
+            self.assertEqual((MemoryStatus.SUPERSEDED, changed.id), (changed.status, replacement.supersedes_id))
 
     def test_admission_normalizes_scope_and_key_without_a_session(self) -> None:
         lore = replace(_candidate("moon launches", predicate="x" * 80), suggested_visibility=MemoryVisibility.LORE)
         lore.memory_kind = MemoryKind.LORE
-        admitted = admit_memory_candidate(lore, user_id=1, guild_id=10, channel_id=20, source_message_id=30)
+        now = datetime.now(timezone.utc)
+        admitted = lore.as_memory(now, user_id=1, guild_id=10, channel_id=20, source_message_id=30)
+        assert admitted is not None and admitted.predicate is not None
         self.assertEqual((MemoryVisibility.LORE, "guild:10", 64), (admitted.visibility, admitted.subject_key, len(admitted.predicate)))
-        dm = admit_memory_candidate(lore, user_id=1, guild_id=None, channel_id=None, source_message_id=None)
+        dm = lore.as_memory(now, user_id=1, guild_id=None, channel_id=None, source_message_id=None)
+        assert dm is not None
         self.assertEqual((MemoryVisibility.PRIVATE, "user:1"), (dm.visibility, dm.subject_key))
         with self.assertRaises(ValueError):
-            admit_memory_candidate(lore, user_id=1, guild_id=None, channel_id=None, source_message_id=None, visibility="lore")
-        self.assertTrue(is_sensitive_candidate(_candidate("password hunter2")))
-        self.assertFalse(is_sensitive_candidate(_candidate("Helix")))
-        self.assertTrue(is_sensitive_candidate(_candidate("Helix", entities=("account_balance",))))
-        self.assertTrue(is_sensitive_candidate(replace(_candidate("Helix"), tags=["password"])))
+            lore.as_memory(now, user_id=1, guild_id=None, channel_id=None, source_message_id=None, visibility="lore")
+        self.assertTrue(_candidate("password hunter2").is_sensitive())
+        self.assertFalse(_candidate("Helix").is_sensitive())
+        self.assertTrue(_candidate("Helix", entities=("account_balance",)).is_sensitive())
+        self.assertTrue(replace(_candidate("Helix"), tags=["password"]).is_sensitive())
 
 
 async def _snapshot(service, session, **kwargs):
@@ -263,6 +269,61 @@ class MemoryLifecycleDatabaseTests(DatabaseCase):
             )
             watchlist = await service.get_active_market_watchlist(session, user_id=2, guild_id=10, settings=settings)
             self.assertEqual(("", [], ()), (snapshot.rendered, hits, watchlist.symbols))
+
+    async def test_cached_prompt_does_not_restore_a_cleared_explicit_watchlist(self):
+        service = _service()
+        async with self.sessions() as session:
+            owner = UserSettings(user_id=1, memory_enabled=True, market_watchlist=["AMD"])
+            session.add(owner)
+            settings = await service.get_prompt_settings(session, 1)
+            owner.market_watchlist = []
+            await session.commit()
+            basket = await service.get_active_market_watchlist(session, user_id=1, guild_id=10, settings=settings)
+            self.assertEqual(("AMD",), settings.market_watchlist)
+            self.assertEqual((), basket.symbols)
+
+    async def test_cached_settings_cannot_reauthorize_after_opt_out(self) -> None:
+        service = _service()
+        async with self.sessions() as session:
+            session.add_all([
+                UserSettings(user_id=1, memory_enabled=True, market_watchlist=["AMD"]),
+                UserSettings(user_id=2, memory_enabled=True),
+                _lore("Shared keyboard guide", user_id=2),
+            ])
+            settings = await service.get_prompt_settings(session, 1)
+            self.assertTrue(settings.memory_enabled)
+            await service.set_enabled(session, 1, False)
+            blocks, hits = await service.recall_for_prompt(
+                session, user_id=1, guild_id=10, query="keyboard", settings=settings,
+            )
+            watchlist = await service.get_active_market_watchlist(session, user_id=1, guild_id=10, settings=settings)
+            self.assertEqual(("", [], ()), (blocks.rendered, hits, watchlist.symbols))
+
+    async def test_cached_settings_cannot_read_shared_history_or_derived_tickers_after_opt_out(self):
+        service = _service()
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
+            await self._put(service, session, _ticker("AMD", shared=True), user_id=2)
+            session.add_all([
+                _row("Private keyboard", user_id=1),
+                _lore("Shared keyboard", user_id=2),
+                _lore("Old keyboard", user_id=2, status="superseded"),
+            ])
+            settings = await service.get_prompt_settings(session, 1)
+            read = dict(user_id=1, guild_id=10, settings=settings)
+            enabled = await service.get_active_market_watchlist(session, **read)
+            self.assertEqual(("AMD",), enabled.shared)
+            _, hits = await service.recall_for_prompt(session, **read, query="keyboard", include_history=True)
+            self.assertEqual({"Private keyboard", "Shared keyboard", "Old keyboard"}, {row.summary for row in hits})
+            await service.set_enabled(session, 1, False)
+            await session.commit()
+
+        async with self.sessions() as session:
+            disabled = await service.get_active_market_watchlist(session, **read)
+            self.assertEqual((), disabled.symbols)
+            for query in ("", "keyboard"):
+                blocks, hits = await service.recall_for_prompt(session, **read, query=query, include_history=True)
+                self.assertEqual(("", []), (blocks.rendered, hits))
 
     async def test_snapshot_view_is_scoped_current_and_opted_in(self) -> None:
         service = _service()
@@ -751,6 +812,52 @@ class MemoryLifecycleDatabaseTests(DatabaseCase):
                     )
                     self.assertNotIn(summary, retrieved)
                     await session.rollback()
+
+    async def test_overview_requires_every_source_in_the_current_view(self) -> None:
+        service = _service()
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            await self._enable(session, 1, 2)
+            editor = _row("Prefers Helix")
+            language = _row("Uses Python", guild_id=20)
+            other = _row("Prefers another editor", user_id=2)
+            session.add_all([editor, language, other])
+            await session.flush()
+            overview = _row("Development overview", memory_kind="summary", tags=["pinned"],
+                            source_memory_ids=[editor.id, language.id])
+            session.add(overview)
+
+            async def recall(query="", at=now):
+                return await service.recall_for_prompt(
+                    session, user_id=1, guild_id=10, query=query, now=at, include_history=True,
+                )
+
+            # The owner's direct search spans guilds, but the always-on view cannot.
+            self.assertNotIn(overview.summary, (await recall())[0].user)
+            self.assertEqual([overview], (await recall("overview"))[1])
+            language.guild_id = 10
+            self.assertIn(overview.summary, (await recall())[0].user)
+            snapshot, hits = await recall("Helix")
+            self.assertEqual([editor], hits)
+            self.assertNotIn(overview.summary, snapshot.user)
+            self.assertIn(language.summary, snapshot.user)
+
+            overview.source_memory_ids = [editor.id, other.id]
+            self.assertEqual([], (await recall("overview"))[1])
+            overview.source_memory_ids = [editor.id, language.id]
+            language.expires_at = now + timedelta(seconds=1)
+            self.assertEqual([], (await recall("overview", language.expires_at))[1])
+            self.assertNotIn(overview.summary, (await recall(at=language.expires_at))[0].user)
+
+            language.expires_at = None
+            language.last_confirmed_at = now - timedelta(days=400)
+            self.assertEqual([overview], (await recall("overview"))[1])
+            await service.prune_stale_memories(
+                session, now=now, never_retrieved_older_than_days=180, stale_retrieved_older_than_days=365,
+            )
+            self.assertIsNone(await session.get(Memory, language.id))
+            self.assertEqual([], (await recall("overview"))[1])
+            self.assertNotIn(overview.summary, (await recall())[0].user)
 
     async def test_same_summary_with_new_value_supersedes_instead_of_reviving_current(self) -> None:
         service = _service()

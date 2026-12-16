@@ -7,7 +7,7 @@ import time
 
 from nycti.chat.tool_plan import ToolBatch, plan_tool_batch
 from nycti.chat.tool_runner import ToolBatchTimeout, ToolRunner
-from nycti.chat.evidence_enforcement import append_evidence_guidance, prepare_answer_for_delivery
+from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_assistant_tool_call_message, append_skipped_tool_result, append_tool_outcomes
 from nycti.chat.orchestrator_support import increment_metric
 from nycti.chat.contracts import AgentStep, StopReason
@@ -41,14 +41,15 @@ class ToolSession:
         self.names = names
         self.schemas = build_chat_tools(names)
 
-    def _request_correction(self, reason: str) -> str:
+    def _request_correction(self, reason: str) -> bool:
         if self.run.use_correction(CorrectionKind.DUPLICATE_TOOL):
             self.run.messages.append({"role": "user", "content": reason})
         else:
             self.run.stop_reason = StopReason.DUPLICATE_TOOL_CALL
-        return ""
+        return False
 
-    async def handle(self, turn: LLMChatTurn) -> str:
+    async def handle(self, turn: LLMChatTurn) -> bool:
+        """True when the server receipts complete the response without another model turn."""
         run = self.run
         # An ambiguous protocol turn cannot be replayed or correlated to a write.
         ids = {call.id for call in turn.tool_calls if isinstance(call.id, str) and call.id.strip()}
@@ -71,31 +72,31 @@ class ToolSession:
                 )
             if not run.can_start_model_turn():
                 run.stop_reason = StopReason.TOOL_CALL_BUDGET
-                return ""
+                return False
             self._set_names(batch.remaining_names(self.names, run.remaining_tool_cost_units()))
             run.messages.append({"role": "user", "content": (
                 "The requested tool cannot start within the remaining server budget. Use any cheaper tool still "
                 "available for a concrete gap, or answer now from existing evidence."
             )})
             increment_metric(run.metrics, "tool_budget_answer_recovery_count")
-            return ""
+            return False
         outcomes = await self._execute(batch)
         if self.scope.writes.uncertain:
             # Never invite a retry or let a model infer success for an ambiguous commit.
             run.stop_reason = run.stop_reason or StopReason.FINAL_TEXT
             run.final_status = "failed"
             run.final_failure_reason = "write_unverified"
-            return prepare_answer_for_delivery(run, "", metrics=run.metrics)
+            return True
         if run.stop_reason == StopReason.DEADLINE:
-            return ""
+            return False
         if len(outcomes) == len(turn.tool_calls) and _complete_receipts(outcomes):
             run.stop_reason = StopReason.FINAL_TEXT
             run.final_status = "failed" if any(o.result.status == ToolStatus.ERROR for o in outcomes) else "success"
             increment_metric(run.metrics, "server_rendered_reply_count")
-            return prepare_answer_for_delivery(run, "", metrics=run.metrics)
+            return True
         if not run.remaining_tool_cost_units():
             run.stop_reason = StopReason.TOOL_CALL_BUDGET
-        return ""
+        return False
 
     async def _execute(self, batch: ToolBatch) -> list[ToolOutcome]:
         run = self.run
@@ -143,7 +144,7 @@ def _complete_receipts(outcomes: Sequence[ToolOutcome]) -> bool:
     """A completed dependent report can also finish the settings edits it waited for."""
     report = any(o.result.terminal and tool_schedule(o.call.name) is Schedule.AFTER_SETTINGS for o in outcomes)
     return bool(outcomes) and all(
-        o.result.direct_reply and (
+        o.result.receipt and (
             o.result.terminal or (report and o.result.status == ToolStatus.OK and tool_schedule(o.call.name) is Schedule.SETTINGS)
         ) for o in outcomes
     )

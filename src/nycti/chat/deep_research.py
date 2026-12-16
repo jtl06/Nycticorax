@@ -1,4 +1,4 @@
-"""Bounded read-only web research: plan -> parallel search -> rank -> extract -> reduce -> outcomes."""
+"""Bounded read-only web research: plan -> parallel search -> rank -> extract -> reduce -> evidence."""
 
 from __future__ import annotations
 
@@ -22,8 +22,6 @@ from nycti.chat.research_evidence import (
     select_sources,
     source_payload,
 )
-from nycti.chat.tool_io import ToolExecutionResult, ToolOutcome, ToolStatus
-from nycti.llm.tool_calls import LLMToolCall
 from nycti.chat.search_policy import web_search_options_for_query
 from nycti.llm.payloads import parse_json_object_payload
 from nycti.llm.types import LLMUsage, TextModel
@@ -128,6 +126,14 @@ class DeepResearchSearchCall:
     latency_ms: int
     result_count: int
     error: str = ""
+    content: str = ""
+    provenance: tuple[str, ...] = ()
+
+    @property
+    def evidence_status(self) -> str:
+        if self.content.strip() and self.provenance:
+            return "ok"
+        return "empty" if self.status in {"ok", "empty"} else "error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,30 +154,26 @@ def _failure_count(
 
 @dataclass(frozen=True, slots=True)
 class DeepResearchResult:
-    question: str
-    queries: tuple[str, ...]
-    outcomes: tuple[ToolOutcome, ...]
     model_calls: tuple[DeepResearchModelCall, ...]
     search_calls: tuple[DeepResearchSearchCall, ...]
     extract_calls: tuple[DeepResearchExtractCall, ...]
-    used_fallback: bool
+
+    @property
+    def used_fallback(self) -> bool:
+        return _failure_count(self.model_calls, self.search_calls, self.extract_calls) > 0
 
     @property
     def usages(self) -> tuple[LLMUsage, ...]:
         return tuple(call.usage for call in self.model_calls if call.usage is not None)
 
     @property
-    def has_evidence(self) -> bool:
-        return any(
-            o.result.status == ToolStatus.OK and bool(o.result.content.strip()) and bool(o.result.provenance)
-            for o in self.outcomes
-        )
+    def successful(self) -> tuple[DeepResearchSearchCall, ...]:
+        return tuple(call for call in self.search_calls if call.evidence_status == "ok")
 
     @property
     def status(self) -> str:
-        if self.has_evidence:
-            partial = self.used_fallback or _failure_count(self.search_calls, self.extract_calls, self.model_calls) > 0
-            return "partial" if partial else "ok"
+        if self.successful:
+            return "partial" if self.used_fallback else "ok"
         if any(c.status in {"error", "timeout", "unavailable", "skipped"} for c in self.search_calls):
             return "error"
         return "empty"
@@ -180,9 +182,9 @@ class DeepResearchResult:
     def metrics(self) -> dict[str, int | str]:
         return {
             "deep_research_status": self.status,
-            "deep_research_query_count": len(self.queries),
-            "deep_research_successful_query_count": sum(o.result.status == ToolStatus.OK for o in self.outcomes),
-            "deep_research_source_count": len({url for o in self.outcomes for url in o.result.provenance}),
+            "deep_research_query_count": len(self.search_calls),
+            "deep_research_successful_query_count": len(self.successful),
+            "deep_research_source_count": len({url for c in self.successful for url in c.provenance}),
             "deep_research_search_failure_count": sum(
                 c.status not in {"ok", "empty"} for c in self.search_calls
             ),
@@ -197,13 +199,6 @@ class DeepResearchResult:
             ),
             "deep_research_used_fallback": "yes" if self.used_fallback else "no",
         }
-
-
-@dataclass(frozen=True, slots=True)
-class _Reduction:
-    summary: str
-    selected_ids: tuple[str, ...]
-    call: DeepResearchModelCall
 
 
 class WebResearchService:
@@ -229,7 +224,7 @@ class WebResearchService:
         deadline = time.perf_counter() + budget
 
         # 1. Plan, then search every query in parallel.
-        queries, plan_call, plan_fallback = await self._plan(question, deadline, usage_records)
+        queries, plan_call = await self._plan(question, deadline, usage_records)
         searches = await asyncio.gather(*(self._search(i, q, deadline) for i, q in enumerate(queries)))
 
         # 2. Rank unique sources globally; each query keeps its top-ranked sources.
@@ -245,34 +240,16 @@ class WebResearchService:
             source.canonical_url: content
             for source, (content, _) in zip(ranking.ranked, extracts) if content
         }
-        evidence = [
-            tuple(s for s in sources if evidence_excerpt(s, extracted))
-            for sources in ranking.per_query
-        ]
 
-        # 4. Reduce each query with evidence in parallel, then render outcomes.
-        reduced_indexes = [i for i, sources in enumerate(evidence) if sources]
-        reductions = dict(zip(reduced_indexes, await asyncio.gather(*(
-            self._reduce(queries[i], evidence[i], extracted, deadline, usage_records) for i in reduced_indexes
-        ))))
-        extract_failures = _failure_count(extract_calls)
-        outcomes = tuple(
-            self._outcome(
-                i, call, evidence[i], extracted, reductions.get(i),
-                plan_fallback=plan_fallback, extract_failures=extract_failures,
-            )
-            for i, (_, call) in enumerate(searches)
-        )
-        search_calls = tuple(call for _, call in searches)
-        reduction_calls = tuple(r.call for r in reductions.values())
+        # A reduction updates the matching search, never inventing another model tool call.
+        reduced = await asyncio.gather(*(
+            self._reduce(call, sources, extracted, deadline, usage_records)
+            for (_, call), sources in zip(searches, ranking.per_query, strict=True)
+        ))
         return DeepResearchResult(
-            question=question,
-            queries=queries,
-            outcomes=outcomes,
-            model_calls=(plan_call, *reduction_calls),
-            search_calls=search_calls,
+            model_calls=(plan_call, *(call for _, call in reduced if call is not None)),
+            search_calls=tuple(search for search, _ in reduced),
             extract_calls=extract_calls,
-            used_fallback=plan_fallback or _failure_count(search_calls, extract_calls, reduction_calls) > 0,
         )
 
     async def _model_call(
@@ -312,7 +289,7 @@ class WebResearchService:
 
     async def _plan(
         self, question: str, deadline: float, usage_records: list[LLMUsage] | None,
-    ) -> tuple[tuple[str, ...], DeepResearchModelCall, bool]:
+    ) -> tuple[tuple[str, ...], DeepResearchModelCall]:
         cfg = self.config
         system = _PLAN_PROMPT.format(
             date=datetime.now(timezone.utc).date().isoformat(), low=cfg.min_queries, high=cfg.max_queries,
@@ -327,7 +304,7 @@ class WebResearchService:
                     (cap_text(compact(str(value)), cfg.max_query_chars) for value in raw), cfg.max_queries,
                 )
             if len(planned) >= cfg.min_queries:
-                return planned, call, False
+                return planned, call
             call = replace(call, status="invalid", error="invalid_query_plan")
         fallback = (
             cap_text(question, cfg.max_query_chars),
@@ -336,7 +313,7 @@ class WebResearchService:
                 for suffix in _FALLBACK_SUFFIXES
             ),
         )
-        return _unique_queries((*planned, *fallback), cfg.min_queries), call, True
+        return _unique_queries((*planned, *fallback), cfg.min_queries), call
 
     async def _search(
         self, index: int, query: str, deadline: float,
@@ -386,72 +363,30 @@ class WebResearchService:
         )
 
     async def _reduce(
-        self, query: str, sources: tuple[ResearchSource, ...], extracted: dict[str, str], deadline: float,
-        usage_records: list[LLMUsage] | None,
-    ) -> _Reduction:
-        prefix = "Focus query:\n" + query + "\n\nEvidence JSON:\n"
-        payload = source_payload(sources, extracted, MAX_REDUCTION_INPUT_CHARS - len(prefix))
-        fallback_ids = tuple(entry["source_id"] for entry in payload)
-        text, call = await self._model_call(
-            "reduction", _REDUCE_PROMPT, prefix + json.dumps(payload, ensure_ascii=False), deadline, usage_records, query,
-        )
-        if call.status == "ok":
-            summary, selected = parse_reduction(text, fallback_ids, self.config.max_reduction_chars)
-            if summary and selected:
-                return _Reduction(summary, selected, call)
-            call = replace(call, status="invalid", error="invalid_reduction")
-        return _Reduction("", fallback_ids, call)
-
-    def _outcome(
-        self,
-        index: int,
-        search: DeepResearchSearchCall,
-        sources: tuple[ResearchSource, ...],
-        extracted: dict[str, str],
-        reduction: _Reduction | None,
-        *,
-        plan_fallback: bool,
-        extract_failures: int,
-    ) -> ToolOutcome:
-        metrics: dict[str, int | str] = {
-            "deep_research_query_index": index + 1,
-            "deep_research_search_status": search.status,
-            "deep_research_result_count": len(sources),
-            "deep_research_planning_fallback": "yes" if plan_fallback else "no",
-            "deep_research_extract_failure_count": extract_failures,
-        }
-
-        def outcome(
-            status: ToolStatus, content: str, *, retryable: bool = False, provenance: tuple[str, ...] = (),
-        ) -> ToolOutcome:
-            arguments = json.dumps({"query": search.query}, sort_keys=True, separators=(",", ":"))
-            return ToolOutcome(
-                LLMToolCall(f"deep-research-{index + 1}", "deep_research", arguments),
-                ToolExecutionResult(content, status, metrics=metrics, provenance=provenance, retryable=retryable),
-                latency_ms=search.latency_ms,
-            )
-
-        label = f"Deep research search for `{search.query}`"
+        self, search: DeepResearchSearchCall, sources: tuple[ResearchSource, ...], extracted: dict[str, str],
+        deadline: float, usage_records: list[LLMUsage] | None,
+    ) -> tuple[DeepResearchSearchCall, DeepResearchModelCall | None]:
+        sources = tuple(source for source in sources if evidence_excerpt(source, extracted))
         if not sources:
-            if search.status in {"ok", "empty"}:
-                return outcome(ToolStatus.EMPTY, f"{label} returned no usable sources.")
-            return outcome(
-                ToolStatus.ERROR, f"{label} failed ({search.error or search.status}).", retryable=True,
-            )
-        selected = select_sources(sources, reduction.selected_ids if reduction is not None else ())
-        content, included = render_evidence(
-            search.query, sources, selected, extracted,
-            reduction.summary if reduction is not None else "", self.config.max_outcome_chars,
+            return search, None
+        prefix = "Focus query:\n" + search.query + "\n\nEvidence JSON:\n"
+        payload = source_payload(sources, extracted, MAX_REDUCTION_INPUT_CHARS - len(prefix))
+        ids = tuple(entry["source_id"] for entry in payload)
+        text, call = await self._model_call(
+            "reduction", _REDUCE_PROMPT, prefix + json.dumps(payload, ensure_ascii=False), deadline, usage_records, search.query,
         )
-        if not included:
-            return outcome(ToolStatus.EMPTY, f"{label} returned no bounded evidence.")
-        metrics.update({
-            "deep_research_source_count": len(included),
-            "deep_research_reduction_status": reduction.call.status if reduction is not None else "not_run",
-            "deep_research_snippet_source_count": sum(s.canonical_url not in extracted for s in included),
-            "deep_research_model": self.config.economy_model,
-        })
-        return outcome(ToolStatus.OK, content, provenance=tuple(s.url for s in included))
+        summary = ""
+        if call.status == "ok":
+            summary, selected = parse_reduction(text, ids, self.config.max_reduction_chars)
+            if summary and selected:
+                ids = selected
+            else:
+                summary = ""
+                call = replace(call, status="invalid", error="invalid_reduction")
+        content, included = render_evidence(
+            search.query, sources, select_sources(sources, ids), extracted, summary, self.config.max_outcome_chars,
+        )
+        return replace(search, content=content, provenance=tuple(s.url for s in included)), call
 
 
 async def _bounded(

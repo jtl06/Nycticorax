@@ -132,9 +132,14 @@ class AgentRunTelemetryTests(DatabaseCase):
             )
         )
 
-        run.finish("No quote.")
+        reply = run.finish("No quote.")
+        record = run.freeze()
+        self.assertIs(reply.steps, record.steps)
+        self.assertIs(reply.usage, record.usage)
+        self.assertFalse(hasattr(record, "messages"))
+        self.assertFalse(hasattr(record, "outcomes"))
         run.started_at -= 60
-        self.assertTrue(writer.submit(run, scope=RequestScope(guild_id=1, channel_id=2, user_id=3)))
+        self.assertTrue(writer.submit(record, scope=RequestScope(guild_id=1, channel_id=2, user_id=3)))
         # The queue must not keep the mutable run alive or measure database backlog.
         run.started_at -= 60
         run.step_records.clear()
@@ -157,12 +162,12 @@ class AgentRunTelemetryTests(DatabaseCase):
             usage.provider, usage.total_tokens, usage.guild_id, usage.channel_id, usage.user_id,
         ))
         run.add_step_record(state=AgentStep.DONE, status="stopped")
-        self.assertFalse(writer.submit(run, scope=RequestScope(user_id=3)))
+        self.assertFalse(writer.submit(run.freeze(), scope=RequestScope(user_id=3)))
 
     async def test_submit_without_persistable_data_does_not_start_worker(self) -> None:
         writer = AgentRunTelemetryWriter(SimpleNamespace())  # type: ignore[arg-type]
         run = AgentRun(messages=[])
         run.add_step_record(state=AgentStep.DONE, status="stopped")
 
-        self.assertFalse(writer.submit(run, scope=RequestScope(guild_id=1, channel_id=2, user_id=3)))
+        self.assertFalse(writer.submit(run.freeze(), scope=RequestScope(guild_id=1, channel_id=2, user_id=3)))
         self.assertIsNone(writer._jobs.task)

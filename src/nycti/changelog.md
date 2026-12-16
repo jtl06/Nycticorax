@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-16 - Stock reports, memory and the agent runtime
+- Keep successful quotes when other tickers fail. Give daily history a chance to use the alternate feed when the primary stalls.
+- Build watchlist charts, plain text and follow-ups from the same report. Keep confirmations and analysis separate from the chart.
+- Recheck memory consent, visibility and corrections when recalling facts or editing a basket. Keep private notes out of the server view.
+- Share run records across traces and usage reporting, and use one scoped lookup for feedback. Keep learning behind successful delivery.
+- Keep each tool's inputs, access rules and evidence policy together. Declare configuration limits and SQLite column definitions once.
+
 ## 2026-12-16 - Memory, emoji controls and tool batches
 - Share recall logic across prompt context and memory search. Check each fact against its own evidence and bind profile settings to the requesting member.
 - Apply emoji controls to the original source even after a restart. Recheck eligibility, image approval and pin controls after downloads before rotating a slot.

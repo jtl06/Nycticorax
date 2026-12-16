@@ -48,6 +48,39 @@ class ProfileCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.interaction.response.send_message.await_args.kwargs["ephemeral"])
         self.session.commit.assert_not_awaited()
 
+    async def test_false_counts_as_an_action_and_only_explicit_disable_writes(self):
+        self.service.set_enabled = AsyncMock()
+        self.service.clear_personal_profile = AsyncMock()
+        send = self.interaction.response.send_message
+        await self.commands["memory"](self.interaction, enable=False, clear_profile=False)
+        send.assert_awaited_with("Use only one memory action at a time.", ephemeral=True)
+        await self.commands["memory"](self.interaction, clear_profile=False)
+        send.assert_awaited_with(
+            "Use `true` for profile view/clear actions; `false` does not change memory settings.", ephemeral=True,
+        )
+        self.service.clear_personal_profile.assert_not_awaited()
+        self.session.commit.assert_not_awaited()
+        await self.commands["memory"](self.interaction, enable=False)
+        self.service.set_enabled.assert_awaited_once_with(self.session, 1, False)
+        self.session.commit.assert_awaited_once()
+
+    async def test_visibility_requires_both_fields_and_passes_the_actual_owner_and_guild(self):
+        self.interaction.guild_id = 3
+        self.service.set_memory_visibility = AsyncMock(return_value=SimpleNamespace(id=7, visibility="lore"))
+        memory = self.commands["memory"]
+        for partial in ({"memory_id": 7}, {"visibility": "lore"}):
+            await memory(self.interaction, **partial)
+            self.interaction.response.send_message.assert_awaited_with(
+                "Changing visibility requires both `memory_id` and `visibility`.", ephemeral=True,
+            )
+        self.session.commit.assert_not_awaited()
+        await memory(self.interaction, memory_id=7, visibility="lore")
+        self.service.set_memory_visibility.assert_awaited_once_with(
+            self.session, requester_user_id=1, guild_id=3, memory_id=7, visibility="lore",
+        )
+        self.session.commit.assert_awaited_once()
+        self.interaction.response.send_message.assert_awaited_with("Memory `7` visibility is now `lore`.", ephemeral=True)
+
     async def test_non_owner_cannot_edit_someone_elses_profile(self):
         await self.commands["memory"](self.interaction, userid="2", profile_text="Changed note")
         self.service.apply_personal_profile_update.assert_not_awaited()

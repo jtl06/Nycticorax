@@ -6,7 +6,7 @@ import unittest
 from nycti.chat.tools.content import url_extract, default_extract_query
 from nycti.chat.tools.market_pages import market_page_info
 from nycti.chat.tools.market_page_data import MarketPageObservation
-from nycti.chat.tools.parsing import UrlExtractToolArguments
+from nycti.chat.tools.content import UrlExtractToolArguments
 from nycti.tavily.models import TavilyExtractResponse, TavilyExtractResult
 
 

@@ -1,20 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from research_fakes import QUESTION, FakeLLM, FakeTavily, make_service, usage
 from tool_fakes import ScriptedModel, TelemetrySink, chat_turn, offline_executor, tool_outcome
-from nycti.chat.deep_research_integration import build_web_research_service
+from nycti.runtime import build_web_research_service
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.contracts import EvidenceMode
 from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tool_runner import ToolRunner
-from nycti.market_research import MarketResult
+from nycti.market_models import MarketResult
 from nycti.llm.tool_calls import LLMToolCall
 
 ALPHA_SOURCE = "https://agency.gov/reports/official-alpha-report"
@@ -40,10 +41,12 @@ class CompositeDeepResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_provenance_survives_reduction_and_supports_citation_contract(self) -> None:
         tavily = FakeTavily()
 
-        result = await make_service(FakeLLM(("official alpha report", "official beta report")), tavily).research(
-            QUESTION
-        )
-        ledger = build_evidence_ledger(result.outcomes)
+        service = make_service(FakeLLM(("official alpha report", "official beta report")), tavily)
+        tools = ToolRunner(offline_executor(deep_research_service=service, tavily_client=tavily))
+        call = LLMToolCall("research", "deep_research", json.dumps({"question": QUESTION}))
+        outcomes = await tools.run([call], scope=RequestScope(user_id=1))
+        self.assertEqual([call], [outcome.call for outcome in outcomes])
+        ledger = build_evidence_ledger(outcomes)
 
         observed_urls = {item.url for response in tavily.responses.values() for item in response.results}
         self.assertTrue(ledger.researched)
@@ -102,8 +105,8 @@ class CompositeResearchOrchestratorTests(unittest.IsolatedAsyncioTestCase):
                 await task
         run, = sink.runs
         self.assertEqual("cancelled", run.stop_reason)
-        self.assertEqual(["chat_reply", "deep_research_plan"], [u.feature for u in run.usage_records])
-        self.assertEqual(1, run.tool_calls)
+        self.assertEqual(["chat_reply", "deep_research_plan"], [u.feature for u in run.usage])
+        self.assertEqual(1, run.tool_call_count)
 
     async def test_deep_research_is_never_forced_before_model_routing(self) -> None:
         orchestrator, foreground, economy = _orchestrator([("Direct answer without research.", [])])

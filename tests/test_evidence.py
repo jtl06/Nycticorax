@@ -16,7 +16,7 @@ class EvidenceLedgerTests(unittest.TestCase):
     def test_guidance_only_reports_tools_whose_sources_fit(self) -> None:
         ledger = EvidenceLedger(items=(
             EvidenceItem("E-1", "quote", "data", "price"),
-            EvidenceItem("E-2", "web", "https://example.com/" + "a" * 500, "news"),
+            EvidenceItem("E-2", "web", "https://example.com/" + "a" * 500, "news", public=True),
         ))
         text, tools = ledger.guidance_with_tools(max_chars=350)
         self.assertEqual({"quote"}, tools)

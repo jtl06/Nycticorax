@@ -1,16 +1,22 @@
+"""The stored row is the unit of validity, correction and summary provenance."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 import math
 import re
-from typing import Any, Iterable, TypeGuard, TypeVar
+from typing import Any, TypeGuard, TypeVar
 
+from sqlalchemy import Row, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+
+from nycti.db.models import Memory
+from nycti.memory.filtering import contains_sensitive_pattern
+from nycti.memory.visibility import MemoryVisibility
 from nycti.timezones import as_utc
-from nycti.memory.filtering import contains_sensitive_pattern, tokenize
-
-_E = TypeVar("_E", bound=StrEnum)
 
 
 class MemoryKind(StrEnum):
@@ -34,14 +40,10 @@ class MemoryOperation(StrEnum):
     RETRACT = "retract"
 
 
-ACTIVE_MEMORY_STATUS = MemoryStatus.ACTIVE.value
-# Closed rows that were once true and may be recalled as history; ``expired`` rows never are.
-HISTORY_STATUSES = tuple(
-    status.value for status in (MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED, MemoryStatus.CONSOLIDATED)
-)
+HISTORY_STATUSES = (MemoryStatus.SUPERSEDED, MemoryStatus.RETRACTED, MemoryStatus.CONSOLIDATED)
+SUMMARY_SOURCES = (MemoryKind.FACT, MemoryKind.EPISODE)
 PINNED_TAGS = frozenset({"explicit", "corrected", "pinned"})
 MAX_RELATED_ENTITIES = 6
-MAX_ENTITY_CHARS = 64
 MAX_PREDICATE_CHARS = 64
 _KEY_PART_RE = re.compile(r"[^a-z0-9]+")
 _DEEP_MEMORY_TERMS = frozenset(
@@ -58,167 +60,95 @@ class MemoryRetrievalPlan:
     include_history: bool
 
 
-def build_memory_retrieval_plan(
-    prompt: str,
-    *,
-    maximum: int,
-) -> MemoryRetrievalPlan:
-    """Choose a small context budget from the request, never above configuration."""
-
-    bounded_maximum = max(1, maximum)
+def build_memory_retrieval_plan(prompt: str, *, maximum: int) -> MemoryRetrievalPlan:
     # Relevance tokenization removes pronouns, which matter for the recall budget.
     tokens = set(re.findall(r"[a-z]+", prompt.casefold()))
-    if tokens.intersection(_DEEP_MEMORY_TERMS):
-        limit = bounded_maximum
-    elif tokens.intersection(_PERSONAL_MEMORY_TERMS):
-        limit = min(bounded_maximum, 4)
-    else:
-        limit = min(bounded_maximum, 2)
-    return MemoryRetrievalPlan(
-        limit=limit,
-        include_history=bool(tokens & _HISTORY_TERMS),
-    )
+    budget = maximum if tokens & _DEEP_MEMORY_TERMS else 4 if tokens & _PERSONAL_MEMORY_TERMS else 2
+    return MemoryRetrievalPlan(max(1, min(budget, maximum)), bool(tokens & _HISTORY_TERMS))
 
 
-def normalize_memory_kind(value: object, *, category: str) -> MemoryKind:
-    cleaned = str(value or "").strip().lower()
-    if category == "lore":
-        return MemoryKind.LORE
-    try:
-        kind = MemoryKind(cleaned)
-    except ValueError:
-        return MemoryKind.FACT
-    if kind in {MemoryKind.LORE, MemoryKind.SUMMARY}:
-        return MemoryKind.FACT
-    return kind
+_E = TypeVar("_E", bound=StrEnum)
 
 
 def coerce_enum(enum_type: type[_E], value: object, default: _E) -> _E:
-    """Parse a stored or model-supplied enum value, failing closed to ``default``."""
-    if isinstance(value, enum_type):
-        return value
     try:
         return enum_type(str(value))
     except ValueError:
         return default
 
 
-def normalize_memory_operation(value: object) -> MemoryOperation:
-    return coerce_enum(MemoryOperation, str(value or "").strip().lower(), MemoryOperation.UPSERT)
-
-
-def memory_kind_value(memory: object) -> str:
-    return str(getattr(memory, "memory_kind", MemoryKind.FACT.value) or MemoryKind.FACT.value)
-
-
-def memory_tag_set(memory: object) -> set[str]:
-    return {str(tag).casefold() for tag in (getattr(memory, "tags", None) or [])}
-
-
-def close_memory(memory: Any, status: MemoryStatus, now: datetime) -> None:
-    """End a row's validity window without deleting its history."""
-    memory.status = status.value
-    memory.valid_until = memory.updated_at = now
-
-
-def active_memory_fields(now: datetime, **fields: object) -> dict[str, object]:
-    """Shared defaults for every newly written active memory row."""
-    return {
-        "status": ACTIVE_MEMORY_STATUS,
-        "reinforcement_count": 1,
-        "valid_from": now,
-        "last_confirmed_at": now,
-        "updated_at": now,
-        **fields,
-    }
-
-
 def normalize_predicate(value: object, *, fallback: str) -> str:
-    cleaned = _normalize_key_part(str(value or ""))
-    if not cleaned:
-        cleaned = _normalize_key_part(fallback)
-    return cleaned[:MAX_PREDICATE_CHARS] or "general_fact"
+    key = _KEY_PART_RE.sub("_", str(value or "").lower()).strip("_")
+    if not key:
+        key = _KEY_PART_RE.sub("_", fallback.lower()).strip("_")
+    return key[:MAX_PREDICATE_CHARS] or "general_fact"
 
 
 def normalize_related_entities(values: object) -> tuple[str, ...]:
     if not isinstance(values, list):
         return ()
-    normalized: list[str] = []
+    entities: list[str] = []
     for value in values:
         if not isinstance(value, str) or contains_sensitive_pattern(value.replace("_", " ")):
             continue
-        cleaned = " ".join(value.split())
-        if not cleaned:
-            continue
-        entity = _normalize_key_part(cleaned)[:MAX_ENTITY_CHARS]
-        if entity and entity not in normalized:
-            normalized.append(entity)
-        if len(normalized) >= MAX_RELATED_ENTITIES:
+        entity = _KEY_PART_RE.sub("_", value.lower()).strip("_")[:64]
+        if entity and entity not in entities:
+            entities.append(entity)
+        if len(entities) == MAX_RELATED_ENTITIES:
             break
-    return tuple(normalized)
+    return tuple(entities)
 
 
-def build_subject_key(
-    *,
-    user_id: int,
-    guild_id: int | None,
-    kind: MemoryKind,
-    visibility: str,
-) -> str:
-    if kind is MemoryKind.LORE and visibility != "private" and guild_id is not None:
-        return f"guild:{guild_id}"
-    if visibility != "private" and guild_id is not None:
-        return f"guild:{guild_id}:user:{user_id}"
-    return f"user:{user_id}"
+def subject_key(row: Memory) -> str:
+    if row.visibility == MemoryVisibility.PRIVATE or row.guild_id is None:
+        return f"user:{row.user_id}"
+    guild = f"guild:{row.guild_id}"
+    return guild if row.memory_kind == MemoryKind.LORE else f"{guild}:user:{row.user_id}"
 
 
-def effective_memory_confidence(
-    memory: object,
-    *,
-    now: datetime | None = None,
-    half_life_days: int = 365,
-) -> float:
-    current = as_utc(now or datetime.now(timezone.utc))
-    confidence = min(max(float(getattr(memory, "confidence", 0.0) or 0.0), 0.0), 1.0)
-    confirmed_at = (
-        getattr(memory, "last_confirmed_at", None)
-        or getattr(memory, "valid_from", None)
-        or getattr(memory, "created_at", None) or current
+def new_memory(now: datetime, **fields: object) -> Memory:
+    """Common initialization for facts, overviews and migrated rows. Never copy raw evidence."""
+    row = Memory(status=MemoryStatus.ACTIVE.value, updated_at=now, **fields)
+    row.subject_key = subject_key(row)
+    row.valid_from = row.valid_from or now
+    row.last_confirmed_at = row.last_confirmed_at or now
+    return row
+
+
+def close_memory(row: Memory, status: MemoryStatus, now: datetime) -> None:
+    row.status = status.value
+    row.valid_until = row.updated_at = now
+
+
+async def invalidate_derivatives(
+    session: AsyncSession, source: Memory, now: datetime, *, forget: bool = False,
+) -> None:
+    """Forgetting also erases historical overviews of formerly private facts."""
+    if not forget and (source.visibility != MemoryVisibility.PRIVATE or source.memory_kind not in SUMMARY_SOURCES):
+        return
+    stmt = select(Memory).options(load_only(Memory.source_memory_ids)).where(
+        Memory.user_id == source.user_id, Memory.memory_kind == MemoryKind.SUMMARY,
     )
-    age_days = max((current - as_utc(confirmed_at)).total_seconds() / 86_400, 0.0)
-    kind = memory_kind_value(memory)
-    effective_half_life = max(half_life_days, 1)
-    if kind == MemoryKind.WORKING.value:
-        effective_half_life = min(effective_half_life, 14)
-    elif kind == MemoryKind.EPISODE.value:
-        effective_half_life = min(effective_half_life, 120)
-    elif kind in {MemoryKind.SUMMARY.value, MemoryKind.LORE.value}:
-        effective_half_life = max(effective_half_life, 540)
-    category = str(getattr(memory, "category", "") or "").casefold()
-    if category in {"plan", "routine"} and not memory_tag_set(memory) & PINNED_TAGS:
-        effective_half_life = min(effective_half_life, 120)
-    decay = math.pow(0.5, age_days / effective_half_life)
-    reinforcement_count = max(int(getattr(memory, "reinforcement_count", 1) or 1), 1)
-    reinforcement_bonus = min(math.log2(reinforcement_count) * 0.025, 0.12)
-    return min(confidence * decay + reinforcement_bonus, 1.0)
+    if not forget:
+        stmt = stmt.where(Memory.status == MemoryStatus.ACTIVE)
+    for overview in await session.scalars(stmt):
+        if source.id in (overview.source_memory_ids or ()):
+            if forget:
+                await session.delete(overview)
+            else:
+                close_memory(overview, MemoryStatus.RETRACTED, now)
 
 
-def memory_is_recallable(
-    memory: object, *, now: datetime | None = None, include_history: bool = False,
-) -> bool:
-    """History can include closed facts, but never before their start or past their TTL."""
-    current = as_utc(now or datetime.now(timezone.utc))
-    valid_from = getattr(memory, "valid_from", None)
-    expires_at = getattr(memory, "expires_at", None)
-    if valid_from is not None and as_utc(valid_from) > current:
+def memory_is_recallable(row: Memory | Row[Any], *, now: datetime, include_history: bool = False) -> bool:
+    """Closed history ignores valid_until, but never an explicit TTL or future start."""
+    current = as_utc(now)
+    if row.valid_from is not None and as_utc(row.valid_from) > current:
         return False
-    if expires_at is not None and as_utc(expires_at) <= current:
+    if row.expires_at is not None and as_utc(row.expires_at) <= current:
         return False
-    status = getattr(memory, "status", ACTIVE_MEMORY_STATUS)
-    if status != ACTIVE_MEMORY_STATUS:
-        return include_history and status in HISTORY_STATUSES
-    valid_until = getattr(memory, "valid_until", None)
-    return valid_until is None or as_utc(valid_until) > current
+    if row.status != MemoryStatus.ACTIVE:
+        return include_history and row.status in HISTORY_STATUSES
+    return row.valid_until is None or as_utc(row.valid_until) > current
 
 
 def valid_working_ttl(days: object) -> TypeGuard[int]:
@@ -232,37 +162,45 @@ def valid_source_ids(ids: object) -> TypeGuard[list[int] | tuple[int, ...]]:
     )
 
 
-def valid_summary_ids(memories: Iterable[object], now: datetime) -> set[int]:
-    """A derived summary is usable only while all of its private sources are still valid."""
-    sources: set[tuple[int, int]] = set()
-    summaries = []
-    for memory in memories:
-        kind = memory_kind_value(memory)
-        if kind not in (MemoryKind.FACT, MemoryKind.EPISODE, MemoryKind.SUMMARY):
-            continue
-        owner, row_id = getattr(memory, "user_id", None), getattr(memory, "id", None)
-        if (owner is None or row_id is None or getattr(memory, "visibility", None) != "private"
-                or not memory_is_recallable(memory, now=now)):
-            continue
-        if kind == MemoryKind.SUMMARY:
-            summaries.append((owner, row_id, getattr(memory, "source_memory_ids", None)))
-        else:
-            sources.add((owner, row_id))
-    return {
-        row_id for owner, row_id, ids in summaries
-        if valid_source_ids(ids) and all((owner, i) in sources for i in ids)
+def supported_memories(rows: list[Memory], now: datetime) -> Iterator[Memory]:
+    """Only a current, private overview with all sources in this particular view is usable."""
+    sources = {
+        (row.user_id, row.id) for row in rows
+        if row.visibility == MemoryVisibility.PRIVATE and row.memory_kind in SUMMARY_SOURCES
+        and memory_is_recallable(row, now=now)
     }
+    for row in rows:
+        if row.memory_kind != MemoryKind.SUMMARY:
+            yield row
+        elif (row.visibility == MemoryVisibility.PRIVATE and memory_is_recallable(row, now=now)
+              and valid_source_ids(row.source_memory_ids)
+              and all((row.user_id, key) in sources for key in row.source_memory_ids)):
+            yield row
 
 
-def memory_entity_overlap(query: str, entities: Iterable[str]) -> float:
-    query_tokens = set(tokenize(query))
-    if not query_tokens:
-        return 0.0
-    entity_tokens = set(tokenize(" ".join(entities)))
-    if not entity_tokens:
-        return 0.0
-    return len(query_tokens.intersection(entity_tokens)) / max(len(entity_tokens), 1)
+def covered_ids(row: Memory) -> tuple[int, ...]:
+    return (row.id, *(row.source_memory_ids or ())) if row.memory_kind == MemoryKind.SUMMARY else (row.id,)
 
 
-def _normalize_key_part(value: str) -> str:
-    return _KEY_PART_RE.sub("_", value.strip().lower()).strip("_")
+def memory_tag_set(row: Memory) -> set[str]:
+    return {str(tag).casefold() for tag in row.tags or ()}
+
+
+def effective_memory_confidence(
+    memory: Memory, *, now: datetime | None = None, half_life_days: int = 365,
+) -> float:
+    current = as_utc(now or datetime.now(timezone.utc))
+    confirmed = memory.last_confirmed_at or memory.valid_from or memory.created_at or current
+    age_days = max((current - as_utc(confirmed)).total_seconds() / 86_400, 0.0)
+    half_life = max(half_life_days, 1)
+    if memory.memory_kind == MemoryKind.WORKING:
+        half_life = min(half_life, 14)
+    elif memory.memory_kind == MemoryKind.EPISODE:
+        half_life = min(half_life, 120)
+    elif memory.memory_kind in {MemoryKind.SUMMARY, MemoryKind.LORE}:
+        half_life = max(half_life, 540)
+    if (memory.category or "").casefold() in {"plan", "routine"} and not memory_tag_set(memory) & PINNED_TAGS:
+        half_life = min(half_life, 120)
+    bonus = min(math.log2(max(memory.reinforcement_count or 1, 1)) * 0.025, 0.12)
+    confidence = min(max(memory.confidence or 0.0, 0.0), 1.0)
+    return min(confidence * 0.5 ** (age_days / half_life) + bonus, 1.0)

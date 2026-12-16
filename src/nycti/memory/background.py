@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
-from typing import Any, NotRequired, TypedDict, Unpack
+from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
+from weakref import WeakValueDictionary
+
 
 from nycti.background_worker import BoundedBackgroundWorker
 from nycti.llm.provider_policy import is_transient_provider_error
 from nycti.memory.filtering import should_skip_memory_extraction
+from nycti.usage import record_usage
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from nycti.config import Settings
+    from nycti.db.session import Database
+    from nycti.llm.types import EmbeddingResult, LLMResult
+    from nycti.memory.service import MemoryService
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_MEMORY_QUEUE_MAXSIZE = 64
@@ -25,37 +35,20 @@ class MemoryWriteJob(TypedDict):
     correction_context: NotRequired[bool]
 
 
-@dataclass(slots=True)
-class _UserLockEntry:
-    lock: asyncio.Lock
-    references: int = 0
-
-
 class BackgroundMemoryWriter:
-    """Serialized per-user memory pipeline.
-
-    Provider calls (extraction, embedding, consolidation) run between short committed
-    sessions; each session step re-checks opt-in and row state inside the service.
-    """
+    """Serialize writes per author. No database session spans a provider call."""
 
     def __init__(
-        self,
-        *,
-        settings: Any,
-        database: Any,
-        memory_service: Any,
+        self, *, settings: Settings, database: Database, memory_service: MemoryService,
         queue_maxsize: int = DEFAULT_MEMORY_QUEUE_MAXSIZE,
     ) -> None:
         self.settings = settings
         self.database = database
         self.memory_service = memory_service
-        self._user_locks: dict[int, _UserLockEntry] = {}
+        self._user_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._jobs = BoundedBackgroundWorker[MemoryWriteJob](
-            handler=self._run_job,
-            name="nycti-memory-writer",
-            maxsize=queue_maxsize,
-            logger=LOGGER,
-            error_label="Background memory write",
+            handler=self._run_job, name="nycti-memory-writer", maxsize=queue_maxsize,
+            logger=LOGGER, error_label="Background memory write",
         )
 
     @property
@@ -99,10 +92,10 @@ class BackgroundMemoryWriter:
 
     async def _run_job(self, job: MemoryWriteJob) -> None:
         user_id = job["user_id"]
-        entry = self._user_locks.setdefault(user_id, _UserLockEntry(lock=asyncio.Lock()))
-        entry.references += 1
+        # Holders and waiters keep the lock alive; an idle user needs no permanent entry.
+        lock = self._user_locks.setdefault(user_id, asyncio.Lock())
         try:
-            async with entry.lock:
+            async with lock:
                 await self._write(job)
         except Exception as exc:  # pragma: no cover - defensive background path
             if is_transient_provider_error(exc):
@@ -110,94 +103,69 @@ class BackgroundMemoryWriter:
                 LOGGER.warning("Memory extraction skipped after transient provider failure: %s", detail)
                 return
             LOGGER.exception("Memory extraction failed.")
-        finally:
-            entry.references -= 1
-            if entry.references == 0 and self._user_locks.get(user_id) is entry:
-                del self._user_locks[user_id]
 
-    async def _tx(
-        self, job: MemoryWriteJob, step: Callable[..., Awaitable[Any]], /, *args: Any,
-        usage: Any = None, **kwargs: Any,
-    ) -> Any:
-        """Run one service step in its own committed session, recording provider usage alongside."""
-        from nycti.usage import record_usage
-
+    @asynccontextmanager
+    async def _transaction(
+        self, job: MemoryWriteJob, result: LLMResult | EmbeddingResult | None = None,
+    ) -> AsyncIterator[AsyncSession]:
         async with self.database.session() as session:
-            if usage is not None:
+            if result is not None:
                 await record_usage(
-                    session, usage=usage.usage, guild_id=job["guild_id"],
+                    session, usage=result.usage, guild_id=job["guild_id"],
                     channel_id=job["channel_id"], user_id=job["user_id"],
                 )
-            result = await step(session, *args, **kwargs)
+            yield session
             await session.commit()
-            return result
-
-    async def _store_all(
-        self, session: Any, job: MemoryWriteJob, candidates: list[Any],
-    ) -> tuple[int, dict[int, str]]:
-        stored = 0
-        pending: dict[int, str] = {}
-        for candidate in candidates:
-            memory = await self.memory_service.store_memory_candidate(
-                session,
-                user_id=job["user_id"],
-                guild_id=job["guild_id"],
-                channel_id=job["channel_id"],
-                source_message_id=job["source_message_id"],
-                candidate=candidate,
-            )
-            if memory is not None:
-                stored += 1
-                if candidate.summary.strip() and memory.embedding is None:
-                    pending[int(memory.id)] = candidate.summary
-        return stored, pending
 
     async def _write(self, job: MemoryWriteJob) -> None:
         service, user_id, guild_id = self.memory_service, job["user_id"], job["guild_id"]
         correction = job.get("correction_context", False)
-        keys = await self._tx(
-            job, service.extraction_keys, user_id=user_id, guild_id=guild_id, message=job["current_message"],
-        )
+        async with self._transaction(job) as session:
+            keys = await service.extraction_keys(
+                session, user_id=user_id, guild_id=guild_id, message=job["current_message"],
+            )
         if keys is None:
             return
-        candidates, extraction = await service.generate_memory_candidates(
-            current_message=job["current_message"],
-            recent_context=job["recent_context"],
+        candidates, extraction = await service.extractor.extract_many(
+            current_message=job["current_message"], recent_context=job["recent_context"],
             correction_context=correction, known_keys=keys,
         )
-        stored, pending = await self._tx(job, self._store_all, job, candidates, usage=extraction)
-        embedded = 0
+        stored = embedded = 0
+        pending: dict[int, str] = {}
+        async with self._transaction(job, extraction) as session:
+            for candidate in candidates:
+                row = await service.store_memory_candidate(
+                    session, user_id=user_id, guild_id=guild_id, channel_id=job["channel_id"],
+                    source_message_id=job["source_message_id"], candidate=candidate,
+                )
+                if row is not None:
+                    stored += 1
+                    if candidate.summary.strip() and row.embedding is None:
+                        pending[row.id] = row.summary
+
         if pending and service.embedding_model:
-            targets = await self._tx(job, service.embedding_targets, user_id=user_id, expected=pending)
-            if targets:
-                batch = await service.generate_memory_storage_embeddings(list(targets.values()))
-                if batch is not None:
-                    embedded = await self._tx(
-                        job, service.attach_memory_embeddings, user_id=user_id, targets=targets,
-                        embeddings=batch.embeddings, usage=batch,
+            async with self._transaction(job) as session:
+                targets = await service.embedding_targets(session, user_id=user_id, expected=pending)
+            if targets and (batch := await service.generate_memory_storage_embeddings(list(targets.values()))):
+                async with self._transaction(job, batch) as session:
+                    embedded = await service.attach_memory_embeddings(
+                        session, user_id=user_id, targets=targets, embeddings=batch.embeddings,
                     )
 
         consolidated = False
         if stored:
-            plan = await self._tx(
-                job, service.consolidation.prepare,
-                user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
-            )
+            async with self._transaction(job) as session:
+                plan = await service.consolidation.prepare(
+                    session, user_id=user_id, guild_id=guild_id, now=datetime.now(timezone.utc),
+                )
             if plan is not None:
                 decision, result = await service.consolidation.generate(plan)
                 if result is not None:
-                    summary = await self._tx(
-                        job, service.consolidation.apply, plan=plan, decision=decision, usage=result,
-                    )
-                    consolidated = summary is not None
+                    async with self._transaction(job, result) as session:
+                        summary = await service.consolidation.apply(session, plan=plan, decision=decision)
+                        consolidated = summary is not None
 
         LOGGER.info(
-            "Memory outcome message=%s correction=%s candidates=%s stored=%s embedded=%s "
-            "consolidation_applied=%s.",
-            job["source_message_id"],
-            correction,
-            len(candidates),
-            stored,
-            embedded,
-            consolidated,
+            "Memory outcome message=%s correction=%s candidates=%s stored=%s embedded=%s consolidation_applied=%s.",
+            job["source_message_id"], correction, len(candidates), stored, embedded, consolidated,
         )

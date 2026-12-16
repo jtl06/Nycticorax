@@ -75,6 +75,7 @@ SIGNAL_CASES: tuple[tuple[str, Callable[[str], object], str, bool], ...] = (
         True,
     ),
     ("emoji_shortcode_means", has_emoji_meaning_signal, ":fatfrognod: means strong agreement.", True),
+    ("non_ascii_shortcode", has_emoji_meaning_signal, ":\u0130\u0131: means yes", False),
     ("emoji_without_explanation", has_emoji_meaning_signal, "yeah sure <:fatfrognod:123>", False),
     (
         "shared_config_going_forward",

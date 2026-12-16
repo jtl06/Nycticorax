@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from nycti.market_models import MarketResult
 from nycti.twelvedata.formatting import format_market_quote_message, format_symbol_suggestions_message
 from nycti.twelvedata.models import (
     TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataQuote, TwelveDataSymbolMatch,
@@ -15,21 +16,6 @@ from nycti.yahoo.formatting import (
 from nycti.yahoo.models import YahooExtendedHoursQuote, YahooMarketSnapshot
 
 YAHOO_PRIMARY_FALLBACK_MARKER = "Primary quote provider was unavailable"
-
-
-@dataclass(frozen=True)
-class MarketResult:
-    content: str
-    status: str = "ok"
-    providers: tuple[str, ...] = ()
-    timestamp_count: int = 0
-    market_state_count: int = 0
-    valuation_count: int = 0
-    warning: str = ""
-
-    @property
-    def success(self) -> bool:
-        return self.status == "ok"
 
 
 @dataclass(frozen=True)

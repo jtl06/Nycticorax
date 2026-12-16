@@ -7,23 +7,28 @@ import json
 import math
 from typing import Any
 
-from nycti.market_models import MarketReceipt
+from nycti.market_reports import MarketReceipt
 
 RECEIPTS_KEY = "_market_report_receipts_json"
 MAX_RECEIPTS = 3
 
 
-def receipt_payload(receipt: MarketReceipt) -> dict[str, Any]:
+def report_request(receipt: MarketReceipt) -> dict[str, Any]:
     report = receipt.report
     return {
-        "display": receipt.display,
         "requested_symbols": list(receipt.symbols),
         "requested_session": report.requested_session,
         "view": report.view,
         "period": report.period,
+    }
+
+
+def receipt_payload(receipt: MarketReceipt) -> dict[str, Any]:
+    return {
+        "display": receipt.display, **report_request(receipt),
         "rows": [{key: (None if isinstance(value, float) and not math.isfinite(value) else value)
                   for key, value in asdict(row).items() if key != "source"}
-                 for row in report.rows],
+                 for row in receipt.report.rows],
     }
 
 
@@ -59,7 +64,7 @@ async def visible_report_context(bot, messages, *, now: datetime | None = None,
     """Caller supplies already permission-checked messages, with reply targets first."""
     now = now or datetime.now(timezone.utc)
     bot_id = getattr(getattr(bot, "user", None), "id", None)
-    cache = getattr(bot, "_response_diagnostic_cache", None)
+    cache = getattr(bot, "diagnostics", None)
     candidates: dict[int, Any] = {}
     for message in messages:
         if bot_id is not None and getattr(message.author, "id", None) == bot_id and message.guild:
@@ -73,11 +78,10 @@ async def visible_report_context(bot, messages, *, now: datetime | None = None,
             payloads[mid] = _public_receipts(snapshot.metrics.get(RECEIPTS_KEY, "[]"))
     missing = {mid: (message.guild.id, message.channel.id)
                for mid, message in candidates.items() if mid not in payloads}
-    database = getattr(bot, "database", None)
-    if missing and database is not None and getattr(getattr(bot, "settings", None), "persist_bad_bot_diagnostics", False):
+    if missing and cache and cache.database is not None and cache.persist_snapshots:
         from nycti.feedback_store import load_report_receipts
 
-        stored = await load_report_receipts(database, scopes=missing, now=now, enabled=True)
+        stored = await load_report_receipts(cache.database, scopes=missing, now=now, enabled=True)
         for mid, receipt in stored.items():
             payloads[mid] = _public_receipts(receipt)
     lines = []

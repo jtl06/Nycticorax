@@ -11,7 +11,7 @@ from nycti.bot import NyctiBot
 from nycti.chat.evidence import EvidenceItem, EvidenceLedger
 from nycti.chat.evidence_enforcement import _record_ledger_metrics
 from nycti.discord.reply_controls import _dispatch, reply_view, snapshot_actions
-from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
+from nycti.feedback import ResponseDiagnostics, ResponseDiagnosticSnapshot
 from nycti.market_receipts import RECEIPTS_KEY
 from nycti.request_control import ActiveRequestRegistry
 
@@ -22,12 +22,12 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.snapshot = ResponseDiagnosticSnapshot(
             datetime.now(timezone.utc), 1, 2, 3, "https://example.org", 4, "original", (), (), "answer", self.metrics,
         )
-        cache = ResponseDiagnosticCache()
+        cache = ResponseDiagnostics()
         cache.record(self.snapshot, bot_message_ids=[5])
-        self.runner = AsyncMock(return_value=[tool_outcome("id", "market_report", "{}", ToolStatus.OK, "internal packet", direct_reply="Report", latency_ms=1)])
+        self.runner = AsyncMock(return_value=[tool_outcome("id", "market_report", "{}", ToolStatus.OK, "internal packet", receipt="Report", latency_ms=1)])
         self.bot = SimpleNamespace(
             database=None, settings=SimpleNamespace(persist_bad_bot_diagnostics=False, discord_guild_id=1),
-            _response_diagnostic_cache=cache, _active_requests=ActiveRequestRegistry(), _reply_cooldowns={},
+            diagnostics=cache, _active_requests=ActiveRequestRegistry(), _reply_cooldowns={},
             agent=SimpleNamespace(tools=SimpleNamespace(run=self.runner),
                                   respond=AsyncMock(return_value=SimpleNamespace(text="Done."))),
             _render_discord_emojis=lambda answer, guild: answer,
@@ -79,7 +79,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         refresh = reply_view(["refresh"]).children[0]
         self.runner.side_effect = [
             [tool_outcome("id", "market_report", "{}", ToolStatus.ERROR, "private", latency_ms=12)],
-            [tool_outcome("id", "market_report", "{}", ToolStatus.OK, "", direct_reply="Recovered", latency_ms=1)],
+            [tool_outcome("id", "market_report", "{}", ToolStatus.OK, "", receipt="Recovered", latency_ms=1)],
         ]
         with self.assertLogs("nycti.discord.reply_controls", level="WARNING"):
             await refresh.callback(self.interaction)
@@ -94,7 +94,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AAA"]}])
         self.runner.side_effect = [
             [tool_outcome("id", "market_report", "{}", ToolStatus.ERROR, "private", latency_ms=12)],
-            [tool_outcome("id", "market_report", "{}", ToolStatus.OK, "", direct_reply="Recovered", latency_ms=1)],
+            [tool_outcome("id", "market_report", "{}", ToolStatus.OK, "", receipt="Recovered", latency_ms=1)],
         ]
         with self.assertLogs("nycti.discord.reply_controls", level="WARNING"):
             error = await _dispatch(self.bot, self.interaction, "performance")
@@ -116,7 +116,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.snapshot.reply_text = "long " * 150
         self.metrics["agent_successful_tool_sequence"] = "quote, web"
         ledger = EvidenceLedger(items=(
-            EvidenceItem("E-1", "web", "https://example.org/article", "excerpt"),
+            EvidenceItem("E-1", "web", "https://example.org/article", "excerpt", public=True),
             EvidenceItem("E-2", "memory_search", "https://private.invalid", "private"),
         ))
         _record_ledger_metrics(ledger, self.metrics)

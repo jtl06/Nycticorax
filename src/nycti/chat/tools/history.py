@@ -1,19 +1,9 @@
 """Price-history tool adapter: typed provider retrieval plus model-facing evidence text."""
-from dataclasses import dataclass
+from nycti.market_models import MarketResult
 from nycti.chat.tools.market_page_client import render_market_observation
 from nycti.chat.tools.market_pages import STOCKSCAN, market_page_url
 from nycti.market_history import HistoryFetch, fetch_price_history
 from nycti.twelvedata.formatting import format_price_extrema_message, format_price_history_message
-
-
-@dataclass(frozen=True)
-class HistoryResult:
-    content: str
-    provider: str = ""
-
-    @property
-    def success(self) -> bool:
-        return bool(self.provider)
 
 
 def render_history_fetch(symbol: str, fetched: HistoryFetch) -> str:
@@ -33,13 +23,13 @@ def render_history_fetch(symbol: str, fetched: HistoryFetch) -> str:
     return text
 
 
-async def execute_history(executor, *, symbol, mode, interval, outputsize, start_date, end_date):
+async def execute_history(executor, *, symbol, mode, interval, outputsize, start_date, end_date, feed_timeout=None) -> MarketResult:
     fetched = await fetch_price_history(
         symbol, primary=executor.market_data_client, yahoo=getattr(executor, "yahoo_finance_client", None),
-        mode=mode, interval=interval, outputsize=outputsize, start_date=start_date, end_date=end_date,
+        mode=mode, interval=interval, outputsize=outputsize, start_date=start_date, end_date=end_date, feed_timeout=feed_timeout,
     )
     if fetched.success:
-        return HistoryResult(render_history_fetch(symbol, fetched), fetched.provider)
+        return MarketResult(render_history_fetch(symbol, fetched), providers=(fetched.provider,))
     # StockScan reports a peak, not historical closes. Never use it to invent
     # week-start closes or satisfy a bounded date-range extrema request.
     page_client = getattr(executor, "market_page_client", None)
@@ -49,7 +39,7 @@ async def execute_history(executor, *, symbol, mode, interval, outputsize, start
             observation = await page_client.get(url)
             if observation.reported_ath is None:
                 raise ValueError("No reported peak on the alternate page")
-            return HistoryResult(render_market_observation(observation, STOCKSCAN.notes), "stockscan")
+            return MarketResult(render_market_observation(observation, STOCKSCAN.notes), providers=("stockscan",))
         except (OSError, ValueError, TimeoutError):
             pass
-    return HistoryResult(render_history_fetch(symbol, fetched))
+    return MarketResult(render_history_fetch(symbol, fetched), "http_error")

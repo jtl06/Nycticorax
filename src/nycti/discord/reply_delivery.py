@@ -19,8 +19,9 @@ from nycti.formatting import (
     split_message_chunks,
 )
 from nycti.table_images import TableImage, extract_markdown_tables_as_images
-from nycti.market_models import MarketReceipt
-from nycti.market_report_images import extract_market_report_images
+from nycti.market_reports import MarketReceipt
+from nycti.market_report_images import render_receipt_images
+from nycti.chat.contracts import render_reply_text
 
 
 LOGGER = logging.getLogger(__name__)
@@ -55,16 +56,17 @@ async def _replace_progress(
 
 
 async def _render_reply(
-    text: str, reports: tuple[MarketReceipt, ...], *, can_attach: bool,
+    text: str, receipts: tuple[str | MarketReceipt, ...], *, can_attach: bool,
 ) -> tuple[str, list[TableImage]]:
     images = []
-    if reports and can_attach:
+    if can_attach and any(isinstance(item, MarketReceipt) and item.display == "image" for item in receipts):
         try:
-            market = await asyncio.to_thread(extract_market_report_images, text, reports)
+            market = await asyncio.to_thread(render_receipt_images, text, receipts)
             text, images = market.text, market.images
+            receipts = ()
         except Exception:
             LOGGER.warning("Watchlist image rendering failed; retaining text report.", exc_info=True)
-    text = normalize_discord_math(text)
+    text = normalize_discord_math(render_reply_text(text, receipts))
     if "|" in text and can_attach:
         try:
             tables = await asyncio.to_thread(extract_markdown_tables_as_images, text)
@@ -82,7 +84,7 @@ async def send_message_reply_chunks(
     *,
     progress_message: discord.Message | None = None,
     progress: DiscordResponseProgress | None = None,
-    reports: tuple[MarketReceipt, ...] = (),
+    receipts: tuple[str | MarketReceipt, ...] = (),
     view: discord.ui.View | None = None,
 ) -> DiscordReplyDelivery:
     if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
@@ -94,7 +96,7 @@ async def send_message_reply_chunks(
     permissions_for = getattr(message.channel, "permissions_for", None)
     can_attach = not (guild_member is not None and callable(permissions_for)
                       and not permissions_for(guild_member).attach_files)
-    text, images = await _render_reply(text, reports, can_attach=can_attach)
+    text, images = await _render_reply(text, receipts, can_attach=can_attach)
     chunks = split_message_chunks(text)
     bot_user_id = getattr(getattr(bot, "user", None), "id", None)
     user_mention_ids = {

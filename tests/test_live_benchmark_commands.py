@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+import discord
 from discord import app_commands
 
 from nycti.discord.live_benchmarks import (
@@ -13,6 +15,7 @@ from nycti.discord.live_benchmarks import (
     _deliver,
     register_live_benchmark_commands,
 )
+from nycti.request_control import ActiveRequestRegistry
 from nycti_benchmarks.reporting import (
     build_live_benchmark_attempt_input,
     format_live_benchmark_failures,
@@ -32,16 +35,67 @@ from nycti_benchmarks.contracts import (
 )
 
 
+def _commands(bot):
+    group = app_commands.Group(name="benchmark", description="Benchmarks")
+    register_live_benchmark_commands(bot, group)
+    return {command.name: command for command in group.commands}
+
+
+def _interaction(*, manager=True):
+    return SimpleNamespace(
+        channel=SimpleNamespace(id=2, send=AsyncMock()), guild=SimpleNamespace(id=1),
+        user=Mock(spec=discord.Member, id=3, guild_permissions=discord.Permissions(manage_guild=manager)),
+        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()), is_expired=lambda: False,
+    )
+
+
 class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
     def test_registers_suite_failure_and_trace_subcommands(self) -> None:
-        group = app_commands.Group(name="benchmark", description="Benchmarks")
+        commands = _commands(SimpleNamespace())
+        self.assertEqual({"suite", "failures", "trace"}, set(commands))
+        self.assertTrue(all(command.guild_only for command in commands.values()))
 
-        register_live_benchmark_commands(SimpleNamespace(), group)
+    async def test_management_checks_precede_validation_and_access(self):
+        commands = _commands(SimpleNamespace())
+        for name, kwargs, action in (
+            ("suite", {"repeats": 0}, "run real-LLM benchmarks"),
+            ("failures", {}, "inspect benchmark failures"),
+            ("trace", {"failure_id": 0}, "inspect benchmark traces"),
+        ):
+            interaction = _interaction(manager=False)
+            await commands[name].callback(interaction, **kwargs)
+            interaction.response.send_message.assert_awaited_once_with(
+                f"You need `Manage Server` permission to {action}.", ephemeral=True,
+            )
+            interaction.response.defer.assert_not_awaited()
 
-        self.assertEqual(
-            {"suite", "failures", "trace"},
-            {command.name for command in group.commands},
-        )
+    async def test_request_started_during_defer_keeps_its_slot_and_prevents_suite(self):
+        registry = ActiveRequestRegistry()
+        suite = _commands(SimpleNamespace(_active_requests=registry))["suite"]
+        interaction = _interaction()
+        pending = None
+
+        async def defer(**kwargs):
+            nonlocal pending
+            pending = asyncio.create_task(registry.run((2, 3), asyncio.Event().wait()))
+            await asyncio.sleep(0)
+
+        interaction.response.defer.side_effect = defer
+        try:
+            with patch("nycti.discord.live_benchmarks._run_suite") as run:
+                await suite.callback(interaction)
+                run.assert_not_awaited()
+            self.assertTrue(registry.has_active((2, 3)))
+            interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+            interaction.followup.send.assert_awaited_once_with(
+                "A request started while this suite was being prepared. Try again later.", ephemeral=True,
+            )
+        finally:
+            await registry.close()
+            if pending is not None:
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
 
     async def test_suite_defer_429_returns_without_running_or_retry_notice(self) -> None:
         from nycti.discord.rate_limits import DiscordRateLimitCircuitBreaker
@@ -50,37 +104,15 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
             status = 429
 
         breaker = DiscordRateLimitCircuitBreaker(default_cooldown_seconds=60)
-        group = app_commands.Group(name="benchmark", description="Benchmarks")
         active_requests = SimpleNamespace(
             has_active=Mock(return_value=False),
             run=AsyncMock(),
         )
-        bot = SimpleNamespace(
-            _active_requests=active_requests,
-        )
-        register_live_benchmark_commands(bot, group)
-        command = next(command for command in group.commands if command.name == "suite")
-        interaction = SimpleNamespace(
-            channel=SimpleNamespace(id=2),
-            user=SimpleNamespace(
-                id=3,
-                guild_permissions=SimpleNamespace(manage_guild=True),
-            ),
-            guild=SimpleNamespace(id=1),
-            response=SimpleNamespace(
-                defer=AsyncMock(side_effect=FakeRateLimit()),
-                send_message=AsyncMock(),
-            ),
-            followup=SimpleNamespace(send=AsyncMock()),
-        )
+        command = _commands(SimpleNamespace(_active_requests=active_requests))["suite"]
+        interaction = _interaction()
+        interaction.response.defer.side_effect = FakeRateLimit()
 
-        with (
-            patch(
-                "nycti.discord.live_benchmarks.DISCORD_OUTBOUND_CIRCUIT_BREAKER",
-                breaker,
-            ),
-            patch("nycti.discord.common.can_manage_guild", return_value=True),
-        ):
+        with patch("nycti.discord.live_benchmarks.DISCORD_OUTBOUND_CIRCUIT_BREAKER", breaker):
             await command.callback(interaction)
             self.assertTrue(breaker.is_open)
             # Once the cooldown passes, a second invocation can acquire the suite lock.
@@ -217,6 +249,26 @@ class LiveBenchmarkCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(mention, channel.send.await_args.args[0])
                 if filename is not None:
                     self.assertEqual(filename, channel.send.await_args.kwargs["file"].filename)
+
+    async def test_failed_followup_reopens_attachment_and_limits_fallback_mentions(self):
+        interaction = _interaction()
+
+        async def expire(*args, file, **kwargs):
+            file.close()
+            raise discord.HTTPException(SimpleNamespace(status=404, reason="expired"), "Expired")
+
+        interaction.followup.send.side_effect = expire
+        with self.assertLogs("nycti.discord.live_benchmarks", level="WARNING"):
+            await _deliver(interaction, "Summary", report="# report")
+        first = interaction.followup.send.await_args
+        fallback = interaction.channel.send.await_args
+        self.assertTrue(first.kwargs["ephemeral"])
+        self.assertEqual(fallback.args, ("<@3> Summary",))
+        self.assertIsNot(first.kwargs["file"], fallback.kwargs["file"])
+        self.assertEqual(fallback.kwargs["file"].fp.read(), b"# report")
+        mentions = fallback.kwargs["allowed_mentions"]
+        self.assertEqual(mentions.users, [interaction.user])
+        self.assertFalse(mentions.everyone or mentions.roles or mentions.replied_user)
 
     async def test_suite_runs_real_reply_path_isolated_and_persists_attempt(self) -> None:
         generate_reply, bot = _reply_bot(

@@ -14,14 +14,14 @@ from nycti.request_control import RequestCancelled
 from nycti.agent import AgentRequest
 from nycti.chat.contracts import AgentReply
 from nycti.chat.tool_io import RequestScope
-from nycti.chat.evidence import PUBLIC_SOURCE_TOOL_NAMES
+from nycti.chat.tools.registry import PUBLIC_SOURCE_TOOL_NAMES
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
 from nycti.chat.tools.stock_workflows import MarketReportArguments
 from nycti.discord.common import is_configured_guild
 from nycti.discord.reply_delivery import send_interaction_reply_chunks
-from nycti.feedback import find_response_snapshot, record_response_feedback
+from nycti.feedback import report_message
 from nycti.llm.tool_calls import LLMToolCall
-from nycti.market_receipts import RECEIPTS_KEY
+from nycti.market_receipts import RECEIPTS_KEY, report_request
 from nycti.usage import record_standalone_event, tool_event
 
 if TYPE_CHECKING:
@@ -40,14 +40,32 @@ class _SharedRefresh:
     text: str
 
 
-def _market_actions(symbols: object, session: object, view: object, period: object) -> dict[str, str]:
-    """Only validated, explicit baskets may be replayed under another member's identity."""
-    actions = {}
+def _actions(
+    status: object, text: str, tools: frozenset[str], sources: list[str] | tuple[str, ...], reports: object,
+) -> dict[str, str]:
+    """Use the same policy for a fresh reply and the stored copy behind a button."""
+    if status in {"fallback", "failed"}:
+        return {"retry": "", "report": ""}
+    actions: dict[str, str] = {}
+    if reports is None:
+        if sources:
+            actions["sources"] = "\n".join(f"<{url}>" for url in sources)
+        if tools & PUBLIC_SOURCE_TOOL_NAMES:
+            actions["research"] = ""
+        if len(text) >= 600:
+            actions["summary"] = ""
+        return actions
+
+    # Never reconstruct a missing basket from the clicking member's personal settings.
+    if not isinstance(reports, list) or len(reports) != 1 or not isinstance(reports[0], dict):
+        return {}
+    report = reports[0]
     for action in _MARKET_ACTIONS:
-        refresh = action == "refresh"
         payload = {
-            "symbols": symbols, "session": session if refresh else "latest",
-            "view": view if refresh else action, "period": period or "1mo", "display": "text", "finish": True,
+            "symbols": report.get("requested_symbols"),
+            "session": report.get("requested_session") if action == "refresh" else "latest",
+            "view": report.get("view", "quotes") if action == "refresh" else action,
+            "period": report.get("period") or "1mo", "display": "text", "finish": True,
         }
         parsed = MarketReportArguments.from_payload(payload)
         if parsed and parsed.symbols:
@@ -55,48 +73,24 @@ def _market_actions(symbols: object, session: object, view: object, period: obje
     return actions
 
 
-def _answer_actions(text: str, tools: frozenset[str], sources: tuple[str, ...]) -> dict[str, str]:
-    actions = {}
-    if sources:
-        actions["sources"] = "\n".join(f"<{url}>" for url in sources)
-    if tools & PUBLIC_SOURCE_TOOL_NAMES:
-        actions["research"] = ""
-    if len(text) >= 600:
-        actions["summary"] = ""
-    return actions
-
-
 def reply_actions(reply: AgentReply) -> dict[str, str]:
-    if reply.status in {"fallback", "failed"}:
-        return {"retry": "", "report": ""}
-    if not reply.reports:
-        return _answer_actions(reply.text, reply.successful_tools, reply.sources)
-    if len(reply.reports) != 1:
-        return {}
-    receipt, = reply.reports
-    report = receipt.report
-    return _market_actions(list(receipt.symbols), report.requested_session, report.view, report.period)
+    return _actions(reply.status, reply.text, reply.successful_tools, reply.sources,
+                    [report_request(r) for r in reply.reports] or None)
 
 
 def snapshot_actions(snapshot) -> dict[str, str]:
-    """Read the durable follow-up fields, including snapshots sent before this process started."""
     metrics = snapshot.metrics
-    if metrics.get("agent_final_status") in {"fallback", "failed"}:
-        return {"retry": "", "report": ""}
-    if RECEIPTS_KEY not in metrics:
-        return _answer_actions(
-            snapshot.reply_text, frozenset(str(metrics.get("agent_successful_tool_sequence", "")).split(", ")),
-            tuple(str(metrics.get("_reply_sources", "")).splitlines()),
-        )
-    try:
-        receipts = json.loads(metrics[RECEIPTS_KEY])
-    except (ValueError, TypeError):
-        return {}
-    if not isinstance(receipts, list) or len(receipts) != 1 or not isinstance(receipts[0], dict):
-        return {}
-    receipt = receipts[0]
-    return _market_actions(receipt.get("requested_symbols"), receipt.get("requested_session"),
-                           receipt.get("view", "quotes"), receipt.get("period"))
+    reports = None
+    if RECEIPTS_KEY in metrics:
+        try:
+            reports = json.loads(metrics[RECEIPTS_KEY]) or []
+        except (ValueError, TypeError):
+            reports = []
+    return _actions(
+        metrics.get("agent_final_status"), getattr(snapshot, "reply_text", ""),
+        frozenset(str(metrics.get("agent_successful_tool_sequence", "")).split(", ")),
+        str(metrics.get("_reply_sources", "")).splitlines(), reports,
+    )
 
 
 class _ReplyButton(discord.ui.Button[discord.ui.View]):
@@ -117,16 +111,6 @@ def reply_view(actions: list[str] | dict[str, str], *, persistent: bool = False)
     for action in actions:
         view.add_item(_ReplyButton(action))
     return view
-
-
-async def report_message(bot, guild_id, channel_id, message_id, user_id, event_id, text):
-    return await record_response_feedback(
-        bot, database=bot.database, debug_channel_id=bot.settings.error_debug_channel_id,
-        persist_snapshots=bot.settings.persist_bad_bot_diagnostics, cache=bot._response_diagnostic_cache,
-        guild_id=guild_id, channel_id=channel_id, reference_message_id=message_id,
-        feedback_message_id=event_id, feedback_user_id=user_id, feedback_text=text,
-        feedback_message_url=f"https://discord.com/channels/{guild_id}/{channel_id}/{message_id}",
-    )
 
 
 async def handle_click(action: str, interaction: discord.Interaction) -> None:
@@ -152,10 +136,8 @@ async def handle_click(action: str, interaction: discord.Interaction) -> None:
 
 
 async def _dispatch(bot, interaction, action: str) -> str | _SharedRefresh:
-    snapshot = await find_response_snapshot(
-        database=bot.database, cache=bot._response_diagnostic_cache, guild_id=interaction.guild_id,
-        channel_id=interaction.channel_id, reference_message_id=interaction.message.id,
-        persist_snapshots=bot.settings.persist_bad_bot_diagnostics,
+    snapshot = await bot.diagnostics.lookup(
+        guild_id=interaction.guild_id, channel_id=interaction.channel_id, reference_message_id=interaction.message.id,
     )
     actions = snapshot_actions(snapshot) if snapshot else {}
     if action not in actions:

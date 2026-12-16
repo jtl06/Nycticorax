@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import MISSING, dataclass, field, fields
+from configparser import ConfigParser
+from dataclasses import MISSING, Field, dataclass, field, fields
 from typing import Any, Callable, Mapping
 
 from dotenv import load_dotenv as _load_dotenv
@@ -10,9 +11,9 @@ from dotenv import load_dotenv as _load_dotenv
 from nycti.discord.invocation import InvocationMode
 
 LOGGER = logging.getLogger(__name__)
-Parser = Callable[[Mapping[str, str], str, Any], Any]
 REASONING_EFFORTS = ("high", "low", "medium", "minimal")
 DATABASE_PREFIXES = ("sqlite+aiosqlite:///", "sqlite:///")
+_BUDGET_ERROR = "OPENAI_DAILY_TOKEN_BUDGETS must contain model=positive-integer pairs."
 
 
 class ConfigurationError(ValueError):
@@ -23,73 +24,66 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _required(env: Mapping[str, str], key: str, default: Any) -> str:
-    if value := env.get(key, "").strip():
-        return value
-    raise ConfigurationError(f"Missing required environment variable: {key}")
+def _csv(raw: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
-def _text(env: Mapping[str, str], key: str, default: str | None) -> str | None:
-    return env.get(key, "").strip() or default
-
-
-def _memory_model(env: Mapping[str, str], key: str, default: str) -> str | None:
-    return _text(env, key, None) or _text(env, "OPENAI_EFFICIENCY_MODEL", default)
-
-
-def _number(env: Mapping[str, str], key: str, default: int | float | None) -> int | float | None:
-    raw = env.get(key, "")
-    if not raw or (default is None and not raw.strip()):
-        return default
+def _token_budgets(raw: str) -> tuple[tuple[str, int], ...]:
     try:
-        return float(raw) if isinstance(default, float) else int(raw)
+        return tuple((model.strip(), int(limit)) for model, _, limit in (part.partition("=") for part in _csv(raw)))
     except ValueError as exc:
-        expected = "a float" if isinstance(default, float) else "an integer"
-        raise ConfigurationError(f"{key} must be {expected}.") from exc
+        raise ConfigurationError(_BUDGET_ERROR) from exc
 
 
-def _bool(env: Mapping[str, str], key: str, default: bool) -> bool:
-    raw = env.get(key)
-    if raw is None or raw == "":
-        return default
-    normalized = raw.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise ConfigurationError(f"{key} must be a boolean (true/false).")
-
-
-def _csv(env: Mapping[str, str], key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
-    return tuple(part.strip() for part in env.get(key, "").split(",") if part.strip())
-
-
-def _token_budgets(env: Mapping[str, str], key: str, default: Any) -> tuple[tuple[str, int], ...]:
-    try:
-        return tuple((model.strip(), int(limit)) for model, _, limit in (part.partition("=") for part in _csv(env, key)))
-    except ValueError as exc:
-        raise ConfigurationError(f"{key} must contain model=positive-integer pairs.") from exc
-
-
-def _invocation_modes(env: Mapping[str, str], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(mode.lower().replace("-", "_") for mode in _csv(env, key) or default)
-
-
-_PARSERS: dict[type, Parser] = {bool: _bool, int: _number, float: _number, str: _text, type(None): _text}
-
-
-def _env(default: Any = MISSING, *, parse: Parser | None = None, key: str | None = None,
+def _env(default: Any, *, parse: Callable[[str], Any] | None = None, key: str | None = None, fallback: str | None = None,
          bounds: tuple[int, int] | None = None, clamp: bool = False, choices: tuple[str, ...] = ()) -> Any:
     """Declare how one setting is read from the environment and validated."""
-    metadata = {"parse": parse, "key": key, "bounds": bounds, "clamp": clamp, "choices": choices}
-    return field(default=default, metadata=metadata)
+    return field(default=default, metadata=dict(parse=parse, key=key, fallback=fallback,
+                                                bounds=bounds, clamp=clamp, choices=choices))
+
+
+def _read(option: Field[Any], source: Mapping[str, str]) -> Any:
+    meta, default = option.metadata, option.default
+    key = meta.get("key") or option.name.upper()
+    parse = meta.get("parse") or (str if default is MISSING or default is None else type(default))
+    raw = source.get(key, "")
+    # Only text and optional IDs treat whitespace alone as absent.
+    if parse is str:
+        raw = raw.strip()
+    if not raw and (fallback := meta.get("fallback")):
+        raw = source.get(fallback, "").strip()
+    if not raw or (default is None and not raw.strip()):
+        if default is MISSING:
+            raise ConfigurationError(f"Missing required environment variable: {key}")
+        return default
+    if parse is str:
+        return raw.lower() if meta.get("choices") else raw
+    if parse is bool:
+        flag = ConfigParser.BOOLEAN_STATES.get(raw.strip().lower())
+        if flag is None:
+            raise ConfigurationError(f"{key} must be a boolean (true/false).")
+        return flag
+    if parse not in (int, float):
+        return parse(raw) or default
+    try:
+        value = parse(raw)
+    except ValueError as exc:
+        expected = "a float" if parse is float else "an integer"
+        raise ConfigurationError(f"{key} must be {expected}.") from exc
+    if meta.get("clamp"):
+        lower, upper = meta["bounds"]
+        if not lower <= value <= upper:
+            clamped = min(upper, max(lower, value))
+            LOGGER.warning("%s=%s outside supported bounds; using %s.", key, value, clamped)
+            return clamped
+    return value
 
 
 @dataclass(slots=True, repr=False)
 class Settings:
-    discord_token: str = _env(parse=_required)
-    openai_api_key: str = _env(parse=_required)
-    database_url: str = _env(parse=_required)
+    discord_token: str
+    openai_api_key: str
+    database_url: str
     openai_base_url: str | None = None
     openai_fallback_api_key: str | None = None
     openai_fallback_base_url: str | None = None
@@ -100,10 +94,12 @@ class Settings:
     twelve_data_base_url: str = "https://api.twelvedata.com"
     tavily_api_key: str | None = None
     tavily_search_depth: str = _env("basic", choices=("ultra-fast", "fast", "basic", "advanced"))
-    discord_guild_id: int | None = _env(None, parse=_number)
-    discord_admin_user_id: int | None = _env(None, parse=_number)
-    error_debug_channel_id: int | None = _env(None, parse=_number)
-    discord_invocation_modes: tuple[str, ...] = _env((InvocationMode.MENTION_REPLY.value,), parse=_invocation_modes)
+    discord_guild_id: int | None = _env(None, parse=int)
+    discord_admin_user_id: int | None = _env(None, parse=int)
+    error_debug_channel_id: int | None = _env(None, parse=int)
+    discord_invocation_modes: tuple[str, ...] = _env(
+        (InvocationMode.MENTION_REPLY.value,), parse=lambda raw: _csv(raw.lower().replace("-", "_"))
+    )
     discord_invocation_name: str = "Nycti"
     persist_bad_bot_diagnostics: bool = False
     emoji_auto_import_limit: int = _env(20, bounds=(0, 20))
@@ -115,7 +111,7 @@ class Settings:
     openai_daily_token_budgets: tuple[tuple[str, int], ...] = _env((), parse=_token_budgets)
     openai_daily_token_fallback_model: str | None = None
     openai_daily_token_fallback_reasoning_effort: str | None = _env(None, choices=REASONING_EFFORTS)
-    openai_memory_model: str = _env("gpt-4.1-nano", parse=_memory_model)
+    openai_memory_model: str = _env("gpt-4.1-nano", fallback="OPENAI_EFFICIENCY_MODEL")
     openai_reasoning_effort: str | None = _env(None, choices=REASONING_EFFORTS)
     openai_efficiency_reasoning_effort: str | None = _env(None, choices=REASONING_EFFORTS)
     openai_service_tier: str | None = _env(None, choices=("default", "fast", "priority"))
@@ -159,8 +155,8 @@ class Settings:
             value, key = getattr(self, option.name), option.name.upper()
             if bounds := option.metadata.get("bounds"):
                 minimum, maximum = bounds
-                if type(value) is bool or (type(option.default) is int and not isinstance(value, int)) \
-                        or not minimum <= value <= maximum:
+                wrong_type = not _is_int(value) if type(option.default) is int else type(value) is bool
+                if wrong_type or not minimum <= value <= maximum:
                     raise ConfigurationError(f"{key} must be between {minimum} and {maximum}.")
             choices = option.metadata.get("choices")
             if choices and value not in choices and not (value is None and option.default is None):
@@ -189,7 +185,7 @@ class Settings:
         budgeted_models: set[str] = set()
         for model, limit in self.openai_daily_token_budgets:
             if not model.strip() or not _is_int(limit) or limit <= 0:
-                raise ConfigurationError("OPENAI_DAILY_TOKEN_BUDGETS must contain model=positive-integer pairs.")
+                raise ConfigurationError(_BUDGET_ERROR)
             if model in budgeted_models:
                 raise ConfigurationError(f"OPENAI_DAILY_TOKEN_BUDGETS contains duplicate model {model!r}.")
             budgeted_models.add(model)
@@ -219,21 +215,4 @@ class Settings:
             _load_dotenv()
             env = os.environ
         source = {**env, **overrides} if overrides else env
-        values: dict[str, Any] = {}
-        for option in fields(cls):
-            meta, default = option.metadata, option.default
-            key = meta.get("key") or option.name.upper()
-            parse = meta.get("parse") or _PARSERS.get(type(default))
-            if parse is None:
-                raise TypeError(f"Missing environment parser for {option.name}")
-            value = parse(source, key, default)
-            if meta.get("choices") and isinstance(value, str):
-                value = value.lower()
-            if meta.get("clamp"):
-                lower, upper = meta["bounds"]
-                if not lower <= value <= upper:
-                    clamped = min(upper, max(lower, value))
-                    LOGGER.warning("%s=%s outside supported bounds; using %s.", key, value, clamped)
-                    value = clamped
-            values[option.name] = value
-        return cls(**values)
+        return cls(**{option.name: _read(option, source) for option in fields(cls)})

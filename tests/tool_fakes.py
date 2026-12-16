@@ -4,8 +4,8 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from nycti.chat.run_state import AgentRun
-from nycti.chat.tool_io import ToolExecutionResult, ToolOutcome, ToolStatus
+from nycti.agent_trace import RunRecord
+from nycti.chat.tool_io import Evidence, ToolExecutionResult, ToolOutcome, ToolStatus
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMUsage
@@ -71,9 +71,9 @@ class TelemetrySink:
     """Agent-run telemetry writer that keeps submitted runs in memory."""
 
     def __init__(self) -> None:
-        self.runs: list[AgentRun] = []
+        self.runs: list[RunRecord] = []
 
-    def submit(self, run: AgentRun, **_kwargs) -> bool:
+    def submit(self, run: RunRecord, **_kwargs) -> bool:
         self.runs.append(run)
         return True
 
@@ -103,7 +103,9 @@ def tool_outcome(
     call_id: str, tool_name: str, arguments: str, status: ToolStatus, content: str, *,
     latency_ms: int = 0, **data,
 ) -> ToolOutcome:
-    return ToolOutcome(LLMToolCall(call_id, tool_name, arguments), ToolExecutionResult(content, status, **data), latency_ms)
+    spec = TOOL_SPECS.get(tool_name)
+    return ToolOutcome(LLMToolCall(call_id, tool_name, arguments), ToolExecutionResult(content, status, **data),
+                       latency_ms, spec.evidence if spec else Evidence.PRIVATE)
 
 
 def reply_to(call: LLMToolCall, content: str, status: ToolStatus = ToolStatus.OK, **data) -> ToolOutcome:

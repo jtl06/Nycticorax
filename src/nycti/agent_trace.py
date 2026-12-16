@@ -1,17 +1,20 @@
 """The single projection of a run's ordered events into live metrics, run summary, trace and diagnostics."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 import json
 from typing import TYPE_CHECKING, Any
 
 from nycti.chat.orchestrator_support import first_result_line, increment_metric
-from nycti.chat.contracts import AgentStep, AgentStepRecord
+from nycti.chat.contracts import AgentStep, AgentStepRecord, StopReason
 from nycti.chat.tool_io import ToolOutcome, ToolStatus
 from nycti.llm.payloads import parse_json_object_payload
 from nycti.llm.responses_adapter import RESPONSES_OUTPUT_ITEMS_KEY
 
 if TYPE_CHECKING:
-    from nycti.chat.run_state import AgentRun
+    from nycti.llm.types import LLMUsage
+    from nycti.market_reports import MarketReceipt
 
 # Shared allowlist for persisted step rows and the diagnostic step payload.
 STEP_FIELDS = (
@@ -20,6 +23,34 @@ STEP_FIELDS = (
     "latency_ms", "prompt_tokens", "completion_tokens", "total_tokens", "details",
 )
 _TRACE_TURN_NAMES = {"chat_reply_final": "chat_final", "chat_reply_continuation": "chat_continuation"}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class RunRecord:
+    """The writer gets counters and sanitized step metadata, never the conversation or tool payloads."""
+    run_id: str
+    final_status: str
+    stop_reason: StopReason
+    latency_ms: int
+    model_turn_count: int
+    tool_call_count: int
+    correction_categories: tuple[str, ...]
+    tool_cost_units: int
+    deep_research_calls: int
+    continuation_count: int
+    failure_reason: str
+    steps: tuple[AgentStepRecord, ...]
+    usage: tuple[LLMUsage, ...]
+
+    @property
+    def correction_count(self) -> int:
+        return len(self.correction_categories)
+
+    def summary(self) -> dict[str, int | str]:
+        return {key: getattr(self, key) for key in (
+            "run_id", "final_status", "stop_reason", "latency_ms", "model_turn_count",
+            "tool_call_count", "correction_count", "continuation_count",
+        )}
 
 
 def argument_field_names(tool_name: str, arguments: str) -> tuple[str, ...]:
@@ -35,7 +66,9 @@ def argument_field_names(tool_name: str, arguments: str) -> tuple[str, ...]:
     return tuple(sorted(arg.name for arg in spec.inputs.arguments() if arg.name in payload)[:12])
 
 
-def project_step(step: AgentStepRecord, metrics: dict[str, int | str]) -> None:
+def project_step(
+    step: AgentStepRecord, metrics: dict[str, int | str], *, outcome: ToolOutcome | None, model_chars: int | None,
+) -> None:
     """Fold one appended step event into the live per-request counters."""
     if step.feature.endswith("_provider_attempt"):
         increment_metric(metrics, "provider_attempt_count")
@@ -44,6 +77,8 @@ def project_step(step: AgentStepRecord, metrics: dict[str, int | str]) -> None:
         return
     if step.state == AgentStep.TOOLS:
         increment_metric(metrics, "tool_call_count")
+        if outcome is not None:
+            project_tool_metrics(metrics, outcome, model_chars)
         return
     if step.state not in (AgentStep.MODEL, AgentStep.FINALIZE):
         return
@@ -78,39 +113,36 @@ def project_tool_metrics(metrics: dict[str, int | str], outcome: ToolOutcome, mo
             metrics[key] = value
 
 
-def project_completion(run: AgentRun, answer_text: str) -> dict[str, object]:
-    """Fold the finished run into summary/routing metrics and return the DONE step details."""
-    from nycti.chat.routing_metrics import record_runtime_routing_metrics
+def project_completion(
+    metrics: dict[str, int | str], record: RunRecord, messages: list[dict[str, object]],
+    outcomes: list[ToolOutcome], reports: tuple[MarketReceipt, ...],
+) -> None:
+    """Project the same completion used by SQLite into the private replay and debug fields."""
+    from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts
 
-    metrics = run.metrics
-    categories = sorted(str(kind) for kind in run.correction_kinds)
-    if metrics is not None:
-        metrics.update(
-            _diagnostic_agent_messages_json=diagnostic_json(run.messages),
-            _diagnostic_tool_fixtures_json=tool_fixtures_json(run.outcomes),
-            **{f"agent_{key}": value for key, value in run.summary().items()},
-            agent_tool_cost_units=run.tool_cost_units, agent_deep_research_call_count=run.deep_research_calls,
-            agent_correction_categories=", ".join(categories) or "(none)",
-            agent_total_tokens=sum(max(int(getattr(usage, "total_tokens", 0)), 0) for usage in run.usage_records),
-            agent_successful_tool_sequence=", ".join(
-                outcome.call.name for outcome in run.outcomes if outcome.result.status == ToolStatus.OK
-            ) or "(none)",
-        )
-        if run.final_failure_reason:
-            metrics["agent_final_failure_reason"] = run.final_failure_reason
-        if rendered := render_trace(run):
-            metrics["agent_trace"] = rendered
-    return {
-        "correction_categories": categories,
-        "tool_budget": {"cost_units": run.tool_cost_units, "deep_research_calls": run.deep_research_calls},
-        "routing": record_runtime_routing_metrics(metrics, run=run, answer_text=answer_text),
-    }
+    metrics.update(
+        _diagnostic_agent_messages_json=diagnostic_json(messages),
+        _diagnostic_tool_fixtures_json=tool_fixtures_json(outcomes),
+        _diagnostic_agent_steps_json=steps_json(record.steps),
+        **{f"agent_{key}": value for key, value in record.summary().items()},
+        agent_tool_cost_units=record.tool_cost_units,
+        agent_deep_research_call_count=record.deep_research_calls,
+        agent_correction_categories=", ".join(record.correction_categories) or "(none)",
+        agent_total_tokens=sum(max(int(getattr(usage, "total_tokens", 0)), 0) for usage in record.usage),
+        agent_successful_tool_sequence=", ".join(o.call.name for o in outcomes if o.result.status == ToolStatus.OK) or "(none)",
+    )
+    if reports:
+        metrics[RECEIPTS_KEY] = serialize_receipts(reports)
+    if record.failure_reason:
+        metrics["agent_final_failure_reason"] = record.failure_reason
+    if rendered := render_trace(record.steps, outcomes):
+        metrics["agent_trace"] = rendered
 
 
-def render_trace(run: AgentRun) -> str:
+def render_trace(steps: Sequence[AgentStepRecord], results: Sequence[ToolOutcome]) -> str:
     lines = []
-    outcomes = iter(run.outcomes)
-    for event in run.step_records:
+    outcomes = iter(results)
+    for event in steps:
         if event.state == AgentStep.DONE or event.feature.endswith("_provider_attempt"):
             continue
         if event.tool_name:
@@ -136,7 +168,7 @@ def step_fields(record: AgentStepRecord) -> dict[str, object]:
     return {key: value for key in STEP_FIELDS if (value := getattr(record, key)) is not None and value != ""}
 
 
-def steps_json(records: list[AgentStepRecord]) -> str:
+def steps_json(records: Sequence[AgentStepRecord]) -> str:
     return diagnostic_json([step_fields(record) for record in records])
 
 

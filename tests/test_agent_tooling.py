@@ -26,7 +26,7 @@ class AgentTraceTests(unittest.TestCase):
         run.add_step_record(state=AgentStep.MODEL, feature="chat_reply_provider_attempt", latency_ms=80, status="ok")
         run.add_step_record(state=AgentStep.MODEL, feature="chat_reply", active_model="cheap",
                             latency_ms=123, status="ok", total_tokens=42)
-        rendered = render_trace(run)
+        rendered = render_trace(run.step_records, run.outcomes)
         self.assertIn("chat_turn: 123ms", rendered)
         self.assertIn("model=cheap", rendered)
         self.assertNotIn("provider_attempt", rendered)

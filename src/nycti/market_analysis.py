@@ -85,7 +85,7 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
                     source="Yahoo")
             return AnalysisRow(symbol, unavailable="no recent market cap")
         result = await fetch_price_history(
-            symbol, primary=primary, yahoo=yahoo, mode="recent", interval="1day", outputsize=400,
+            symbol, primary=primary, yahoo=yahoo, mode="recent", interval="1day", outputsize=400, feed_timeout=feed_timeout,
             start_date=(start - timedelta(days=10)).isoformat(), end_date=today.isoformat(),
         )
         if result.series is not None:

@@ -96,12 +96,12 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
             run = AgentRun(messages=[], metrics=metrics)
             append_tool_outcomes(run, outcomes)
             run.final_status = "success"
-            run.finish(outcomes[0].result.direct_reply)
+            reply = run.finish("")
             metrics["routing_called_tools"] = "market_report"
             metrics["routing_successful_tools"] = "market_report"
-            result = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].result.direct_reply, metrics=metrics))
+            result = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=reply.text, metrics=metrics))
             self.assertEqual("pass", result.status, result.failed_checks)
-            failed = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=outcomes[0].result.direct_reply,
+            failed = evaluate_live_benchmark(case, LiveBenchmarkExecution(answer=reply.text,
                 metrics=metrics | {"routing_successful_tools": "(none)"}, successful_tools=()))
             self.assertNotEqual("pass", failed.status)
 

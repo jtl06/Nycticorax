@@ -10,7 +10,7 @@ from nycti.chat.run_state import AgentRun
 from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
 from tool_fakes import tool_outcome, offline_executor
-from nycti.chat.tools.parsing import PriceHistoryToolArguments
+from nycti.chat.tools.market import PriceHistoryToolArguments
 from nycti.chat.tools.history import execute_history
 from tool_fakes import ScriptedTools
 from nycti.chat.execution_plan import Conversation
@@ -106,6 +106,30 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         bounded = await execute(tool, {"symbol": "AAA", "mode": "extrema", "start_date": "2026-10-23"})
         self.assertEqual(ToolStatus.ERROR, bounded.status)
         tool.market_page_client.get.assert_not_awaited()
+
+    async def test_stalled_primary_recovers_only_the_missing_symbol_before_batch_deadline(self):
+        async def primary(symbol, **kwargs):
+            if symbol == "SLOW":
+                await asyncio.Event().wait()
+            return TwelveDataTimeSeries(symbol, symbol, None, None, "USD", "1day", [
+                TwelveDataTimeSeriesPoint("2026-10-23", close=100),
+            ])
+
+        fetched = []
+
+        def alternate(url):
+            fetched.append(urlsplit(url).path.split("/")[-1])
+            return chart(fetched[-1])
+
+        yahoo = YahooFinanceClient(fetch_json=alternate, now=lambda: NOW)
+        tool = executor(SimpleNamespace(get_price_history=primary), yahoo)
+        with patch("nycti.market_data.FEED_TIMEOUT_SECONDS", 0.02):
+            result = await asyncio.wait_for(execute(tool, {"symbols": ["AAA", "SLOW", "BBB"]}), timeout=1)
+        self.assertEqual(["SLOW"], fetched)
+        self.assertEqual(["AAA", "SLOW", "BBB"], list(result.market))
+        self.assertEqual(("yahoo",), result.market["SLOW"].providers)
+        self.assertEqual(3, result.metrics["price_history_success_symbol_count"])
+        self.assertEqual(1, result.metrics["price_history_fallback_symbol_count"])
 
     async def test_slow_symbol_does_not_discard_completed_batch_results(self):
         cancelled = []
@@ -282,7 +306,7 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
         options = dict(symbol="aaa", mode="recent", interval="1day", outputsize=30, start_date=None, end_date=None)
         tool = executor(primary, SimpleNamespace(get_price_history=AsyncMock(return_value=series)))
         recovered = await execute_history(tool, **options)
-        self.assertEqual("yahoo", recovered.provider)
+        self.assertEqual(("yahoo",), recovered.providers)
         self.assertEqual(format_price_history_message(series)
                          + "\nRecovery: primary provider unavailable; used Yahoo history.", recovered.content)
 

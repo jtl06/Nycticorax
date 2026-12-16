@@ -25,7 +25,7 @@ def _bot():
         started_at_utc=datetime.now(timezone.utc) - timedelta(hours=1),
         cached_messages=[SimpleNamespace(content=sensitive)],
         _connection=SimpleNamespace(max_messages=1000),
-        _response_diagnostic_cache=SimpleNamespace(_snapshots=[snapshot], max_entries=24, max_age=timedelta(minutes=15)),
+        diagnostics=SimpleNamespace(_snapshots=[snapshot], max_entries=24, max_age=timedelta(minutes=15)),
         _background_memory_writer=SimpleNamespace(_jobs=job),
         _background_procedure_learner=None,
         _emoji_learner=SimpleNamespace(jobs=job, evidence={}),
@@ -132,7 +132,7 @@ class ResourceProfileTests(unittest.TestCase):
         self.assertEqual(1, profile["discord_cache"]["messages"])
         self.assertGreater(profile["discord_cache"]["text_shallow_bytes"], 0)
         self.assertEqual(1, profile["response_diagnostics"]["expired_entries"])
-        self.assertEqual(1, len(bot._response_diagnostic_cache._snapshots))
+        self.assertEqual(1, len(bot.diagnostics._snapshots))
         self.assertEqual(2, profile["queues"]["memory"]["pending"])
         self.assertEqual({"size": 5, "checkedin": 4}, profile["database_pool"])
 

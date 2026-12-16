@@ -83,7 +83,7 @@ class ToolRunnerTests(unittest.IsolatedAsyncioTestCase):
 
         async def execute(*, tool_name, **_):
             if tool_name == "watchlist":
-                return ToolExecutionResult("Updated", ToolStatus.OK, direct_reply="Saved")
+                return ToolExecutionResult("Updated", ToolStatus.OK, receipt="Saved")
             try:
                 await asyncio.Future()
             finally:
@@ -96,7 +96,7 @@ class ToolRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stopped.is_set())
 
     async def test_confirmed_receipt_wins_over_session_cleanup_error(self):
-        receipt = ToolExecutionResult("Saved", ToolStatus.OK, direct_reply="Saved")
+        receipt = ToolExecutionResult("Saved", ToolStatus.OK, receipt="Saved")
 
         async def execute(*, tool_name, scope, **_):
             if tool_name == "watchlist":
@@ -112,7 +112,7 @@ class ToolRunnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_deadline_during_session_close_preserves_confirmed_save(self):
         scope = RequestScope(user_id=1)
-        receipt = ToolExecutionResult("Saved", ToolStatus.OK, direct_reply="Saved")
+        receipt = ToolExecutionResult("Saved", ToolStatus.OK, receipt="Saved")
 
         async def execute(**kwargs):
             scope.writes.latest = receipt

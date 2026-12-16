@@ -10,14 +10,13 @@ from PIL import Image
 from nycti.discord.reply_delivery import send_message_reply_chunks
 from nycti.market_report_images import (
     COLOR_LIMIT_PERCENT, GREEN, RED, NEUTRAL, ROW_HEIGHT, TOP, WIDTH, STICKER_SIZE, STICKER_OPACITY, STICKER_ANGLES,
-    change_color, extract_market_report_images, render_market_report_images,
+    change_color, render_receipt_images, render_market_report_images,
     extreme_move_sticker,
 )
 from nycti.market_data import select_quote_row
 from nycti.market_models import MarketReport, QuoteRow
-from nycti.market_reports import render_market_report
+from nycti.market_reports import MarketReceipt, render_market_report
 from nycti.yahoo.models import YahooMarketSnapshot
-from nycti.market_models import MarketReceipt
 from nycti.context_assembly import ContextAssemblyInput, collect_image_refs
 
 
@@ -121,7 +120,7 @@ class MarketReportImageTests(unittest.TestCase):
         report = MarketReport((QuoteRow("AAA", 102, "USD", 2, "after-hours", "vs regular close",
             reference_price=100, regular_price=100, regular_percent=-5,
             extended_price=102, extended_percent=2, extended_session="after-hours"),), "latest")
-        result = extract_market_report_images(render_market_report(report), receipts(report))
+        result = render_receipt_images("", receipts(report))
         self.assertEqual("", result.text)
         image = Image.open(BytesIO(result.images[0].data))
         self.assertEqual(change_color(-5), image.getpixel((132, TOP + 2)))
@@ -129,20 +128,21 @@ class MarketReportImageTests(unittest.TestCase):
 
     def test_only_exact_authoritative_reports_become_images(self):
         report = sample_report()
-        text = render_market_report(report) + "\n\nExtra analysis stays here."
-        result = extract_market_report_images(text, receipts(report))
-        self.assertEqual("Extra analysis stays here.", result.text)
+        text = render_market_report(report)
+        result = render_receipt_images("Extra analysis stays here.", ("Saved.", *receipts(report)))
+        self.assertEqual("Saved.\n\nExtra analysis stays here.", result.text)
         self.assertEqual(1, len(result.images))
-        changed = text.replace("$85.00", "$86.00")
-        untouched = extract_market_report_images(changed, receipts(report))
-        self.assertEqual(changed, untouched.text)
-        self.assertFalse(untouched.images)
-        self.assertFalse(extract_market_report_images(text, ()).images)
-        self.assertFalse(extract_market_report_images(text, receipts(report, "text")).images)
-        # Even an exact model echo does not authorize another image or erase extra text.
-        echoed = extract_market_report_images(text + "\n\n" + render_market_report(report), receipts(report))
-        self.assertEqual(1, len(echoed.images))
-        self.assertIn(render_market_report(report), echoed.text)
+        # Model output alone never authorizes an attachment, even an exact echo.
+        for narrative in (text, text.replace("$85.00", "$86.00")):
+            untouched = render_receipt_images(narrative, ())
+            self.assertEqual(narrative, untouched.text)
+            self.assertFalse(untouched.images)
+            echoed = render_receipt_images(narrative, receipts(report))
+            self.assertEqual(1, len(echoed.images))
+            self.assertEqual(narrative, echoed.text)
+        explicit = render_receipt_images("", receipts(report, "text"))
+        self.assertEqual(text, explicit.text)
+        self.assertFalse(explicit.images)
 
     def test_receipt_avoids_vision_for_own_chart_not_other_images(self):
         bot = SimpleNamespace(user=SimpleNamespace(id=9, display_name="Nycti"))
@@ -164,8 +164,8 @@ class MarketReportImageDeliveryTests(unittest.IsolatedAsyncioTestCase):
         message = SimpleNamespace(reply=AsyncMock(return_value=sent), channel=SimpleNamespace(send=AsyncMock()))
         progress_message = SimpleNamespace(delete=AsyncMock(), edit=AsyncMock(return_value=sent))
         progress = SimpleNamespace(mark_resolved=Mock())
-        result = await send_message_reply_chunks(SimpleNamespace(), message, render_market_report(report),
-            reports=receipts(report), progress_message=progress_message, progress=progress)
+        result = await send_message_reply_chunks(SimpleNamespace(), message, "",
+            receipts=receipts(report), progress_message=progress_message, progress=progress)
         self.assertTrue(result.complete)
         self.assertEqual(result.messages, (sent,))
         kwargs = progress_message.edit.await_args.kwargs
@@ -181,9 +181,9 @@ class MarketReportImageDeliveryTests(unittest.IsolatedAsyncioTestCase):
         for allowed in (True, False):
             message = SimpleNamespace(reply=AsyncMock(), guild=SimpleNamespace(me=object()),
                 channel=SimpleNamespace(send=AsyncMock(), permissions_for=lambda _: SimpleNamespace(attach_files=allowed)))
-            with patch("nycti.discord.reply_delivery.extract_market_report_images", side_effect=ValueError("renderer unavailable")):
-                result = await send_message_reply_chunks(SimpleNamespace(), message, render_market_report(report),
-                    reports=receipts(report))
+            with patch("nycti.discord.reply_delivery.render_receipt_images", side_effect=ValueError("renderer unavailable")):
+                result = await send_message_reply_chunks(SimpleNamespace(), message, "",
+                    receipts=receipts(report))
             self.assertTrue(result.complete)
             self.assertIn("Quotes:", message.reply.await_args.args[0])
             self.assertEqual([], message.reply.await_args.kwargs["files"])

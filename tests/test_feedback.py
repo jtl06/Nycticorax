@@ -20,14 +20,14 @@ from nycti.feedback_store import (
     persist_response_diagnostic_snapshot,
 )
 from nycti.feedback import (
-    ResponseDiagnosticCache,
+    ResponseDiagnostics,
     ResponseDiagnosticSnapshot,
-    archive_bad_bot_feedback,
+    FeedbackEvent,
+    archive_feedback,
     build_bad_bot_feedback_bundle,
     feedback_has_correction_detail,
     handle_bad_bot_feedback,
     is_bad_bot_feedback,
-    record_response_feedback,
     redact_diagnostic_secrets,
 )
 
@@ -107,7 +107,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         )
         for name, responses, feedback_id, feedback_text, expected_source in cases:
             with self.subTest(name):
-                cache = ResponseDiagnosticCache()
+                cache = ResponseDiagnostics(SimpleNamespace(), debug_channel_id=99)
                 snapshots: dict[int, ResponseDiagnosticSnapshot] = {}
                 for source_id, user_id, seconds_ago, bot_message_id in responses:
                     snapshot = _snapshot(captured_at=now - timedelta(seconds=seconds_ago), source_message_id=source_id)
@@ -117,15 +117,12 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                     snapshots[source_id] = snapshot
                 demote = AsyncMock(return_value=1)
                 with (
-                    patch("nycti.feedback.archive_bad_bot_feedback", new=AsyncMock(return_value=True)) as archive,
+                    patch("nycti.feedback.archive_feedback", new=AsyncMock(return_value=True)) as archive,
                     patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)) as send,
                 ):
-                    result = await record_response_feedback(
-                        SimpleNamespace(_demote_response_procedures=demote), database=SimpleNamespace(),
-                        debug_channel_id=99, persist_snapshots=False, cache=cache, guild_id=1, channel_id=2,
-                        feedback_message_id=feedback_id,
-                        feedback_message_url=f"https://discord.com/channels/1/2/{feedback_id}",
-                        feedback_user_id=5, feedback_text=feedback_text, allow_latest=True,
+                    result = await cache.report(
+                        SimpleNamespace(_demote_response_procedures=demote), guild_id=1, channel_id=2, allow_latest=True,
+                        event=FeedbackEvent(feedback_id, f"https://discord.com/channels/1/2/{feedback_id}", 5, feedback_text),
                     )
 
                 self.assertTrue(result.found)
@@ -139,7 +136,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_feedback_only_teaches_the_original_requester(self) -> None:
         snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
         schedule = Mock()
-        bot = SimpleNamespace(_background_memory_writer=SimpleNamespace(schedule=schedule))
+        bot = SimpleNamespace(_background_memory_writer=SimpleNamespace(schedule=schedule), diagnostics=ResponseDiagnostics())
         message = SimpleNamespace(
             id=12,
             jump_url="https://discord.com/channels/1/2/12",
@@ -152,7 +149,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch(
-            "nycti.feedback.record_response_feedback",
+            "nycti.feedback.ResponseDiagnostics.report",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     found=True,
@@ -164,22 +161,12 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         ):
-            handled = await handle_bad_bot_feedback(
-                bot,
-                database=SimpleNamespace(),
-                debug_channel_id=99,
-                persist_snapshots=False,
-                cache=ResponseDiagnosticCache(),
-                feedback_message=message,
-            )
+            handled = await handle_bad_bot_feedback(bot, message)
 
             self.assertTrue(handled)
             schedule.assert_not_called()
             message.author.id = snapshot.source_user_id
-            await handle_bad_bot_feedback(
-                bot, database=SimpleNamespace(), debug_channel_id=99, persist_snapshots=False,
-                cache=ResponseDiagnosticCache(), feedback_message=message,
-            )
+            await handle_bad_bot_feedback(bot, message)
         schedule.assert_called_once()
         self.assertEqual(schedule.call_args.kwargs["user_id"], snapshot.source_user_id)
         self.assertTrue(schedule.call_args.kwargs["correction_context"])
@@ -196,7 +183,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         )
         for name, age, channel_id, reference, expected in cases:
             with self.subTest(name):
-                cache = ResponseDiagnosticCache(max_entries=2, max_age=timedelta(minutes=5))
+                cache = ResponseDiagnostics(max_entries=2, max_age=timedelta(minutes=5))
                 snapshot = _snapshot(captured_at=now - age)
                 cache.record(snapshot, bot_message_ids=[10, 11])
                 found = cache.find(channel_id=channel_id, reference_message_id=reference, now=now)
@@ -207,7 +194,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
     def test_explicit_prune_releases_expired_snapshots_and_message_index(self) -> None:
         now = datetime.now(timezone.utc)
-        cache = ResponseDiagnosticCache(max_age=timedelta(minutes=5))
+        cache = ResponseDiagnostics(max_age=timedelta(minutes=5))
         cache.record(_snapshot(captured_at=now - timedelta(minutes=4)), bot_message_ids=[10, 11])
         recent = _snapshot(captured_at=now)
         cache.record(recent, bot_message_ids=[12])
@@ -215,10 +202,10 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         cache.prune(now=now + timedelta(minutes=2))
 
         self.assertEqual([recent], cache._snapshots)
-        self.assertEqual({12: recent}, cache._by_message_id)
+        self.assertIs(cache.find(channel_id=2, reference_message_id=12, now=now + timedelta(minutes=2)), recent)
         cache.prune(now=now + timedelta(minutes=6))
         self.assertEqual([], cache._snapshots)
-        self.assertEqual({}, cache._by_message_id)
+        self.assertIsNone(cache.find(channel_id=2, reference_message_id=10, now=now))
 
     async def test_idle_poll_expires_cache_even_when_reminder_database_fails(self) -> None:
         from nycti.bot import NyctiBot
@@ -226,12 +213,12 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
         now = datetime.now(timezone.utc)
         for reminder_error in (None, RuntimeError("database unavailable")):
             with self.subTest(reminder_error=reminder_error):
-                cache = ResponseDiagnosticCache()
+                cache = ResponseDiagnostics()
                 cache.record(_snapshot(captured_at=now - timedelta(hours=25)), bot_message_ids=[10])
                 bot = SimpleNamespace(
                     wait_until_ready=AsyncMock(), is_closed=Mock(side_effect=[False, True]),
                     settings=SimpleNamespace(reminder_poll_seconds=60),
-                    _response_diagnostic_cache=cache,
+                    diagnostics=cache,
                     _dispatch_due_reminders=AsyncMock(side_effect=reminder_error),
                     _run_retention_maintenance=AsyncMock(),
                     _resource_profiler=SimpleNamespace(sample_if_due=Mock()),
@@ -241,7 +228,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
                     clock.now.return_value = now
                     await NyctiBot._run_reminder_poll_loop(bot)
                 self.assertEqual([], cache._snapshots)
-                self.assertEqual({}, cache._by_message_id)
+                self.assertIsNone(cache.find(channel_id=2, reference_message_id=10, now=now))
                 bot._dispatch_due_reminders.assert_awaited_once()
                 bot._resource_profiler.sample_if_due.assert_called_once()
                 if reminder_error is None:
@@ -298,7 +285,7 @@ class PersistedFeedbackTests(DatabaseCase):
         old.bot_message_ids = (10,)
         await persist_response_diagnostic_snapshot(database, snapshot=old, enabled=True)
 
-        cache = ResponseDiagnosticCache()
+        cache = ResponseDiagnostics()
         cache.record(old, bot_message_ids=[10])
         later = now + timedelta(hours=23)
         for reference in (None, 10):
@@ -400,10 +387,7 @@ class PersistedFeedbackTests(DatabaseCase):
         bundle = await build_bad_bot_feedback_bundle(
             SimpleNamespace(),
             snapshot=snapshot,
-            feedback_message_id=5,
-            feedback_message_url="https://discord.com/channels/1/2/5",
-            feedback_user_id=6,
-            feedback_text="bad bot: wrong catalyst",
+            event=FeedbackEvent(5, "https://discord.com/channels/1/2/5", 6, "bad bot: wrong catalyst"),
         )
 
         self.assertIn("why is the market down?", bundle)
@@ -417,32 +401,12 @@ class PersistedFeedbackTests(DatabaseCase):
     async def test_explicit_feedback_is_archived_after_snapshot_expiry(self) -> None:
         database = self.database
         snapshot = _snapshot(captured_at=datetime.now(timezone.utc))
-        feedback_message = SimpleNamespace(
-            id=5,
-            jump_url="https://discord.com/channels/1/2/5",
-            author=SimpleNamespace(id=6),
-            content="bad bot: wrong catalyst",
-        )
-        bundle = await build_bad_bot_feedback_bundle(
-            database,
-            snapshot=snapshot,
-            feedback_message_id=feedback_message.id,
-            feedback_message_url=feedback_message.jump_url,
-            feedback_user_id=feedback_message.author.id,
-            feedback_text=feedback_message.content,
-        )
-
-        self.assertTrue(
-            await archive_bad_bot_feedback(
-                database,
-                snapshot=snapshot,
-                feedback_message=feedback_message,
-                bundle=bundle,
-            )
-        )
+        event = FeedbackEvent(5, "https://discord.com/channels/1/2/5", 6, "bad bot: wrong catalyst")
+        bundle = await build_bad_bot_feedback_bundle(database, snapshot=snapshot, event=event)
+        self.assertTrue(await archive_feedback(database, snapshot=snapshot, event=event, bundle=bundle))
         self.assertEqual(1, await self._count(BadBotFeedbackRecord))
         async with database.session() as session:
-            record = await session.get(BadBotFeedbackRecord, feedback_message.id)
+            record = await session.get(BadBotFeedbackRecord, event.feedback_message_id)
         self.assertIsNotNone(record)
         assert record is not None
         self.assertEqual(snapshot.source_message_id, record.source_message_id)
@@ -451,17 +415,15 @@ class PersistedFeedbackTests(DatabaseCase):
     async def test_feedback_is_deduplicated_by_reviewed_response(self) -> None:
         database = self.database
         now = datetime.now(timezone.utc)
-        cache = ResponseDiagnosticCache()
+        cache = ResponseDiagnostics(database, debug_channel_id=99)
         snapshot = _snapshot(captured_at=now)
         snapshot.source_user_id = 5
         cache.record(snapshot, bot_message_ids=[10])
 
         async def record(feedback_id: int, feedback_text: str):
-            return await record_response_feedback(
-                SimpleNamespace(), database=database, debug_channel_id=99, persist_snapshots=False,
-                cache=cache, guild_id=1, channel_id=2, feedback_message_id=feedback_id,
-                feedback_message_url=f"https://discord.com/channels/1/2/{feedback_id}",
-                feedback_user_id=5, feedback_text=feedback_text, allow_latest=True,
+            return await cache.report(
+                SimpleNamespace(), guild_id=1, channel_id=2, allow_latest=True,
+                event=FeedbackEvent(feedback_id, f"https://discord.com/channels/1/2/{feedback_id}", 5, feedback_text),
             )
 
         with patch("nycti.feedback.send_bad_bot_feedback", new=AsyncMock(return_value=True)) as send:

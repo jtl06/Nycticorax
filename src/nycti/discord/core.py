@@ -13,18 +13,14 @@ from nycti.discord.live_benchmarks import register_live_benchmark_commands
 from nycti.formatting import format_ping_message
 from nycti.prompts import get_system_prompt
 
-DEPTH_CHOICES = (
-    ("Automatic", "auto"),
-    ("Quick", "quick"),
-    ("Grounded", "grounded"),
-    ("Deep", "deep"),
-)
-# (slash option, bot attribute holding enabled user IDs, status label, toggle label)
-OVERLAY_TOGGLES = (
-    ("debug", "_latency_debug_enabled_users", "latency debug", "Latency debug"),
-    ("memory", "_memory_debug_enabled_users", "memory debug", "Memory debug"),
-    ("thinking", "_thinking_enabled_users", "reasoning summary", "Reasoning summary"),
-)
+
+def _overlays(bot: Any) -> tuple[tuple[str, set[int]], ...]:
+    """Reply labels and user sets in /show option order."""
+    return (
+        ("Latency debug", bot._latency_debug_enabled_users),
+        ("Memory debug", bot._memory_debug_enabled_users),
+        ("Reasoning summary", bot._thinking_enabled_users),
+    )
 
 
 def set_user_depth_preference(bot: Any, *, user_id: int, mode: str) -> AnswerProfile | None:
@@ -38,13 +34,13 @@ def set_user_depth_preference(bot: Any, *, user_id: int, mode: str) -> AnswerPro
 
 
 def format_runtime_preference_status(bot: Any, *, user_id: int) -> str:
-    depth = bot._depth_preferences.get(user_id)
+    depth = bot._depth_preferences.get(user_id) or "auto"
     overlays = "; ".join(
-        f"{label}: `{'on' if user_id in getattr(bot, attr) else 'off'}`"
-        for _option, attr, label, _toggle in OVERLAY_TOGGLES
+        f"{label.lower()}: `{'on' if user_id in members else 'off'}`"
+        for label, members in _overlays(bot)
     )
     return (
-        f"Runtime preferences — answer depth: `{str(depth) if depth is not None else 'auto'}`; "
+        f"Runtime preferences — answer depth: `{depth}`; "
         f"{overlays}. These preferences reset on bot restart."
     )
 
@@ -70,24 +66,25 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
     ) -> None:
         if not await require_user(interaction):
             return
-        choices = {"debug": debug, "memory": memory, "thinking": thinking}
-        if all(value is None for value in choices.values()):
-            await respond(interaction, format_runtime_preference_status(bot, user_id=interaction.user.id))
-            return
+        user_id = interaction.user.id
         messages: list[str] = []
-        for option, attr, _label, toggle in OVERLAY_TOGGLES:
-            enabled = choices[option]
+        for (label, members), enabled in zip(_overlays(bot), (debug, memory, thinking), strict=True):
             if enabled is None:
                 continue
-            members: set[int] = getattr(bot, attr)
-            (members.add if enabled else members.discard)(interaction.user.id)
-            messages.append(f"{toggle} {'enabled' if enabled else 'disabled'}.")
-        messages.append("These toggles reset on bot restart.")
-        await respond(interaction, " ".join(messages))
+            (members.add if enabled else members.discard)(user_id)
+            messages.append(f"{label} {'enabled' if enabled else 'disabled'}.")
+        if messages:
+            messages.append("These toggles reset on bot restart.")
+            await respond(interaction, " ".join(messages))
+        else:
+            await respond(interaction, format_runtime_preference_status(bot, user_id=user_id))
 
     @command(name="depth", description="Set answer depth for your future requests.", guild=guild)
     @app_commands.describe(mode="Choose quick, grounded, deep, or automatic routing")
-    @app_commands.choices(mode=[app_commands.Choice(name=name, value=value) for name, value in DEPTH_CHOICES])
+    @app_commands.choices(mode=[
+        app_commands.Choice(name="Automatic", value="auto"),
+        *(app_commands.Choice(name=profile.value.title(), value=profile.value) for profile in AnswerProfile),
+    ])
     async def depth(interaction: discord.Interaction, mode: str | None = None) -> None:
         if not await require_user(interaction):
             return
@@ -133,8 +130,8 @@ def register_core_commands(bot: Any, *, guild: Any = None) -> None:
         if await require_guild(interaction, manage="reset bot runtime state") is None:
             return
         count = bot._active_requests.cancel_all()
-        for _option, attr, _label, _toggle in OVERLAY_TOGGLES:
-            getattr(bot, attr).clear()
+        for _, members in _overlays(bot):
+            members.clear()
         bot._depth_preferences.clear()
         get_system_prompt.cache_clear()
         await respond(

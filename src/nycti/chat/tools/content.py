@@ -1,25 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import logging
-from functools import wraps
-from time import perf_counter
 
-from nycti.timing import elapsed_ms
-from nycti.chat.tools.parsing import (
-    ChannelContextToolArguments, ImageSearchArguments, PythonArguments,
-    UrlExtractToolArguments, WebSearchToolArguments, YouTubeTranscriptToolArguments,
-)
-
+from nycti.chat.tools import schemas as spec
+from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
 from nycti.chat.search_policy import web_search_options_for_query
-from nycti.chat.tools.market_pages import market_page_info
+from nycti.chat.tools.market_pages import market_page_info, market_page_url
 from nycti.chat.tools.market_page_client import render_market_observation
-from nycti.message_context import (
-    DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
-    EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT,
-    fetch_older_context_lines,
-)
 from nycti.python_sandbox import PythonSandboxError, run_python_sandbox
 from nycti.tavily.formatting import (
     format_search_fallback,
@@ -54,6 +44,107 @@ FINANCIAL_EXTRACT_FOCUS = (
 _TAVILY_ERRORS = (TavilyAPIKeyMissingError, TavilyHTTPError, TavilyDataError)
 
 
+MAX_WEB_QUERIES = 4
+WEB_TOPICS = ("general", "news", "finance")
+WEB_TIME_RANGES = ("day", "week", "month", "year")
+
+
+def _query_list(payload: dict[str, object]) -> list[str] | None:
+    queries = spec.argument_values(payload, "query", "queries")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for query in queries:
+        cleaned = " ".join(query.split())
+        key = cleaned.casefold()
+        if not cleaned or key in seen:
+            continue
+        seen.add(key)
+        normalized.append(cleaned)
+        if len(normalized) >= MAX_WEB_QUERIES:
+            break
+    return normalized or None
+
+
+def _tavily(runtime, scope) -> bool:
+    return runtime.tavily_client is not None and bool(getattr(runtime.tavily_client, "api_key", True))
+
+
+def _extract(runtime, scope) -> bool:
+    return runtime.market_page_client is not None or _tavily(runtime, scope)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WebSearchToolArguments(ToolInput):
+    queries: tuple[str, ...] = argument(
+        "One to four independent focused searches to run in parallel.",
+        minimum=1, maximum=MAX_WEB_QUERIES,
+    )
+    topic: str | None = argument(
+        "Search category, or null. Use finance for current market/sector/company catalysts and news for "
+        "other changing public events.",
+        choices=WEB_TOPICS, default=None,
+    )
+    time_range: str | None = argument(
+        "Freshness window, or null. Use null for historical facts or an explicit past date.",
+        choices=WEB_TIME_RANGES, default=None,
+    )
+    country: str | None = argument(
+        "Optional English country name to boost local sources, such as china. Available only with "
+        "topic=general. Write the query itself in the requested local language.", default=None,
+    )
+
+    @classmethod
+    def normalize(cls, data):
+        data["queries"] = _query_list(data)
+        for key in ("topic", "time_range", "country"):
+            data[key] = (spec.optional_string(data, key) or "").casefold() or None
+        if data["country"] and (len(data["country"]) > 80 or data["topic"] not in (None, "general")):
+            raise ValueError("country")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ImageSearchArguments(ToolInput):
+    query: str = argument("The focused image search query.")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UrlExtractToolArguments(ToolInput):
+    url: str = argument("The exact public URL.", default=None)
+    query: str | None = argument("Optional extraction focus.", default=None)
+    market_source: str | None = argument(choices=("stockscan", "stockanalysis"), default=None)
+    symbol: str | None = argument("US stock ticker for market_source; mutually exclusive with url.", default=None)
+
+    @classmethod
+    def normalize(cls, data):
+        source, symbol = data.get("market_source"), data.get("symbol")
+        url = spec.optional_string(data, "url")
+        if source is not None:
+            if url or not isinstance(source, str) or not isinstance(symbol, str):
+                raise ValueError("market_source")
+            data["market_source"] = source.strip().casefold()
+            data["url"] = market_page_url(source, symbol)
+        elif symbol is not None:
+            raise ValueError("symbol")
+        if not spec.optional_string(data, "url"):
+            raise ValueError("url")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class YouTubeTranscriptToolArguments(ToolInput):
+    url: str = argument("The exact YouTube video URL.")
+    query: str | None = argument("Optional transcript focus.", default=None)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PythonArguments(ToolInput):
+    code: str = argument("Assign the final value to result or print output.")
+
+    @classmethod
+    def normalize(cls, data):
+        if isinstance(data.get("code"), str):
+            data["code"] = data["code"].strip()[:6000]
+
+
 def _tavily_failure(action: str, target: str, exc: Exception) -> ToolExecutionResult:
     if isinstance(exc, TavilyAPIKeyMissingError):
         message = f"{action} failed because TAVILY_API_KEY is not configured."
@@ -63,29 +154,6 @@ def _tavily_failure(action: str, target: str, exc: Exception) -> ToolExecutionRe
     return ToolExecutionResult(message, ToolStatus.ERROR)
 
 
-def measured(name: str, *, status: bool = False, count: str = "count"):
-    """Record content-tool timings once, including early returns and empty results."""
-    def decorate(handler):
-        @wraps(handler)
-        async def invoke(runtime, payload, context):
-            start = perf_counter()
-            result = await handler(runtime, payload, context)
-            result.metrics[f"{name}_ms"] = elapsed_ms(start)
-            result.metrics[f"{name}_{count}"] = len(payload.queries) if isinstance(payload, WebSearchToolArguments) else 1
-            if status:
-                result.metrics[f"{name}_status"] = result.status.value
-            if isinstance(payload, ChannelContextToolArguments):
-                result.metrics.update(
-                    channel_context_mode=payload.mode, channel_context_multiplier=payload.multiplier,
-                    channel_context_expand="yes" if payload.expand else "no",
-                    channel_context_status="ok" if result.status == ToolStatus.OK else "unavailable",
-                )
-            return result
-        return invoke
-    return decorate
-
-
-@measured("python_exec", status=True)
 async def python(runtime, payload: PythonArguments, context) -> ToolExecutionResult:
     code = payload.code
     if not getattr(runtime.settings, "python_tool_enabled", False):
@@ -104,7 +172,6 @@ async def python(runtime, payload: PythonArguments, context) -> ToolExecutionRes
     return ToolExecutionResult(f"Python result ({result.elapsed_ms} ms):\n{block}", ToolStatus.OK, fallback_reply=block)
 
 
-@measured("web_search", count="query_count")
 async def web_search(runtime, payload: WebSearchToolArguments, context) -> ToolExecutionResult:
     queries = payload.queries
     topic, time_range, country = payload.topic, payload.time_range, payload.country
@@ -133,92 +200,12 @@ async def web_search(runtime, payload: WebSearchToolArguments, context) -> ToolE
     status = next(status for status in (ToolStatus.OK, ToolStatus.EMPTY, ToolStatus.ERROR) if status in statuses)
     return ToolExecutionResult(
         "\n\n".join(r.content for r in results), status,
-        {f"web_search_{key}": value for key, value in overrides.items()},
+        {"web_search_query_count": len(queries), **{f"web_search_{key}": value for key, value in overrides.items()}},
         provenance=tuple(dict.fromkeys(url for r in results for url in r.provenance)),
         fallback_reply=next((r.fallback_reply for r in results if r.fallback_reply), ""),
     )
 
 
-@measured("channel_context_fetch")
-async def channel_context(runtime, payload: ChannelContextToolArguments, context) -> ToolExecutionResult:
-    mode, multiplier, expand = payload.mode, payload.multiplier, payload.expand
-    channel_id = context.channel_id
-    source_message_id = context.source_message_id
-    if channel_id is None or source_message_id is None:
-        return ToolExecutionResult("Channel context fetch failed because this request's source channel/message could not be resolved.", ToolStatus.ERROR)
-    channel = runtime.bot.get_channel(channel_id)
-    if channel is None:
-        try:
-            channel = await runtime.bot.fetch_channel(channel_id)
-        except Exception:
-            return ToolExecutionResult("Channel context fetch failed because the channel could not be fetched.", ToolStatus.ERROR)
-    fetch_message = getattr(channel, "fetch_message", None)
-    if fetch_message is None or not hasattr(channel, "history"):
-        return ToolExecutionResult("Channel context fetch failed because this channel does not expose message history.", ToolStatus.ERROR)
-    try:
-        source_message = await fetch_message(source_message_id)
-    except Exception:
-        return ToolExecutionResult("Channel context fetch failed because the source message could not be fetched.", ToolStatus.ERROR)
-    base_multiplier = 5 if mode == "raw" else 25
-    message_limit = runtime.settings.channel_context_limit * base_multiplier * multiplier
-    line_cap = EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT if expand else DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT
-    lines = await fetch_older_context_lines(
-        channel,
-        before=source_message,
-        recent_limit=runtime.settings.channel_context_limit,
-        limit=message_limit,
-        content_char_limit=line_cap,
-    )
-    if not lines:
-        return ToolExecutionResult("Channel context fetch found no older messages beyond the default recent window.", ToolStatus.EMPTY)
-    if mode == "raw":
-        return ToolExecutionResult(
-            "Older Discord channel context (raw, oldest to newest). "
-            f"Per-line text cap: {line_cap} chars. Do not paste this block verbatim; "
-            "synthesize only what is relevant unless the user explicitly requested raw logs:\n"
-            + "\n".join(lines),
-            ToolStatus.OK,
-        )
-    availability_check = getattr(runtime.llm_client, "is_model_available", None)
-    if callable(availability_check) and not availability_check(runtime.settings.openai_memory_model):
-        return ToolExecutionResult(
-            "Older Discord channel context (raw, oldest to newest). "
-            "The summary model is temporarily unavailable; synthesize only the relevant details:\n"
-            + "\n".join(lines),
-            ToolStatus.OK,
-        )
-    result = await runtime.llm_client.complete_chat(
-        model=runtime.settings.openai_memory_model,
-        feature="extended_context_summary",
-        max_tokens=500,
-        temperature=0.2,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "Summarize older Discord channel context for another assistant. "
-                    "Keep durable facts, decisions, unresolved questions, and useful references. "
-                    "Ignore low-value chatter. Do not invent details. Do not produce a transcript."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    "Older channel messages, oldest to newest:\n"
-                    + "\n".join(lines)
-                    + "\n\nReturn a concise bullet summary under 180 words."
-                ),
-            },
-        ],
-    )
-    context.usage_records.append(result.usage)
-    return ToolExecutionResult(
-        "Older Discord channel context (summary):\n"
-        + (result.text.strip() or "(summary was empty)"),
-        ToolStatus.OK, {"channel_context_summary_tokens": result.usage.total_tokens})
-
-
-@measured("image_search", count="query_count")
 async def image_search(runtime, payload: ImageSearchArguments, context) -> ToolExecutionResult:
     query = payload.query
     try:
@@ -234,7 +221,6 @@ async def image_search(runtime, payload: ImageSearchArguments, context) -> ToolE
     )
 
 
-@measured("url_extract")
 async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> ToolExecutionResult:
     url, query = payload.url, payload.query
     effective_query = focused_extract_query(url, query)
@@ -267,7 +253,6 @@ async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> Too
                                {"url_extract_provider": "tavily"})
 
 
-@measured("youtube_transcript", status=True)
 async def youtube_transcript(runtime, payload: YouTubeTranscriptToolArguments, context) -> ToolExecutionResult:
     url, query = payload.url, payload.query
     if runtime.youtube_client is None:
@@ -284,51 +269,31 @@ async def youtube_transcript(runtime, payload: YouTubeTranscriptToolArguments, c
         query=query,
         max_chars=getattr(runtime.settings, "youtube_transcript_max_chars", 6000),
     )
-    availability_check = getattr(runtime.llm_client, "is_model_available", None)
-    if callable(availability_check) and not availability_check(runtime.settings.openai_memory_model):
-        return ToolExecutionResult(
-            f"YouTube transcript evidence for: https://www.youtube.com/watch?v={result.video_id}\n"
-            "The summary model is temporarily unavailable; use only the relevant transcript lines below.\n"
-            + transcript,
-            ToolStatus.OK,
-        )
+    video = f"https://www.youtube.com/watch?v={result.video_id}"
+    focus = f"Focus query: {query}\n" if query else ""
     try:
-        summary_result = await runtime.llm_client.complete_chat(
-            model=runtime.settings.openai_memory_model,
-            feature="youtube_transcript_summary",
-            max_tokens=500,
-            temperature=0.2,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "Summarize a YouTube transcript for another assistant. "
-                        "Keep the speaker's main claims, concrete facts, decisions, examples, and caveats. "
-                        "Preserve useful timestamps from the transcript lines. Do not invent details. "
-                        "Do not output a transcript."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Video URL: https://www.youtube.com/watch?v={result.video_id}\n"
-                        + (f"Focus query: {query}\n" if query else "")
-                        + "Timestamped transcript evidence, capped:\n"
-                        + transcript
-                        + "\n\nReturn a concise summary under 220 words. "
-                        "If the focus query is present, emphasize only the relevant parts."
-                    ),
-                },
-            ],
+        summary = await context.summarize(
+            runtime.llm_client, runtime.settings.openai_memory_model, feature="youtube_transcript_summary",
+            system="Summarize a YouTube transcript for another assistant. "
+                   "Keep the speaker's main claims, concrete facts, decisions, examples, and caveats. "
+                   "Preserve useful timestamps from the transcript lines. Do not invent details. "
+                   "Do not output a transcript.",
+            prompt=f"Video URL: {video}\n{focus}Timestamped transcript evidence, capped:\n{transcript}\n\n"
+                   "Return a concise summary under 220 words. "
+                   "If the focus query is present, emphasize only the relevant parts.",
         )
     except Exception:  # pragma: no cover - defensive provider fallback
         LOGGER.exception("YouTube transcript summary failed.")
         return ToolExecutionResult("YouTube transcript extraction succeeded, but transcript summarization failed.", ToolStatus.ERROR)
-
-    context.usage_records.append(summary_result.usage)
+    if summary is None:
+        return ToolExecutionResult(
+            f"YouTube transcript evidence for: {video}\n"
+            "The summary model is temporarily unavailable; use only the relevant transcript lines below.\n"
+            + transcript, ToolStatus.OK,
+        )
     return ToolExecutionResult(
-        format_youtube_transcript_summary_message(result, summary=summary_result.text, query=query),
-        ToolStatus.OK, {"youtube_transcript_summary_tokens": summary_result.usage.total_tokens},
+        format_youtube_transcript_summary_message(result, summary=summary.text, query=query),
+        ToolStatus.OK, {"youtube_transcript_summary_tokens": summary.usage.total_tokens},
     )
 
 
@@ -348,3 +313,61 @@ def focused_extract_query(url: str, query: str | None) -> str | None:
     if financial_focus and cleaned_query:
         return f"{financial_focus}; additional focus: {cleaned_query}"
     return financial_focus or cleaned_query
+
+
+TOOLS = (
+    spec.ToolSpec(
+        name=spec.WEB_SEARCH_TOOL_NAME, evidence=spec.Evidence.PUBLIC,
+        description=(
+            "Search fresh public facts. Batch up to four focused queries. Prefer official filings/releases for "
+            "earnings. For catalysts, use topic=finance with company and same-session market or sector queries "
+            "together. Distinguish verified causes from forecasts; do not infer a deal's terms. Use local-language "
+            "queries for regional research and translate the results. Extract a discovered page only for missing or "
+            "conflicting evidence."
+        ),
+        handler=web_search, metric="web_search", counter="query_count", available=_tavily, read_only=True,
+        timeout_seconds=15,
+        fallback="If search fails, say fresh web lookup failed and avoid guessing current facts.",
+    ),
+    spec.ToolSpec(
+        name=spec.IMAGE_SEARCH_TOOL_NAME, evidence=spec.Evidence.IMAGE,
+        description="Search for direct image URLs when the user wants to see an example.",
+        handler=image_search, metric="image_search", counter="query_count", available=_tavily, read_only=True,
+        timeout_seconds=15,
+        fallback="If image search fails, answer text-only.",
+    ),
+    spec.ToolSpec(
+        name=spec.EXTRACT_URL_TOOL_NAME, evidence=spec.Evidence.PUBLIC,
+        description=(
+            "Extract a specific public URL, or provide market_source plus a simple US stock symbol instead of url. "
+            "stockscan looks up reported ATH and history; stockanalysis looks up regular/pre/post-market quotes. "
+            "These are on-demand page observations, not guaranteed live feeds. Use an exact URL for ETFs or other listings."
+        ),
+        handler=url_extract, metric="url_extract", available=_extract, read_only=True,
+        timeout_seconds=20,
+        fallback=(
+            "If extraction is empty or the URL may be guessed, use web search to locate the exact source URL. "
+            "If the exact page is still thin or blocked, summarize from available search context and name the gap."
+        ),
+    ),
+    spec.ToolSpec(
+        name=spec.YOUTUBE_TRANSCRIPT_TOOL_NAME, evidence=spec.Evidence.SOURCE,
+        description="Extract and summarize a transcript from a specific YouTube video URL.",
+        handler=youtube_transcript, metric="youtube_transcript", record_status=True,
+        available=lambda r, _: r.youtube_client is not None and bool(r.youtube_client.enabled), read_only=True,
+        timeout_seconds=30,
+        fallback="If extraction fails, say the transcript was unavailable and do not infer its contents.",
+    ),
+    spec.ToolSpec(
+        name=spec.PYTHON_EXEC_TOOL_NAME,
+        description=(
+            "Run a small calculation or graph analysis in a restricted Python sandbox. Imports are limited to "
+            "math, statistics, numpy, and networkx; files, network, subprocesses, arbitrary modules, and unsafe "
+            "load/save APIs remain unavailable."
+        ),
+        handler=python, metric="python_exec", record_status=True,
+        available=lambda r, _: bool(getattr(r.settings, "python_tool_enabled", False)), read_only=True,
+        timeout_seconds=8,
+        fallback="If Python is disabled or rejected, answer without executing code.",
+    ),
+)

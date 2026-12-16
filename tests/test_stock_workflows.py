@@ -66,7 +66,7 @@ class Quotes:
 
 class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_multi_turn_actual_receipts_keep_scope_through_session_and_subset_changes(self):
-        from nycti.feedback import ResponseDiagnosticCache, ResponseDiagnosticSnapshot
+        from nycti.feedback import ResponseDiagnostics, ResponseDiagnosticSnapshot
         from nycti.market_receipts import RECEIPTS_KEY, visible_report_context
 
         now = datetime.now(timezone.utc)
@@ -79,8 +79,8 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 extended_price=102, extended_timestamp=int(now.timestamp()) - 1, extended_session="overnight")
         self.executor.yahoo_finance_client = SimpleNamespace(get_market_snapshot=snapshot)
         await self.call("watchlist", {"action": "replace", "symbols": ["GOOG", "MSFT"]})
-        cache = ResponseDiagnosticCache()
-        bot = SimpleNamespace(user=SimpleNamespace(id=777), _response_diagnostic_cache=cache)
+        cache = ResponseDiagnostics()
+        bot = SimpleNamespace(user=SimpleNamespace(id=777), diagnostics=cache)
         conversation, delivered = [], []
         prior_answer = ""
 
@@ -167,10 +167,10 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                                      "period": "1mo", "finish": True})
             self.assertTrue(result.terminal)
             self.assertEqual(1, result.metrics["market_report_success_count"])
-            self.assertEqual(view, result.report.report.view)
-            self.assertEqual("text", result.report.display)
-            self.assertAlmostEqual(percent, result.report.report.rows[0].percent)
-            self.assertIsNone(result.report.report.rows[1].percent)
+            self.assertEqual(view, result.receipt.report.view)
+            self.assertEqual("text", result.receipt.display)
+            self.assertAlmostEqual(percent, result.receipt.report.rows[0].percent)
+            self.assertIsNone(result.receipt.report.rows[1].percent)
             self.assertIn("FAIL: unavailable", result.direct_reply)
             self.assertNotIn("all-time", result.direct_reply)
         self.assertEqual(4, alternate.await_count)
@@ -178,14 +178,14 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_report_receipt_roundtrip_scopes_public_context_and_fetches_again(self):
         from datetime import timedelta
-        from nycti.feedback import ResponseDiagnosticCache
+        from nycti.feedback import ResponseDiagnostics
         from nycti.feedback_store import ResponseDiagnosticSnapshot, persist_response_diagnostic_snapshot
         from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts, visible_report_context
 
         result = await self.call("market_report", {"symbols": ["NVDA", "AMD"], "session": "latest", "finish": True})
         self.assertTrue(result.terminal)
         self.assertIn("NVDA", result.direct_reply)
-        metrics = {RECEIPTS_KEY: serialize_receipts((result.report,))}
+        metrics = {RECEIPTS_KEY: serialize_receipts((result.receipt,))}
         now = datetime.now(timezone.utc)
         snapshot = ResponseDiagnosticSnapshot(
             captured_at=now, guild_id=9, channel_id=10, source_message_id=100,
@@ -193,12 +193,11 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             context_lines=("private memory",), image_context_lines=(), reply_text=result.direct_reply,
             metrics=metrics,
         )
-        cache = ResponseDiagnosticCache()
+        cache = ResponseDiagnostics()
         cache.record(snapshot, bot_message_ids=[200, 201])
         self.assertTrue(await persist_response_diagnostic_snapshot(self.database, snapshot=snapshot, enabled=True))
         # A restart removes RAM diagnostics; only the public receipt should be read back from SQL.
-        bot = SimpleNamespace(user=SimpleNamespace(id=777), database=self.database,
-                              settings=SimpleNamespace(persist_bad_bot_diagnostics=True))
+        bot = SimpleNamespace(user=SimpleNamespace(id=777), diagnostics=ResponseDiagnostics(self.database, persist_snapshots=True))
         message = SimpleNamespace(id=200, author=SimpleNamespace(id=777), guild=SimpleNamespace(id=9),
                                   channel=SimpleNamespace(id=10))
         lines = await visible_report_context(bot, [message], now=now)
@@ -222,7 +221,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         reports = []
         for symbols in (["NVDA", "FAIL"], ["MU"]):
             result = await self.call("market_report", {"symbols": symbols, "finish": True})
-            reports.append(result.report)
+            reports.append(result.receipt)
         receipts = json.loads(serialize_receipts(tuple(reports)))
         self.assertEqual(receipts[0]["requested_symbols"], ["NVDA", "FAIL"])
         self.assertIsNone(receipts[0]["rows"][1]["price"])
@@ -456,7 +455,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_report_delivery_is_independent_of_diagnostics_and_matches_saved_buttons(self):
         from nycti.discord.reply_controls import reply_actions, snapshot_actions
-        from nycti.market_report_images import extract_market_report_images
+        from nycti.market_report_images import render_receipt_images
         from nycti.market_receipts import RECEIPTS_KEY, serialize_receipts
 
         turn = LLMChatTurn(
@@ -474,7 +473,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         ))
         self.assertIsNone(reply.metrics)
         self.assertEqual(reply.reports[0].symbols, ("AAA", "BBB"))
-        self.assertEqual(len(extract_market_report_images(reply.text, reply.reports).images), 1)
+        self.assertEqual(len(render_receipt_images(reply.answer, reply.receipts).images), 1)
         actions = reply_actions(reply)
         self.assertEqual(list(actions), ["refresh", "performance", "drawdown"])
         snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: serialize_receipts(reply.reports)})

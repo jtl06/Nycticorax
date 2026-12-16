@@ -17,6 +17,8 @@ MENTION_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 MAX_PROFILE_CHARS = 1_600
+# Compose fresh opt-in checks, never a cached list of members.
+ENABLED_USERS = select(UserSettings.user_id).where(UserSettings.memory_enabled.is_(True)).correlate(None)
 
 
 def _normalized_lines(text: str) -> list[str]:
@@ -56,7 +58,8 @@ class MemoryPreferences:
     """Caller-owned settings. Authorization reads never create a settings row."""
 
     async def _user_settings(self, session: AsyncSession, user_id: int) -> UserSettings:
-        settings = await session.scalar(select(UserSettings).where(UserSettings.user_id == user_id))
+        stmt = select(UserSettings).where(UserSettings.user_id == user_id).execution_options(populate_existing=True)
+        settings = await session.scalar(stmt)
         if settings is None:
             settings = UserSettings(user_id=user_id, memory_enabled=False, timezone_name=DEFAULT_TIMEZONE_NAME)
             session.add(settings)
@@ -65,12 +68,12 @@ class MemoryPreferences:
 
     @staticmethod
     async def is_enabled(session: AsyncSession, user_id: int) -> bool:
-        return bool(await session.scalar(select(UserSettings.memory_enabled).where(UserSettings.user_id == user_id)))
+        return await session.scalar(ENABLED_USERS.where(UserSettings.user_id == user_id)) is not None
 
     async def get_enabled_user_ids(
         self, session: AsyncSession, *, user_ids: Iterable[int] | None,
     ) -> tuple[int, ...]:
-        stmt = select(UserSettings.user_id).where(UserSettings.memory_enabled.is_(True))
+        stmt = ENABLED_USERS
         if user_ids is not None:
             wanted = tuple(dict.fromkeys(user_ids))
             if not wanted:
@@ -130,8 +133,9 @@ class MemoryPreferences:
         await session.flush()
         return had_profile
 
-    async def _enabled_prompt_settings(
+    async def _prompt_settings_for(
         self, session: AsyncSession, user_id: int, settings: MemoryPromptSettings | None,
     ) -> MemoryPromptSettings | None:
-        settings = settings or await self.get_prompt_settings(session, user_id)
-        return settings if settings.user_id == user_id and settings.memory_enabled else None
+        """Reject mismatched or disabled snapshots. The read itself must enforce current opt-in."""
+        current = settings or await self.get_prompt_settings(session, user_id)
+        return current if current.user_id == user_id and current.memory_enabled else None

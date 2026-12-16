@@ -44,7 +44,7 @@ class _FakeMemoryService:
         self.opt_out_after_store = opt_out_after_store
         self.enabled = True
         self.embedding_model = "fixture"
-        self.consolidation = self
+        self.extractor = self.consolidation = self
         self.store_users: list[int] = []
         self.consolidate_users: list[int] = []
         self.correction_contexts: list[bool] = []
@@ -62,7 +62,7 @@ class _FakeMemoryService:
     async def extraction_keys(self, _session: object, **_kwargs: Any) -> tuple[str, ...] | None:
         return () if self.enabled else None
 
-    async def generate_memory_candidates(self, **kwargs: Any):  # type: ignore[no-untyped-def]
+    async def extract_many(self, **kwargs: Any):  # type: ignore[no-untyped-def]
         self._assert_no_session()
         self.extraction_calls += 1
         self.correction_contexts.append(bool(kwargs.get("correction_context")))
@@ -75,11 +75,11 @@ class _FakeMemoryService:
             self.active_extractions -= 1
         return [SimpleNamespace(summary=summary) for summary in self.candidates], None
 
-    async def store_memory_candidate(self, _session: object, *, user_id: int, **_kwargs: Any):  # type: ignore[no-untyped-def]
+    async def store_memory_candidate(self, _session: object, *, user_id: int, candidate, **_kwargs: Any):
         self.store_users.append(user_id)
         if self.opt_out_after_store:
             self.enabled = False
-        return SimpleNamespace(id=len(self.store_users), embedding=None)
+        return SimpleNamespace(id=len(self.store_users), summary=candidate.summary, embedding=None)
 
     async def embedding_targets(self, _session: object, *, expected, **_kwargs):
         return expected if self.enabled else {}
@@ -150,14 +150,11 @@ class BackgroundMemoryWriterTests(unittest.IsolatedAsyncioTestCase):
         first = asyncio.create_task(writer.run(**JOB))
         await service.extraction_started.wait()
         second = asyncio.create_task(writer.run(**JOB))
-        for _ in range(10):
-            await asyncio.sleep(0)
-            entry = writer._user_locks.get(1)
-            if entry is not None and entry.references == 2:
-                break
-        entry = writer._user_locks.get(1)
-        assert entry is not None
-        self.assertEqual(2, entry.references)
+        await asyncio.sleep(0)  # Run the second task until it waits on the first writer.
+        self.assertFalse(second.done())
+        self.assertEqual(1, service.extraction_calls)
+        self.assertTrue(writer._user_locks[1].locked())
+        self.assertEqual([1], list(writer._user_locks))
         service.release_extraction.set()
         await asyncio.gather(first, second)
         self.assertEqual(1, service.max_active_extractions)

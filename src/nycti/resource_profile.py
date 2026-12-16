@@ -70,7 +70,7 @@ def collect_resource_profile(bot: Any) -> dict[str, object]:
             container[key + "_bytes"] = int(value)
 
     messages = bot.cached_messages
-    cache = bot._response_diagnostic_cache
+    cache = bot.diagnostics
     snapshots = cache._snapshots
     snapshot_strings = (
         value for snapshot in snapshots for value in

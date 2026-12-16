@@ -97,14 +97,14 @@ class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
 
         result = await make_service(llm, tavily, max_extracts=3).research(QUESTION)
 
-        self.assertEqual(queries, result.queries)
+        self.assertEqual(queries, tuple(call.query for call in result.search_calls))
         self.assertEqual(set(queries), set(tavily.searches))
-        self.assertEqual(("ok", True, False), (result.status, result.has_evidence, result.used_fallback))
-        self.assertEqual(3, len(result.outcomes))
-        for outcome in result.outcomes:
-            self.assertEqual(ToolStatus.OK, outcome.result.status)
-            self.assertIn("Extracted evidence", outcome.result.content)
-            self.assertTrue(outcome.result.provenance)
+        self.assertEqual(("ok", True, False), (result.status, bool(result.successful), result.used_fallback))
+        self.assertEqual(3, len(result.search_calls))
+        for outcome in result.search_calls:
+            self.assertEqual(ToolStatus.OK, outcome.evidence_status)
+            self.assertIn("Extracted evidence", outcome.content)
+            self.assertTrue(outcome.provenance)
         self.assertEqual(3, tavily.max_active_searches)
         self.assertEqual(3, llm.max_active_reductions)
         self.assertEqual(["ok"] * 3, [call.status for call in result.extract_calls])
@@ -130,18 +130,18 @@ class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
                     [call.usage is not None for call in result.model_calls],
                 )
                 self.assertEqual(case.search, tuple(call.status for call in result.search_calls))
-                self.assertEqual(len(case.search), len({query.casefold() for query in result.queries}))
+                self.assertEqual(len(case.search), len({call.query.casefold() for call in result.search_calls}))
                 self.assertEqual(case.extracts, tuple(call.status for call in result.extract_calls))
                 self.assertEqual(len(tavily.extracted_urls), len(result.extract_calls))
-                self.assertEqual(case.outcomes, tuple(outcome.result.status for outcome in result.outcomes))
+                self.assertEqual(case.outcomes, tuple(outcome.evidence_status for outcome in result.search_calls))
                 for call in result.search_calls:
                     if call.status == "timeout":
                         self.assertLess(call.latency_ms, 250)
-                for outcome in result.outcomes:
-                    self.assertNotIn("invalid JSON", outcome.result.content)
-                    if outcome.result.status == ToolStatus.OK:
-                        self.assertIn(case.evidence, outcome.result.content)
-                        self.assertTrue(outcome.result.provenance)
+                for outcome in result.search_calls:
+                    self.assertNotIn("invalid JSON", outcome.content)
+                    if outcome.evidence_status == ToolStatus.OK:
+                        self.assertIn(case.evidence, outcome.content)
+                        self.assertTrue(outcome.provenance)
                 for key, value in case.metrics.items():
                     self.assertEqual(value, result.metrics[key], key)
 
@@ -157,7 +157,7 @@ class CompositeDeepResearchTests(unittest.IsolatedAsyncioTestCase):
 
                 result = await make_service(llm, tavily, max_extracts=1).research(QUESTION)
 
-                self.assertTrue(result.has_evidence)
+                self.assertTrue(result.successful)
                 self.assertEqual(1, len(tavily.extracted_urls))
                 self.assertTrue(tavily.extracted_urls[0].startswith(expected_prefix), tavily.extracted_urls)
                 self.assertIn("site:<publisher-domain>", str(llm.calls[0]["messages"]))

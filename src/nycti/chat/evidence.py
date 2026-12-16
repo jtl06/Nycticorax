@@ -8,13 +8,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from nycti.llm.tool_calls import argument_digest
-from nycti.chat.tool_io import ToolOutcome, ToolStatus
-from nycti.chat.tools.parsing import QuoteArguments
-from nycti.chat.tools.schemas import (
-    CREATE_REMINDER_TOOL_NAME,
-    REPORT_RESPONSE_ISSUE_TOOL_NAME,
-    SEND_CHANNEL_MESSAGE_TOOL_NAME,
-)
+from nycti.chat.tool_io import Evidence, ToolOutcome, ToolStatus
 
 # A composite result and one follow-up search can legitimately contribute
 # roughly a dozen sources each. Keep enough room for both so evidence IDs
@@ -22,15 +16,6 @@ from nycti.chat.tools.schemas import (
 DEFAULT_MAX_EVIDENCE_ITEMS = 24
 DEFAULT_MAX_EXCERPT_CHARS = 360
 DEFAULT_MAX_GUIDANCE_CHARS = 6000
-NON_EVIDENCE_TOOL_NAMES = frozenset(
-    {CREATE_REMINDER_TOOL_NAME, REPORT_RESPONSE_ISSUE_TOOL_NAME, SEND_CHANNEL_MESSAGE_TOOL_NAME}
-)
-PUBLIC_SOURCE_TOOL_NAMES = frozenset({"web", "deep_research", "url_extract"})
-READ_EVIDENCE_TOOLS = frozenset({
-    "web", "url_extract", "deep_research", "quote",
-    "price_hist", "annual_perf", "yt_transcript",
-})
-_LINK_TOOLS = READ_EVIDENCE_TOOLS | {"img_search"}
 MIN_REPEATED_BLOCK_CHARS = 256
 
 _URL_RE = re.compile(r"https?://[^\s<>\])]+", re.IGNORECASE)
@@ -53,6 +38,7 @@ class EvidenceItem:
     source: str
     excerpt: str
     source_count: int = 1
+    public: bool = False
 
     @property
     def is_external(self) -> bool:
@@ -114,20 +100,17 @@ class QuoteCoverage:
         for outcome in outcomes:
             if outcome.call.name != "quote":
                 continue
-            payload = QuoteArguments.parse(outcome.call.arguments)
-            symbols = payload.symbols if payload else ()
-            attempted.update(symbols)
+            rows = outcome.result.market
+            attempted.update(rows)
             if outcome.result.status != ToolStatus.OK:
                 continue
-            metrics = outcome.result.metrics
-            if metrics.get("stock_quote_status") == "ok":
-                complete.update(dict.fromkeys(symbols))
-            # Batches can overlap. Keep timestamp coverage tied to the batch it describes.
-            count = int(metrics.get("stock_quote_success_symbol_count", 0))
-            if count >= largest:
-                largest = count
-                timestamped = min(count, int(metrics.get("stock_quote_timestamp_count", 0)))
-            valuations = max(valuations, int(metrics.get("stock_quote_valuation_symbol_count", 0)))
+            valid = {symbol: row for symbol, row in rows.items() if row.success}
+            complete.update(dict.fromkeys(valid))
+            # Overlapping calls are not additive, nor are two sessions for the same ticker.
+            if len(valid) >= largest:
+                largest = len(valid)
+                timestamped = sum(row.timestamp_count > 0 for row in valid.values())
+            valuations = max(valuations, sum(row.valuation_count > 0 for row in valid.values()))
         return cls(frozenset(attempted), tuple(complete), largest, timestamped, valuations)
 
 
@@ -152,7 +135,7 @@ class EvidenceLedger:
         found: dict[str, EvidenceItem] = {}
         for outcome in outcomes:
             if (
-                outcome.call.name in NON_EVIDENCE_TOOL_NAMES
+                outcome.evidence is Evidence.NONE
                 or outcome.result.status != ToolStatus.OK
                 or not outcome.result.content.strip()
             ):
@@ -168,7 +151,7 @@ class EvidenceLedger:
                         tool_name=outcome.call.name,
                         source=source,
                         excerpt=_excerpt_for_source(outcome.result.content, source, max_chars=max_excerpt_chars),
-                        source_count=len(sources),
+                        source_count=len(sources), public=outcome.evidence is Evidence.PUBLIC,
                     )
         ranked = sorted(found.values(), key=lambda item: item.source_count)
         return cls(items=tuple(ranked[:max_items]), quotes=QuoteCoverage.from_outcomes(outcomes))
@@ -182,7 +165,7 @@ class EvidenceLedger:
         """Only links from public research tools may appear in reply controls."""
         sources = dict.fromkeys(
             item.source for item in self.items
-            if item.tool_name in PUBLIC_SOURCE_TOOL_NAMES
+            if item.public
             and item.is_external and len(item.source) <= 350 and not re.search(r"[\s<>]", item.source)
         )
         return tuple(sources)[:5]
@@ -321,20 +304,20 @@ def strip_evidence_display(answer: str) -> str:
 
 
 def _compactable(outcome: ToolOutcome) -> bool:
-    return (outcome.result.status == ToolStatus.OK and outcome.call.name in READ_EVIDENCE_TOOLS
+    return (outcome.result.status == ToolStatus.OK and outcome.evidence in {Evidence.PUBLIC, Evidence.SOURCE}
             and "```" not in outcome.result.content and "~~~" not in outcome.result.content)
 
 
-def tool_provenance(tool_name: str, content: str, explicit: tuple[str, ...]) -> tuple[str, ...]:
+def tool_provenance(policy: Evidence, content: str, explicit: tuple[str, ...]) -> tuple[str, ...]:
     """Do not turn links from private recall, channel context or code output into citations."""
-    if tool_name not in _LINK_TOOLS:
+    if policy in {Evidence.PRIVATE, Evidence.NONE}:
         return ()
     return explicit or tuple(dict.fromkeys(_extract_urls(content)))
 
 
 def _outcome_sources(outcome: ToolOutcome) -> tuple[str, ...]:
     sources: dict[str, str] = {}
-    for value in tool_provenance(outcome.call.name, "", outcome.result.provenance):
+    for value in tool_provenance(outcome.evidence, "", outcome.result.provenance):
         cleaned = value.strip().rstrip(_TRAILING_URL_PUNCTUATION)
         normalized = _normalize_url(cleaned)
         if normalized is not None:

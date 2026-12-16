@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from nycti.chat.tools import parsing, schemas
+from nycti.chat.tools import content, handlers, market, schemas
 from nycti.chat.tools.market import MarketResult
 from nycti.chat.tools.stock_workflows import parse_market_report
 from nycti.market_analysis import analyze_series, build_market_analysis, period_start
@@ -216,9 +216,9 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["SLOW"], cancelled)
 
     def test_composite_parsers_decode_only_once(self):
-        for parser, payload in ((parsing.WebSearchToolArguments.parse, '{"queries":["a"]}'),
-                                (parsing.PriceHistoryToolArguments.parse, '{"symbol":"AAA"}'),
-                                (parsing.AnnualPerformanceToolArguments.parse, '{"symbols":["AAA"]}')):
+        for parser, payload in ((content.WebSearchToolArguments.parse, '{"queries":["a"]}'),
+                                (market.PriceHistoryToolArguments.parse, '{"symbol":"AAA"}'),
+                                (market.AnnualPerformanceToolArguments.parse, '{"symbols":["AAA"]}')):
             with patch.object(schemas, "parse_json_object_payload", wraps=schemas.parse_json_object_payload) as decode:
                 self.assertIsNotNone(parser(payload))
                 self.assertEqual(1, decode.call_count)
@@ -226,7 +226,7 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
     def test_boolean_coercion_remains_consistent_and_rejects_numbers(self):
         import json
         for value, expected in ((True, True), (None, False), ("yes", True), ("0", False), (0, None), (1, None), ("oops", None)):
-            context = parsing.ChannelContextToolArguments.parse(json.dumps({"mode": "raw", "expand": value}))
+            context = handlers.ChannelContextToolArguments.parse(json.dumps({"mode": "raw", "expand": value}))
             self.assertEqual(expected, context.expand if context else None)
 
     def test_quote_status_does_not_depend_on_presentation_words(self):

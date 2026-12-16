@@ -1,7 +1,27 @@
 """Render the same recorded market values for chat or source-rich model evidence."""
+from dataclasses import dataclass
+from functools import cached_property
+
 from nycti.market_models import SESSION_LABELS, MarketAnalysis, MarketReport, QuoteRow, finite_number
 
 DISPLAY_SESSIONS = {"after-hours": "AH", "overnight": "overnight market", "last regular": "close"}
+
+
+@dataclass(frozen=True)
+class MarketReceipt:
+    """Authoritative result and requested presentation, never reconstructed from model output."""
+
+    report: MarketReport | MarketAnalysis
+    display: str = "text"
+
+    @property
+    def symbols(self) -> tuple[str, ...]:
+        return tuple(row.symbol for row in self.report.rows)
+
+    @cached_property
+    def text(self) -> str:
+        """One fallback for the CLI, Discord and diagnostics, never model output."""
+        return render_market_report(self.report)
 
 
 def render_quote(row: QuoteRow, *, include_timestamps: bool = False) -> str:

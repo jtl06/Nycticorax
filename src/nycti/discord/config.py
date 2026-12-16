@@ -21,9 +21,7 @@ def register_config_commands(bot: Any, *, guild: Any = None) -> None:
         if canonical is None:
             await respond(interaction, "Unknown timezone. Use something like `PST`, `UTC`, or `America/Los_Angeles`.")
             return
-        stored = await in_transaction(
-            bot, lambda session: bot.services.memory.set_timezone_name(session, interaction.user.id, canonical)
-        )
+        stored = await in_transaction(bot, bot.services.memory.set_timezone_name, interaction.user.id, canonical)
         await respond(interaction, f"Timezone set to `{stored}` for your reminders and date context.")
 
     @config_group.command(name="changelog", description="Set or clear the startup changelog channel for this server.")
@@ -33,9 +31,10 @@ def register_config_commands(bot: Any, *, guild: Any = None) -> None:
         guild = await require_guild(interaction, manage="configure the changelog channel")
         if guild is None:
             return
-        await in_transaction(bot, lambda session: bot._changelog_service.set_channel_id(
-            session, guild_id=guild.id, channel_id=channel.id if channel is not None else None,
-        ))
+        await in_transaction(
+            bot, bot._changelog_service.set_channel_id, guild_id=guild.id,
+            channel_id=channel.id if channel is not None else None,
+        )
         await respond(
             interaction,
             "Startup changelog channel cleared for this server."

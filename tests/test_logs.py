@@ -1,12 +1,12 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from nycti.discord.logs import (
+from nycti.discord.logs import _resolve_window
+from nycti.usage import (
     DebugTimingRow,
     ToolRow,
     UsageLogsSnapshot,
     UsageRow,
-    _resolve_window,
     build_usage_logs_snapshot,
     format_usage_logs_report,
 )

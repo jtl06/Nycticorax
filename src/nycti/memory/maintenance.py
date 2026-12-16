@@ -10,29 +10,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, load_only
 
 from nycti.db.models import MemberAlias, MemberIdentity, Memory, UserSettings
-from nycti.memory.extractor import TICKER_SYMBOL_RE, ticker_fact
+from nycti.memory.extractor import ticker_fact
+from nycti.memory.filtering import TICKER_PREFIXES, TICKER_SYMBOL_RE
 from nycti.memory.filtering import (
     contains_sensitive_pattern,
     is_legacy_market_configuration,
 )
 from nycti.memory.lifecycle import (
-    ACTIVE_MEMORY_STATUS,
     MemoryKind,
     MemoryStatus,
-    active_memory_fields,
-    build_subject_key,
     close_memory,
+    invalidate_derivatives,
     memory_is_recallable,
+    new_memory,
     normalize_predicate,
+    subject_key,
 )
 from nycti.memory.profile import strip_sensitive_profile_lines
-from nycti.memory.writes import invalidate_derivatives
 from nycti.memory.visibility import MemoryVisibility, normalize_memory_visibility
 
 
 LEGACY_SHARED_MARKET_PREFIX = "shared_market_configuration_"
-SHARED_MARKET_TICKER_PREFIX = "shared_market_report_ticker_"
-PERSONAL_MARKET_TICKER_PREFIX = "stock_ticker_interest_"
 _TICKER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])(?P<dollar>\$?)(?P<symbol>[A-Za-z][A-Za-z0-9.-]{0,8})(?![A-Za-z0-9])")
 _MARKET_SCOPE_RE = re.compile(
     r"\b(?:market|markets|stock|stocks|ticker|tickers|watchlist|report|reports|queries)\b",
@@ -62,8 +60,8 @@ def stale_memories(
         func.coalesce(Memory.reinforcement_count, 1) >= 2,
     )
     return or_(
-        and_(Memory.status != ACTIVE_MEMORY_STATUS, func.coalesce(Memory.updated_at, Memory.created_at) < now - stale),
-        and_(Memory.status == ACTIVE_MEMORY_STATUS, or_(
+        and_(Memory.status != MemoryStatus.ACTIVE, func.coalesce(Memory.updated_at, Memory.created_at) < now - stale),
+        and_(Memory.status == MemoryStatus.ACTIVE, or_(
             and_(durable, aged_out(durable_multiplier)),
             and_(~durable, aged_out(1)),
         )),
@@ -112,12 +110,13 @@ async def repair_memory_store(
 ) -> MemoryMaintenanceResult:
     """One-time upgrade of legacy memories; never reinterpret a typed private watchlist."""
     scrubbed = await scrub_sensitive_memory(session, now)
-    normalized_memories = 0
-    migrated_watchlist_symbols = retired_market_configurations = 0
-    memories = list(await session.scalars(
-        select(Memory).where(Memory.status == ACTIVE_MEMORY_STATUS).options(defer(Memory.embedding))
-    ))
+    normalized_memories = migrated_watchlist_symbols = 0
     legacy: list[Memory] = []
+    known: dict[int, set[str]] = {}
+    existing: set[tuple[str, int | None, str]] = set()
+    memories = await session.scalars(
+        select(Memory).where(Memory.status == MemoryStatus.ACTIVE).options(defer(Memory.embedding))
+    )
     for memory in memories:
         try:
             visibility = normalize_memory_visibility(memory.visibility)
@@ -139,9 +138,7 @@ async def repair_memory_store(
         except ValueError:
             kind = MemoryKind.LORE if memory.category == "lore" else MemoryKind.FACT
             memory.memory_kind = kind.value
-        memory.subject_key = build_subject_key(
-            user_id=memory.user_id, guild_id=memory.guild_id, kind=kind, visibility=visibility.value,
-        )
+        memory.subject_key = subject_key(memory)
         if not (memory.predicate or "").strip():
             memory.predicate = normalize_predicate(None, fallback=f"legacy_{memory.category}_{memory.id}")
         if not (memory.object_text or "").strip():
@@ -151,62 +148,52 @@ async def repair_memory_store(
         if session.is_modified(memory):
             memory.updated_at = now
             normalized_memories += 1
+        assert memory.predicate is not None
+        if memory.object_text and memory.predicate.startswith(TICKER_PREFIXES):
+            symbol = memory.object_text.strip().upper()
+            if memory.guild_id is not None and symbol.removeprefix("$"):
+                known.setdefault(memory.guild_id, set()).add(symbol.removeprefix("$"))
+            if memory_is_recallable(memory, now=now):
+                scope = memory.user_id if visibility is MemoryVisibility.PRIVATE else memory.guild_id
+                existing.add((memory.visibility, scope, symbol))
         shared_setting = (visibility is MemoryVisibility.GUILD_SHARED
-                          and (memory.predicate or "").startswith(LEGACY_SHARED_MARKET_PREFIX))
+                          and memory.predicate.startswith(LEGACY_SHARED_MARKET_PREFIX))
         if ((legacy_market or shared_setting) and memory.guild_id is not None
                 and kind is MemoryKind.FACT and memory_is_recallable(memory, now=now)):
             legacy.append(memory)
 
-    member_tokens_by_guild = await _member_tokens_by_guild(session) if legacy else {}
-    known_symbols_by_guild = _known_ticker_symbols(memories)
-    # Dedupe shared settings in their guild and personal settings only within their owner.
-    existing = {
-        (m.visibility, m.user_id if m.visibility == "private" else m.guild_id, m.object_text.strip().upper())
-        for m in memories if m.object_text and memory_is_recallable(m, now=now)
-        and (m.predicate or "").startswith((PERSONAL_MARKET_TICKER_PREFIX, SHARED_MARKET_TICKER_PREFIX))
-    }
+    member_tokens = await _member_tokens_by_guild(session) if legacy else {}
     for memory in legacy:
         assert memory.guild_id is not None
         guild_id = memory.guild_id
-        symbols = _legacy_market_symbols(
-            memory,
-            known_symbols=known_symbols_by_guild.get(guild_id, set()),
-            member_tokens=member_tokens_by_guild.get(guild_id, set()),
-        )
+        guild_symbols = known.setdefault(guild_id, set())
+        symbols = _legacy_market_symbols(memory, known_symbols=guild_symbols, member_tokens=member_tokens.get(guild_id, set()))
         shared = memory.visibility == MemoryVisibility.GUILD_SHARED
         for symbol in symbols:
             identity = (memory.visibility, guild_id if shared else memory.user_id, symbol)
             if identity in existing or not TICKER_SYMBOL_RE.fullmatch(symbol):
                 continue
             predicate, summary = ticker_fact(symbol, shared=shared)
-            session.add(Memory(**active_memory_fields(
-                now,
-                guild_id=guild_id,
-                channel_id=memory.channel_id,
-                user_id=memory.user_id,
-                source_message_id=memory.source_message_id,
-                visibility=memory.visibility, subject_key=memory.subject_key, category="preference",
+            session.add(new_memory(
+                now, guild_id=guild_id, channel_id=memory.channel_id, user_id=memory.user_id,
+                source_message_id=memory.source_message_id, visibility=memory.visibility, category="preference",
                 memory_kind=MemoryKind.FACT.value, predicate=predicate, object_text=symbol, summary=summary,
                 tags=["stock", "ticker", "shared_watchlist" if shared else "watchlist", symbol.casefold()],
-                expires_at=memory.expires_at, valid_until=memory.valid_until,
-                confidence=memory.confidence,
-                reinforcement_count=max(memory.reinforcement_count or 1, 1),
-                related_entities=[symbol.casefold()],
-                valid_from=memory.valid_from or memory.created_at,
-                last_confirmed_at=memory.last_confirmed_at or memory.created_at,
-            )))
+                expires_at=memory.expires_at, valid_until=memory.valid_until, confidence=memory.confidence,
+                reinforcement_count=max(memory.reinforcement_count or 1, 1), related_entities=[symbol.casefold()],
+                valid_from=memory.valid_from, last_confirmed_at=memory.last_confirmed_at,
+            ))
             existing.add(identity)
-            known_symbols_by_guild.setdefault(guild_id, set()).add(symbol)
+            guild_symbols.add(symbol)
             migrated_watchlist_symbols += 1
         close_memory(memory, MemoryStatus.CONSOLIDATED, now)
-        retired_market_configurations += 1
 
     await session.flush()
     return MemoryMaintenanceResult(
         **scrubbed,
         legacy_memories_normalized=normalized_memories,
         watchlist_symbols_migrated=migrated_watchlist_symbols,
-        legacy_market_configurations_retired=retired_market_configurations,
+        legacy_market_configurations_retired=len(legacy),
     )
 
 
@@ -220,22 +207,6 @@ async def _member_tokens_by_guild(session: AsyncSession) -> dict[int, set[str]]:
             tokens = by_guild.setdefault(guild_id, set())
             for value in values:
                 tokens.update(token.upper() for token in re.findall(r"[A-Za-z][A-Za-z0-9]{1,15}", value or ""))
-    return by_guild
-
-
-def _known_ticker_symbols(memories: list[Memory]) -> dict[int, set[str]]:
-    by_guild: dict[int, set[str]] = {}
-    for memory in memories:
-        if memory.guild_id is None or memory.status != ACTIVE_MEMORY_STATUS:
-            continue
-        predicate = str(memory.predicate or "")
-        if not predicate.startswith(
-            (PERSONAL_MARKET_TICKER_PREFIX, SHARED_MARKET_TICKER_PREFIX)
-        ):
-            continue
-        symbol = str(memory.object_text or "").strip().removeprefix("$").upper()
-        if symbol:
-            by_guild.setdefault(int(memory.guild_id), set()).add(symbol)
     return by_guild
 
 
@@ -282,21 +253,8 @@ def _matches_member_token(symbol: str, member_tokens: set[str]) -> bool:
 def _resolve_known_symbol(symbol: str, known_symbols: set[str]) -> str:
     if symbol in known_symbols:
         return symbol
-    candidates = [
-        known
-        for known in known_symbols
-        if _is_single_adjacent_transposition(symbol, known)
-    ]
-    return candidates[0] if len(candidates) == 1 else symbol
-
-
-def _is_single_adjacent_transposition(left: str, right: str) -> bool:
-    if len(left) != len(right) or left == right:
-        return False
-    differences = [index for index, pair in enumerate(zip(left, right)) if pair[0] != pair[1]]
-    return bool(
-        len(differences) == 2
-        and differences[1] == differences[0] + 1
-        and left[differences[0]] == right[differences[1]]
-        and left[differences[1]] == right[differences[0]]
-    )
+    # A typo is repairable only when exactly one known symbol is one adjacent swap away.
+    swaps = {
+        symbol[:i] + symbol[i:i + 2][::-1] + symbol[i + 2:] for i in range(len(symbol) - 1)
+    } & known_symbols
+    return swaps.pop() if len(swaps) == 1 else symbol

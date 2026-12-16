@@ -23,7 +23,7 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result.terminal)
         self.assertIn("NVDA: $210.25", result.direct_reply)
-        metrics = {RECEIPTS_KEY: serialize_receipts((result.report,))}
+        metrics = {RECEIPTS_KEY: serialize_receipts((result.receipt,))}
         from nycti_benchmarks.diagnostics import grounding_passed
         proof = {**metrics, "server_rendered_reply_count": 1, "market_report_success_count": 3}
         self.assertTrue(grounding_passed(proof))

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
     from nycti.channel_aliases import ChannelAliasService
     from nycti.chat.deep_research import WebResearchService
+    from nycti.config import Settings
     from nycti.db.session import Database
     from nycti.llm.types import TextModel
     from nycti.memory.service import MemoryService
@@ -31,7 +32,7 @@ class ChatToolExecutor:
     """Long-lived services and admission state, never caller-specific arguments."""
 
     database: Database
-    settings: object
+    settings: Settings
     llm_client: TextModel
     market_data_client: TwelveDataClient
     tavily_client: TavilyClient

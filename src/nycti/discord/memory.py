@@ -28,24 +28,27 @@ async def _target_user(interaction: discord.Interaction, userid: str | None) -> 
 
 
 def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
+    def authorized(requester_id: int, target_user_id: int, *, view: bool) -> bool:
+        check = can_view_user_memories if view else can_manage_user_memories
+        return check(
+            requester_id=requester_id, target_user_id=target_user_id,
+            admin_user_id=bot.settings.discord_admin_user_id,
+        )
+
     @bot.tree.command(name="memories", description="Show stored memories.", guild=guild)
     @app_commands.describe(userid="Optional user ID to inspect. Admin only for other users.")
     async def memories(interaction: discord.Interaction, userid: str | None = None) -> None:
         target_user_id = await _target_user(interaction, userid)
         if target_user_id is None:
             return
-        if not can_view_user_memories(
-            requester_id=interaction.user.id,
-            target_user_id=target_user_id,
-            admin_user_id=bot.settings.discord_admin_user_id,
-        ):
+        if not authorized(interaction.user.id, target_user_id, view=True):
             await respond(
                 interaction,
                 "You can only view your own memories unless your user ID is configured as `DISCORD_ADMIN_USER_ID`.",
             )
             return
         service = bot.services.memory
-        rows = await read_session(bot, lambda session: service.list_memories(session, target_user_id, limit=10))
+        rows = await read_session(bot, service.list_memories, target_user_id, limit=10)
         await respond(interaction, service.format_memory_list(rows))
 
     @bot.tree.command(name="memory", description="Manage memory, profiles, and visibility.", guild=guild)
@@ -73,84 +76,63 @@ def register_memory_commands(bot: Any, *, guild: Any = None) -> None:
         target_user_id = await _target_user(interaction, userid)
         if target_user_id is None:
             return
-        message = await _memory_action_reply(
-            bot, interaction, target_user_id,
-            enable=enable, forget=forget, profile=profile, clear_profile=clear_profile,
-            profile_text=profile_text, memory_id=memory_id, visibility=visibility,
-        )
+        requester_id = interaction.user.id
+        service = bot.services.memory
+        # False counts as a selection. The two visibility fields form one action.
+        change_visibility = memory_id is not None or visibility is not None
+        actions = (enable, forget, profile, clear_profile, profile_text)
+        selected = sum(value is not None for value in actions) + int(change_visibility)
+        if selected > 1:
+            message = "Use only one memory action at a time."
+        elif profile is False or clear_profile is False:
+            message = "Use `true` for profile view/clear actions; `false` does not change memory settings."
+        elif change_visibility:
+            message = await _visibility_reply(bot, interaction, target_user_id, memory_id, visibility)
+        elif selected and not authorized(requester_id, target_user_id, view=bool(profile)):
+            message = "You can only manage your own memory unless your user ID is configured as `DISCORD_ADMIN_USER_ID`."
+        elif enable is not None:
+            if target_user_id != requester_id:
+                message = "`enable` can only be changed for yourself."
+            else:
+                await in_transaction(bot, service.set_enabled, requester_id, enable)
+                message = ("Memory enabled for your future chats." if enable else
+                           "Memory disabled. Existing memories are kept until you delete them.")
+        elif profile:
+            note = await read_session(bot, service.get_personal_profile_md, target_user_id)
+            message = note or "No compact profile note stored yet."
+        elif profile_text is not None:
+            if not profile_text.strip() or len(profile_text) > 1600:
+                message = "Profile text must contain 1-1600 characters."
+            else:
+                updated = await in_transaction(
+                    bot, service.apply_personal_profile_update, user_id=target_user_id, profile_md=profile_text,
+                )
+                message = "Profile updated." if updated else "Enable memory first and use a non-sensitive profile note."
+        elif forget is not None:
+            deleted = await in_transaction(bot, service.delete_memory, target_user_id, forget)
+            message = "Memory deleted." if deleted else "No memory found for that ID."
+        elif clear_profile:
+            cleared = await in_transaction(bot, service.clear_personal_profile, target_user_id)
+            message = "Compact profile cleared." if cleared else "No compact profile note was stored."
+        else:
+            message = _MEMORY_USAGE
         await respond(interaction, message)
 
 
-async def _memory_action_reply(
-    bot: Any,
-    interaction: discord.Interaction,
-    target_user_id: int,
-    *,
-    enable: bool | None,
-    forget: int | None,
-    profile: bool | None,
-    clear_profile: bool | None,
-    profile_text: str | None,
-    memory_id: int | None,
-    visibility: str | None,
+async def _visibility_reply(
+    bot: Any, interaction: discord.Interaction, target_user_id: int, memory_id: int | None, visibility: str | None,
 ) -> str:
-    """Validate and run exactly one `/memory` action, returning its ephemeral reply."""
-    requester_id = interaction.user.id
-    visibility_action = memory_id is not None or visibility is not None
-    selected_actions = sum(
-        action is not None for action in (enable, forget, profile, clear_profile, profile_text)
-    ) + int(visibility_action)
-    if not selected_actions:
-        return _MEMORY_USAGE
-    if selected_actions > 1:
-        return "Use only one memory action at a time."
-    if profile is False or clear_profile is False:
-        return "Use `true` for profile view/clear actions; `false` does not change memory settings."
-    service = bot.services.memory
-    if visibility_action:
-        if memory_id is None or visibility is None:
-            return "Changing visibility requires both `memory_id` and `visibility`."
-        if target_user_id != requester_id:
-            return "Only a memory's owner can change its visibility."
-        try:
-            updated = await in_transaction(bot, lambda session: service.set_memory_visibility(
-                session, requester_user_id=requester_id, memory_id=memory_id,
-                visibility=visibility, guild_id=interaction.guild_id,
-            ))
-        except ValueError as exc:
-            return str(exc)
-        if updated is None:
-            return "No owned memory in this server was found for that ID."
-        return f"Memory `{updated.id}` visibility is now `{updated.visibility}`."
-    authorized = can_view_user_memories if profile else can_manage_user_memories
-    if not authorized(
-        requester_id=requester_id,
-        target_user_id=target_user_id,
-        admin_user_id=bot.settings.discord_admin_user_id,
-    ):
-        return "You can only manage your own memory unless your user ID is configured as `DISCORD_ADMIN_USER_ID`."
-    if profile_text is not None and (not profile_text.strip() or len(profile_text) > 1600):
-        return "Profile text must contain 1-1600 characters."
-    if enable is not None and target_user_id != requester_id:
-        return "`enable` can only be changed for yourself."
-    if profile:
-        note = await read_session(bot, lambda session: service.get_personal_profile_md(session, target_user_id))
-        return note or "No compact profile note stored yet."
-    async with bot.database.session() as session:
-        if profile_text is not None:
-            updated = await service.apply_personal_profile_update(
-                session, user_id=target_user_id, profile_md=profile_text,
-            )
-            message = "Profile updated." if updated else "Enable memory first and use a non-sensitive profile note."
-        elif forget is not None:
-            deleted = await service.delete_memory(session, target_user_id, forget)
-            message = "Memory deleted." if deleted else "No memory found for that ID."
-        elif clear_profile:
-            cleared = await service.clear_personal_profile(session, target_user_id)
-            message = "Compact profile cleared." if cleared else "No compact profile note was stored."
-        else:
-            await service.set_enabled(session, target_user_id, bool(enable))
-            message = ("Memory enabled for your future chats." if enable else
-                       "Memory disabled. Existing memories are kept until you delete them.")
-        await session.commit()
-    return message
+    if memory_id is None or visibility is None:
+        return "Changing visibility requires both `memory_id` and `visibility`."
+    if target_user_id != interaction.user.id:
+        return "Only a memory's owner can change its visibility."
+    try:
+        updated = await in_transaction(
+            bot, bot.services.memory.set_memory_visibility, requester_user_id=interaction.user.id,
+            memory_id=memory_id, visibility=visibility, guild_id=interaction.guild_id,
+        )
+    except ValueError as exc:
+        return str(exc)
+    if updated is None:
+        return "No owned memory in this server was found for that ID."
+    return f"Memory `{updated.id}` visibility is now `{updated.visibility}`."

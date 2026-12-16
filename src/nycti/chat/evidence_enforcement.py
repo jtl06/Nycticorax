@@ -88,7 +88,7 @@ def request_answer_repair(
     if quote_verification_prompt:
         defects.append((quote_verification_prompt, "quote_verification_correction_count"))
 
-    rendered_report = any(outcome.call.name == "market_report" and outcome.result.direct_reply for outcome in run.outcomes)
+    rendered_report = any(outcome.call.name == "market_report" and outcome.result.receipt for outcome in run.outcomes)
     required = () if rendered_report else tuple(dict.fromkeys(symbol.upper() for symbol in required_quote_symbols))
     ledger = run.evidence
     missing_quotes = tuple(symbol for symbol in required if symbol not in ledger.quotes.attempted)
@@ -157,12 +157,9 @@ def prepare_answer_for_delivery(run: AgentRun, answer: str, *, metrics: Metrics)
             increment_metric(metrics, "evidence_sanitized_answer_count")
         if cited and (sources := ledger.delivery_source_list(audit, safe)):
             safe = f"{safe.rstrip()}\n\n{sources}"
-    safe = append_authoritative_action_cards(
+    return append_authoritative_action_cards(
         safe, (o.result.proposal for o in run.outcomes if o.result.proposal is not None),
     )
-    # Mixed research/report turns still deliver the exact server-rendered rows.
-    blocks = [outcome.result.direct_reply for outcome in run.outcomes if outcome.result.direct_reply]
-    return "\n\n".join([*dict.fromkeys(blocks), safe]).strip() if blocks else safe
 
 
 def _mentions_symbol(text: str, symbol: str) -> bool:

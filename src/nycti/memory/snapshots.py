@@ -7,28 +7,24 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 import re
-from typing import Any
 
 from nycti.timezones import as_utc
 from nycti.db.models import Memory
-from nycti.memory.filtering import contains_sensitive_pattern
-from nycti.memory.lifecycle import (
-    PINNED_TAGS,
-    MemoryKind,
-    memory_kind_value,
-    memory_tag_set,
-    valid_summary_ids,
-)
+from nycti.memory.filtering import TICKER_PREFIXES, contains_sensitive_pattern
+from nycti.memory.lifecycle import PINNED_TAGS, MemoryKind, covered_ids, memory_tag_set, supported_memories
 from nycti.memory.queries import MemoryAccess
-from nycti.memory.visibility import GUILD_VISIBLE_MEMORY_SCOPES, MemoryVisibility
+from nycti.memory.visibility import MemoryVisibility
 
 USER_SNAPSHOT_SCOPE = "user"
 GUILD_SNAPSHOT_SCOPE = "guild"
 MAX_USER_SNAPSHOT_ITEMS = 12
 MAX_GUILD_SNAPSHOT_ITEMS = 8
 _HIGH_VALUE_CATEGORIES = frozenset({"identity", "preference", "project", "relationship"})
+_KIND_BONUS: dict[str, int] = {
+    MemoryKind.WORKING: 42, MemoryKind.LORE: 34, MemoryKind.SUMMARY: 30,
+    MemoryKind.FACT: 24, MemoryKind.EPISODE: 8,
+}
 _ALWAYS_CORE_TAGS = PINNED_TAGS | {"inside_joke", "catchphrase", "emoji_meaning", "server_convention"}
-_TYPED_MARKET_PREFIXES = ("stock_ticker_interest_", "shared_market_report_ticker_")
 _NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -60,126 +56,89 @@ class MemorySnapshotBlocks:
 
 def prompt_snapshot(
     memories: list[Memory], *, user_id: int, guild_id: int | None, now: datetime,
-    user_max_chars: int, guild_max_chars: int,
+    user_max_chars: int, guild_max_chars: int, matches: Iterable[Memory] = (),
 ) -> MemorySnapshotBlocks:
-    """Private prompt facts are guild-bound. Neither view may surface historical rows."""
-    private = MemoryAccess(user_id, guild_id, frozenset({MemoryVisibility.PRIVATE}), private_guild_bound=True)
-    shared = MemoryAccess(None, guild_id, GUILD_VISIBLE_MEMORY_SCOPES)
+    """Filter before checking summary provenance: a hit or a foreign source also excludes its overview."""
+    access = MemoryAccess(user_id, guild_id, private_guild_bound=True)
+    covered = {key for row in matches for key in covered_ids(row)}
+    private: list[Memory] = []
+    shared: list[Memory] = []
+    for row in memories:
+        if row.id not in covered and (scope := access.visible_scope(row, now)):
+            (private if scope is MemoryVisibility.PRIVATE else shared).append(row)
     user = build_memory_snapshot(
-        (m for m in memories if private.admits(m, now)), scope_type=USER_SNAPSHOT_SCOPE,
-        max_chars=user_max_chars, max_items=MAX_USER_SNAPSHOT_ITEMS, now=now,
+        private, scope_type=USER_SNAPSHOT_SCOPE, max_chars=user_max_chars, max_items=MAX_USER_SNAPSHOT_ITEMS, now=now,
     )
     guild = build_memory_snapshot(
-        (m for m in memories if shared.admits(m, now)), scope_type=GUILD_SNAPSHOT_SCOPE,
-        max_chars=guild_max_chars, max_items=MAX_GUILD_SNAPSHOT_ITEMS, now=now,
+        shared, scope_type=GUILD_SNAPSHOT_SCOPE, max_chars=guild_max_chars, max_items=MAX_GUILD_SNAPSHOT_ITEMS, now=now,
     )
     return MemorySnapshotBlocks(user.content_md, guild.content_md, user.item_count + guild.item_count)
 
 
 def build_memory_snapshot(
-    memories: Iterable[Any],
-    *,
-    scope_type: str,
-    max_chars: int,
-    max_items: int | None = None,
+    memories: Iterable[Memory], *, scope_type: str, max_chars: int, max_items: int | None = None,
     now: datetime | None = None,
 ) -> MemorySnapshotBuild:
-    """Rank and bound rows the access policy already admitted; never deletes durable memories."""
-    current_time = as_utc(now or datetime.now(timezone.utc))
-    candidates = [memory for memory in memories if _safe_summary(memory)]
-    valid = valid_summary_ids(candidates, current_time)
-    compact_candidates = [
-        memory for memory in candidates if _is_core_snapshot_memory(memory)
-        and (memory_kind_value(memory) != MemoryKind.SUMMARY or getattr(memory, "id") in valid)
-    ]
-    compact_candidates.sort(
-        key=lambda memory: (
-            -memory_snapshot_score(memory, now=current_time),
-            -_timestamp(getattr(memory, "updated_at", None)),
-            -int(getattr(memory, "id", 0)),
-        )
+    """Rank and bound an already authorized view, never deleting durable memories."""
+    now = as_utc(now or datetime.now(timezone.utc))
+    candidates = [row for row in memories if row.summary.strip() and not contains_sensitive_pattern(row.summary)]
+    ranked = sorted(
+        (row for row in supported_memories(candidates, now) if _is_core_snapshot_memory(row)),
+        key=lambda row: (memory_snapshot_score(row, now=now), _timestamp(row.updated_at), row.id),
+        reverse=True,
     )
-
     lines: list[str] = []
-    source_ids: list[int] = []
-    normalized_seen: set[str] = set()
-    covered_ids: set[int] = set()
-    for memory in compact_candidates:
-        memory_id = int(getattr(memory, "id"))
-        sources = getattr(memory, "source_memory_ids") if memory_id in valid else ()
-        if memory_id in covered_ids or covered_ids.intersection(sources):
+    seen: set[str] = set()
+    covered: dict[int, None] = {}
+    for row in ranked:
+        ids = covered_ids(row)
+        if not covered.keys().isdisjoint(ids):
             continue
-        summary = " ".join(str(getattr(memory, "summary", "")).split())
+        summary = " ".join(row.summary.split())
         normalized = _NORMALIZE_RE.sub(" ", summary.casefold()).strip()
-        if not normalized or normalized in normalized_seen:
+        if not normalized or normalized in seen:
             continue
-        line = _render_snapshot_line(memory, scope_type=scope_type, summary=summary)
-        if len("\n".join([*lines, line])) > max_chars:
+        metadata = f"{row.memory_kind}; {row.category or 'general'}"
+        if scope_type == GUILD_SNAPSHOT_SCOPE:
+            metadata = f"{row.visibility}; owner_user_id={row.user_id}; {metadata}"
+        line = f"- [{metadata}] {summary}"
+        if len(line) > max_chars:
             continue
+        max_chars -= len(line) + 1  # Reserve the separator before the next bullet.
         lines.append(line)
-        normalized_seen.add(normalized)
-        source_ids.append(memory_id)
-        source_ids.extend(sources)
-        covered_ids.add(memory_id)
-        covered_ids.update(sources)
-        if max_items is not None and len(lines) >= max(max_items, 1):
+        seen.add(normalized)
+        covered.update(dict.fromkeys(ids))
+        if max_items is not None and len(lines) >= max_items:
             break
-    return MemorySnapshotBuild("\n".join(lines), tuple(dict.fromkeys(source_ids)))
+    return MemorySnapshotBuild("\n".join(lines), tuple(covered))
 
 
-def memory_snapshot_score(memory: object, *, now: datetime) -> float:
+def memory_snapshot_score(memory: Memory, *, now: datetime) -> float:
     """Rank prompt residency; this score never controls durable deletion."""
-    score = max(0.0, min(float(getattr(memory, "confidence", 0.0) or 0.0), 1.0)) * 50
-    score += {
-        MemoryKind.WORKING.value: 42,
-        MemoryKind.LORE.value: 34,
-        MemoryKind.SUMMARY.value: 30,
-        MemoryKind.FACT.value: 24,
-        MemoryKind.EPISODE.value: 8,
-    }.get(memory_kind_value(memory), 4)
-    if str(getattr(memory, "category", "") or "").casefold() in _HIGH_VALUE_CATEGORIES:
+    score = max(0.0, min(memory.confidence or 0.0, 1.0)) * 50
+    score += _KIND_BONUS.get(memory.memory_kind, 4)
+    if (memory.category or "").casefold() in _HIGH_VALUE_CATEGORIES:
         score += 12
     if memory_tag_set(memory) & PINNED_TAGS:
         score += 18
-    reinforcement_count = max(int(getattr(memory, "reinforcement_count", 1) or 1), 1)
-    times_retrieved = max(int(getattr(memory, "times_retrieved", 0) or 0), 0)
-    score += min(math.log2(reinforcement_count + 1) * 10, 30)
-    score += min(math.log2(times_retrieved + 1) * 2, 6)
-    activity_at = (
-        getattr(memory, "last_confirmed_at", None)
-        or getattr(memory, "updated_at", None)
-        or getattr(memory, "created_at", None)
-    )
-    score += _recency_bonus(activity_at, now=now, maximum=24, horizon_days=365)
-    score += _recency_bonus(getattr(memory, "last_retrieved_at", None), now=now, maximum=4, horizon_days=120)
+    score += min(math.log2(max(memory.reinforcement_count or 1, 1) + 1) * 10, 30)
+    score += min(math.log2(max(memory.times_retrieved or 0, 0) + 1) * 2, 6)
+    activity = memory.last_confirmed_at or memory.updated_at or memory.created_at
+    score += _recency_bonus(activity, now=now, maximum=24, horizon_days=365)
+    score += _recency_bonus(memory.last_retrieved_at, now=now, maximum=4, horizon_days=120)
     return score
 
 
-def _safe_summary(memory: object) -> bool:
-    summary = str(getattr(memory, "summary", "") or "").strip()
-    return bool(summary) and not contains_sensitive_pattern(summary)
-
-
-def _is_core_snapshot_memory(memory: object) -> bool:
-    if str(getattr(memory, "predicate", "") or "").startswith(_TYPED_MARKET_PREFIXES):
+def _is_core_snapshot_memory(memory: Memory) -> bool:
+    if (memory.predicate or "").startswith(TICKER_PREFIXES):
         return False
-    kind = memory_kind_value(memory)
-    category = str(getattr(memory, "category", "") or "").casefold()
-    reinforcement_count = max(int(getattr(memory, "reinforcement_count", 1) or 1), 1)
+    kind, category = memory.memory_kind, (memory.category or "").casefold()
     return (
-        kind in {MemoryKind.SUMMARY.value, MemoryKind.WORKING.value}
+        kind in {MemoryKind.SUMMARY, MemoryKind.WORKING}
         or bool(memory_tag_set(memory) & _ALWAYS_CORE_TAGS)
-        or (kind == MemoryKind.FACT.value and category in _HIGH_VALUE_CATEGORIES)
-        or (reinforcement_count >= 2 and (kind == MemoryKind.LORE.value or category in {"project", "plan"}))
+        or (kind == MemoryKind.FACT and category in _HIGH_VALUE_CATEGORIES)
+        or ((memory.reinforcement_count or 1) >= 2 and (kind == MemoryKind.LORE or category in {"project", "plan"}))
     )
-
-
-def _render_snapshot_line(memory: Any, *, scope_type: str, summary: str) -> str:
-    category = str(getattr(memory, "category", "general") or "general")
-    metadata = f"{memory_kind_value(memory)}; {category}"
-    if scope_type == GUILD_SNAPSHOT_SCOPE:
-        metadata = f"{memory.visibility}; owner_user_id={int(memory.user_id)}; {metadata}"
-    return f"- [{metadata}] {summary}"
 
 
 def _recency_bonus(value: datetime | None, *, now: datetime, maximum: float, horizon_days: float) -> float:

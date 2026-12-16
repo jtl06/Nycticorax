@@ -7,7 +7,7 @@ import time
 from typing import Protocol
 
 from nycti.chat.evidence import tool_provenance
-from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolOutcome, ToolStatus
+from nycti.chat.tool_io import Evidence, RequestScope, ToolExecutionResult, ToolOutcome, ToolStatus
 from nycti.chat.tools.registry import Schedule, get_tool_spec, tool_schedule
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.timing import elapsed_ms
@@ -104,7 +104,8 @@ class ToolRunner:
         content = execution.content.strip()
         if execution.status != ToolStatus.OK and spec is not None:
             content = f"{content}\nNext step: {spec.fallback}".strip()
-        provenance = tool_provenance(tool_call.name, content, execution.provenance)
+        policy = spec.evidence if spec else Evidence.PRIVATE
+        provenance = tool_provenance(policy, content, execution.provenance)
         if content != execution.content or provenance != execution.provenance:
             execution = replace(execution, content=content, provenance=provenance)
-        return ToolOutcome(tool_call, execution, elapsed_ms(started_at))
+        return ToolOutcome(tool_call, execution, elapsed_ms(started_at), policy)

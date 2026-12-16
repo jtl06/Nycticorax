@@ -51,80 +51,34 @@ async def send_error_debug_message(
         return False
 
 
-async def send_reply_generation_error_debug(
-    bot: discord.Client,
-    *,
-    channel_id: int | None,
-    message: discord.Message,
-    exc: Exception,
+async def send_reply_diagnostics(
+    bot: discord.Client, *, channel_id: int | None, message: discord.Message,
+    metrics: dict[str, int | str] | None = None, exc: Exception | None = None,
 ) -> None:
-    await _send_source_debug(
-        bot, channel_id=channel_id, message=message, kind="reply_generation_failed",
-        detail=summarize_debug_exception(exc), attachment_text=_exception_request_json(exc),
-        attachment_label="failed-request",
-    )
-
-
-async def send_provider_recovery_debug(
-    bot: discord.Client,
-    *,
-    channel_id: int | None,
-    message: discord.Message,
-    metrics: dict[str, int | str],
-) -> None:
-    if "provider_recovery_notice" not in metrics:
+    """Failures before generation and provider notices share one delivery boundary."""
+    if channel_id is None:
         return
-    await _send_source_debug(
-        bot, channel_id=channel_id, message=message, kind="provider_recovery",
-        detail=str(metrics["provider_recovery_notice"]), metrics=metrics,
-        attachment_text=str(metrics.get("provider_recovery_request_json", "") or "").strip() or None,
-        attachment_label="provider-request",
-    )
 
+    async def notify(kind: str, detail: str, payload: str | None = None, label: str = "debug-request") -> None:
+        content = format_error_debug_message(
+            kind=kind, detail=detail, metrics=metrics, source_channel_id=message.channel.id,
+            source_message_id=message.id, source_user_id=message.author.id, source_message_url=message.jump_url,
+        )
+        await send_error_debug_message(
+            bot, channel_id=channel_id, content=content, attachment_text=payload,
+            attachment_filename=f"nycti-{label}-{message.id}.json",
+        )
 
-async def send_finalization_failure_debug(
-    bot: discord.Client,
-    *,
-    channel_id: int | None,
-    message: discord.Message,
-    metrics: dict[str, int | str],
-) -> None:
-    reason = str(metrics.get("chat_final_failure_reason", "") or "").strip()
-    if not reason:
+    if exc is not None:
+        await notify("reply_generation_failed", summarize_debug_exception(exc), _exception_request_json(exc), "failed-request")
+    if not metrics:
         return
-    detail = metrics.get("chat_final_failure_error") or metrics.get("chat_final_raw_output_kind") or reason
-    await _send_source_debug(
-        bot, channel_id=channel_id, message=message, kind="finalization_fallback",
-        detail=str(detail), metrics=metrics,
-    )
-
-
-async def _send_source_debug(
-    bot: discord.Client,
-    *,
-    channel_id: int | None,
-    message: discord.Message,
-    kind: str,
-    detail: str,
-    metrics: dict[str, int | str] | None = None,
-    attachment_text: str | None = None,
-    attachment_label: str = "debug-request",
-) -> None:
-    await send_error_debug_message(
-        bot,
-        channel_id=channel_id,
-        content=format_error_debug_message(
-            kind=kind,
-            source_channel_id=message.channel.id,
-            source_message_id=message.id,
-            source_user_id=message.author.id,
-            source_message_url=message.jump_url,
-            detail=detail,
-            metrics=metrics,
-        ),
-        attachment_text=attachment_text,
-        attachment_filename=f"nycti-{attachment_label}-{message.id}.json",
-    )
+    if "provider_recovery_notice" in metrics:
+        payload = str(metrics.get("provider_recovery_request_json", "") or "").strip() or None
+        await notify("provider_recovery", str(metrics["provider_recovery_notice"]), payload, "provider-request")
+    if reason := str(metrics.get("chat_final_failure_reason") or "").strip():
+        detail = metrics.get("chat_final_failure_error") or metrics.get("chat_final_raw_output_kind") or reason
+        await notify("finalization_fallback", str(detail))
 
 
 def format_error_debug_message(

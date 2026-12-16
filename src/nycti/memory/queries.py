@@ -1,6 +1,6 @@
 """The one memory candidate policy: access pools, validity windows and the post-load gate.
 
-SQL narrows candidates per access pool; ``MemoryAccess.admits`` re-applies the same access and
+SQL narrows candidates per access pool; ``MemoryAccess.visible_scope`` re-applies the same access and
 validity rules in Python, so a broadened query can never widen what a requester sees.
 """
 from __future__ import annotations
@@ -9,24 +9,23 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, desc, or_, select
+from sqlalchemy import Row, and_, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from nycti.db.models import Memory, UserSettings
-from nycti.memory.filtering import contains_sensitive_pattern, tokenize
+from nycti.memory.filtering import PERSONAL_TICKER, contains_sensitive_pattern, tokenize
 from nycti.memory.lifecycle import (
-    ACTIVE_MEMORY_STATUS,
     HISTORY_STATUSES,
     MemoryKind,
-    active_memory_fields,
+    MemoryStatus,
     memory_is_recallable,
     normalize_predicate,
 )
+from nycti.memory.profile import ENABLED_USERS
 from nycti.memory.visibility import (
     GUILD_VISIBLE_MEMORY_SCOPES,
     MemoryVisibility,
-    can_read_memory,
     normalize_memory_visibility,
 )
 
@@ -34,56 +33,44 @@ MAX_CANDIDATES_PER_POOL = 300
 _PRIVATE = MemoryVisibility.PRIVATE
 
 
-def unexpired(now: datetime) -> Any:
-    """Neither ``expires_at`` nor ``valid_until`` has passed (NULL means open-ended)."""
+def unexpired(now: datetime, *, history: bool = False) -> Any:
+    ttl = or_(Memory.expires_at.is_(None), Memory.expires_at > now)
+    return ttl if history else and_(ttl, or_(Memory.valid_until.is_(None), Memory.valid_until > now))
+
+
+def valid_at(now: datetime, *, history: bool = False) -> Any:
+    """Historical rows are closed by definition; start and explicit expiry still apply."""
     return and_(
-        or_(Memory.expires_at.is_(None), Memory.expires_at > now),
-        or_(Memory.valid_until.is_(None), Memory.valid_until > now),
-    )
-
-
-def window_open(now: datetime) -> Any:
-    return and_(or_(Memory.valid_from.is_(None), Memory.valid_from <= now), unexpired(now))
-
-
-def valid_at(now: datetime) -> Any:
-    return and_(Memory.status == ACTIVE_MEMORY_STATUS, window_open(now))
-
-
-def _historical(now: datetime) -> Any:
-    """A closed validity window is the point of history. Explicit expiry still applies."""
-    return and_(
-        Memory.status.in_(HISTORY_STATUSES),
         or_(Memory.valid_from.is_(None), Memory.valid_from <= now),
-        or_(Memory.expires_at.is_(None), Memory.expires_at > now),
+        unexpired(now, history=history),
+        Memory.status.in_(HISTORY_STATUSES) if history else Memory.status == MemoryStatus.ACTIVE,
     )
-
-
-def active_rows(*clauses: Any) -> Any:
-    return select(Memory).where(Memory.status == ACTIVE_MEMORY_STATUS, *clauses)
-
-
-def newest(stmt: Any) -> Any:
-    return stmt.order_by(desc(Memory.updated_at), desc(Memory.created_at))
 
 
 def opted_in(stmt: Any) -> Any:
-    """Keep only rows whose owner currently has memory enabled."""
-    return stmt.join(UserSettings, UserSettings.user_id == Memory.user_id).where(
-        UserSettings.memory_enabled.is_(True)
+    return stmt.join(UserSettings, UserSettings.user_id == Memory.user_id).where(UserSettings.memory_enabled.is_(True))
+
+
+def current_values(now: datetime, *columns: Any) -> Any:
+    return opted_in(select(*columns)).where(valid_at(now))
+
+
+async def write_targets(
+    session: AsyncSession, incoming: Memory, now: datetime, *, retract: bool,
+) -> tuple[Memory | None, Memory | None]:
+    """Newest active key and possible same-summary twin, scoped to one author even for lore."""
+    key = and_(Memory.subject_key == incoming.subject_key, Memory.predicate == incoming.predicate)
+    summary = incoming.summary.lower()
+    stmt = select(Memory).where(
+        valid_at(now), Memory.user_id == incoming.user_id, Memory.memory_kind == incoming.memory_kind,
+        Memory.visibility == incoming.visibility, key if retract else or_(key, func.lower(Memory.summary) == summary),
     )
-
-
-def owner_scope(user_id: int, guild_id: int | None, visibility: MemoryVisibility, kind: MemoryKind) -> list[Any]:
-    """One owner's rows of a kind; shared scopes are guild-bound."""
-    clauses: list[Any] = [
-        Memory.user_id == user_id,
-        Memory.visibility == visibility.value,
-        Memory.memory_kind == kind.value,
-    ]
-    if visibility is not MemoryVisibility.PRIVATE:
-        clauses.append(Memory.guild_id == guild_id)
-    return clauses
+    if incoming.visibility != _PRIVATE:
+        stmt = stmt.where(Memory.guild_id == incoming.guild_id)
+    rows = (await session.scalars(stmt.order_by(Memory.updated_at.desc(), Memory.created_at.desc()))).all()
+    current = next((r for r in rows if r.subject_key == incoming.subject_key and r.predicate == incoming.predicate), None)
+    twin = next((r for r in rows if not retract and r is not current and r.summary.lower() == summary), None)
+    return current, twin
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +83,8 @@ class MemoryAccess:
     owners: tuple[int, ...] | None = None
     # Prompt snapshots show private rows from DMs or this guild only; recall reads all of them.
     private_guild_bound: bool = False
+    # Direct low-level retrieval can inspect shared rows without a caller profile.
+    require_enabled_requester: bool = False
 
     def pools(self) -> list[Any]:
         """One predicate per access pool, so a busy guild cannot crowd out the requester's rows."""
@@ -111,27 +100,41 @@ class MemoryAccess:
         shared = sorted(scope.value for scope in self.scopes & GUILD_VISIBLE_MEMORY_SCOPES)
         if self.guild_id is not None and shared:
             clauses = [Memory.guild_id == self.guild_id, Memory.visibility.in_(shared)]
+            if self.require_enabled_requester:
+                # opted_in already checks the requester on private rows, but only the author on shared rows.
+                clauses.append(ENABLED_USERS.where(UserSettings.user_id == requester).exists())
             if self.owners is not None:
                 clauses.append(Memory.user_id.in_(self.owners))
             pools.append(and_(*clauses))
         return pools
 
-    def admits(self, memory: Any, now: datetime, *, include_history: bool = False) -> bool:
-        """Python mirror of ``pools`` and ``valid_at``; unknown values fail closed."""
+    def current(self, now: datetime, *columns: Any) -> Any:
+        """Small projections for watchlists and correction hints include every post-load gate field."""
+        # Read columns, not identity-mapped objects retained across earlier transactions.
+        return current_values(
+            now,
+            Memory.user_id, Memory.guild_id, Memory.visibility, Memory.status, Memory.valid_from,
+            Memory.valid_until, Memory.expires_at, Memory.predicate, *columns,
+        ).where(or_(false(), *self.pools()))
+
+    def visible_scope(
+        self, memory: Memory | Row[Any], now: datetime, *, include_history: bool = False,
+    ) -> MemoryVisibility | None:
+        """Independent of the SQL predicates above. An unknown scope grants nothing."""
         try:
-            visibility = normalize_memory_visibility(memory.visibility)
+            scope = normalize_memory_visibility(memory.visibility)
         except ValueError:
-            return False
-        if visibility not in self.scopes or (self.owners is not None and memory.user_id not in self.owners):
-            return False
-        if visibility is _PRIVATE and self.private_guild_bound and memory.guild_id not in (None, self.guild_id):
-            return False
-        if not can_read_memory(
-            visibility=visibility, owner_user_id=memory.user_id, memory_guild_id=memory.guild_id,
-            requester_user_id=self.requester_user_id, requester_guild_id=self.guild_id,
-        ):
-            return False
-        return memory_is_recallable(memory, now=now, include_history=include_history)
+            return None
+        if scope not in self.scopes or (self.owners is not None and memory.user_id not in self.owners):
+            return None
+        if scope is _PRIVATE:
+            if self.requester_user_id is None or memory.user_id != self.requester_user_id:
+                return None
+            if self.private_guild_bound and memory.guild_id not in (None, self.guild_id):
+                return None
+        elif scope not in GUILD_VISIBLE_MEMORY_SCOPES or self.guild_id is None or memory.guild_id != self.guild_id:
+            return None
+        return scope if memory_is_recallable(memory, now=now, include_history=include_history) else None
 
 
 async def load_candidates(
@@ -149,11 +152,11 @@ async def load_candidates(
     )
     windows = [current]
     if include_history:
-        windows.append(newest(stmt.where(_historical(now))))
+        windows.append(stmt.where(valid_at(now, history=True)).order_by(Memory.updated_at.desc(), Memory.created_at.desc()))
     for pool in access.pools():
         for window in windows:
             rows = await session.scalars(window.where(pool).limit(MAX_CANDIDATES_PER_POOL))
-            found.extend(row for row in rows if access.admits(row, now, include_history=include_history)
+            found.extend(row for row in rows if access.visible_scope(row, now, include_history=include_history)
                          and not contains_sensitive_pattern(row.summary))
     return _current_lore(found)
 
@@ -164,7 +167,7 @@ def _current_lore(rows: list[Memory]) -> list[Memory]:
     hidden: set[int] = set()
     for row in rows:
         if (row.visibility != MemoryVisibility.LORE or row.memory_kind != MemoryKind.LORE
-                or row.status != ACTIVE_MEMORY_STATUS or row.guild_id is None or not row.predicate
+                or row.status != MemoryStatus.ACTIVE or row.guild_id is None or not row.predicate
                 or row.subject_key != f"guild:{row.guild_id}"
                 or row.predicate in {"general_fact", "lore", "inside_joke", "catchphrase", "server_convention"}):
             continue
@@ -182,30 +185,19 @@ def _current_lore(rows: list[Memory]) -> list[Memory]:
     return [row for row in rows if row.id not in hidden] if hidden else rows
 
 
-def current_values(now: datetime, *columns: Any) -> Any:
-    """Read selected fields only from active rows whose owners still opt in."""
-    return opted_in(select(*columns)).where(valid_at(now))
-
-
 async def load_extraction_keys(
     session: AsyncSession, *, user_id: int, guild_id: int | None, message: str, now: datetime,
 ) -> tuple[str, ...]:
     """Only current private and lore keys, never values or sensitive identifiers."""
     access = MemoryAccess(user_id, guild_id, frozenset({_PRIVATE, MemoryVisibility.LORE}), private_guild_bound=True)
-    stmt = current_values(now, Memory.visibility, Memory.predicate).where(
-        or_(*access.pools()), Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE]),
+    stmt = access.current(now).where(
+        Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE]),
     ).order_by(Memory.last_confirmed_at.desc(), Memory.id.desc()).limit(64)
     keys = dict.fromkeys(
-        f"{scope}:{key}" for scope, key in await session.execute(stmt)
-        if key and not key.startswith(("legacy_", "stock_ticker_interest_", "emoji_meaning_"))
+        f"{scope}:{key}" for row in await session.execute(stmt)
+        if (scope := access.visible_scope(row, now)) and (key := row.predicate)
+        and not key.startswith(("legacy_", PERSONAL_TICKER, "emoji_meaning_"))
         and key == normalize_predicate(key, fallback="") and not contains_sensitive_pattern(key.replace("_", " "))
     )
     words = set(tokenize(message))
     return tuple(sorted(keys, key=lambda key: -len(words.intersection(tokenize(key))))[:8])
-
-
-async def insert_memory(session: AsyncSession, now: datetime, **fields: Any) -> Memory:
-    memory = Memory(**active_memory_fields(now, **fields))
-    session.add(memory)
-    await session.flush()
-    return memory

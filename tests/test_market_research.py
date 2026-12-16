@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock
 
-from nycti.chat.tools.market import MarketResult, single_quote
+from nycti.chat.tools.market import single_quote
+from nycti.market_models import MarketResult
 from nycti.market_research import QuoteResearch, format_quote_evidence
 from nycti.twelvedata.formatting import format_market_quote_message, format_symbol_suggestions_message
 from nycti.twelvedata.models import (

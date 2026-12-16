@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import cast
 import unittest
+from unittest.mock import patch
 
-from sqlalchemy import text
+from sqlalchemy import text, true, update
 from db_fakes import DatabaseCase
 
 from nycti.config import Settings
@@ -16,6 +17,8 @@ from nycti.memory.extractor import MemoryCandidate
 from nycti.memory.service import MemoryService
 from nycti.memory.queries import MemoryAccess, load_candidates
 from nycti.memory.visibility import MemoryVisibility
+from nycti.memory.maintenance import repair_memory_store
+from nycti.memory.watchlists import apply_watchlist_action
 
 
 class _UnusedExtractor:
@@ -104,12 +107,12 @@ class MemoryAccessGateTests(unittest.TestCase):
         for name, visibility, owner, memory_guild, requester, requester_guild, expected in READ_POLICY_CASES:
             with self.subTest(name):
                 access = MemoryAccess(requester, requester_guild)
-                self.assertEqual(expected, access.admits(_row(visibility, owner, memory_guild), NOW))
+                self.assertEqual(expected, access.visible_scope(_row(visibility, owner, memory_guild), NOW) is not None)
 
     def test_gate_rejects_rows_the_query_should_have_excluded(self) -> None:
         for name, access, row, include_history, expected in GATE_CASES:
             with self.subTest(name):
-                self.assertEqual(expected, access.admits(row, NOW, include_history=include_history))
+                self.assertEqual(expected, access.visible_scope(row, NOW, include_history=include_history) is not None)
 
 
 def _keyboard_memory(guild_id: int, user_id: int, visibility: str, category: str, summary: str) -> Memory:
@@ -126,6 +129,70 @@ def _keyboard_memory(guild_id: int, user_id: int, visibility: str, category: str
 
 
 class MemoryVisibilityDatabaseTests(DatabaseCase):
+    async def test_watchlist_and_correction_hints_use_current_values_after_another_session_commits(self):
+        async with self.sessions() as original:
+            ticker = _keyboard_memory(10, 1, "private", "preference", "Follows ABC")
+            ticker.predicate, ticker.object_text = "stock_ticker_interest_abc", "ABC"
+            preference = _keyboard_memory(10, 1, "private", "preference", "Uses a keyboard")
+            preference.predicate = "old_keyboard"
+            original.add_all([UserSettings(user_id=1, memory_enabled=True), ticker, preference])
+            await original.commit()
+
+            async with self.sessions() as other:
+                await other.execute(update(Memory).where(Memory.id == ticker.id).values(
+                    object_text="DEF", predicate="stock_ticker_interest_def", summary="Follows DEF",
+                ))
+                await other.execute(update(Memory).where(Memory.id == preference.id).values(predicate="keyboard_layout"))
+                await other.commit()
+
+            self.assertEqual(ticker.object_text, "ABC")  # The identity map still holds the original.
+            hints = await _memory_service().extraction_keys(original, user_id=1, guild_id=10, message="keyboard")
+            self.assertEqual(("private:keyboard_layout",), hints)
+            basket = await apply_watchlist_action(original, user_id=1, guild_id=10, action="add", symbols=("XYZ",))
+            self.assertEqual(("DEF", "XYZ"), basket.personal)
+            await original.commit()
+        async with self.sessions() as check:
+            self.assertEqual(["DEF", "XYZ"], (await check.get(UserSettings, 1)).market_watchlist)
+
+    async def test_legacy_null_category_survives_repair_and_recall(self):
+        async with self.sessions() as session:
+            session.add_all([UserSettings(user_id=1, memory_enabled=True), UserSettings(user_id=2, memory_enabled=True),
+                             _keyboard_memory(10, 1, "guild_shared", "other", "Uses a keyboard")])
+            await session.flush()
+            # A legacy table may predate the NOT NULL constraint.
+            await session.execute(text("CREATE TEMP TABLE memories AS SELECT * FROM main.memories"))
+            await session.execute(text("UPDATE memories SET category = NULL"))
+            await repair_memory_store(session, now=datetime.now(timezone.utc))
+            blocks, _ = await _memory_service().recall_for_prompt(session, user_id=2, guild_id=10, query="")
+            self.assertFalse(blocks.rendered)
+            matches = await _memory_service().search_memories(session, requester_user_id=2, guild_id=10, query="keyboard")
+            self.assertEqual(["Uses a keyboard"], [m.summary for m in matches])
+
+    async def test_broadened_sql_cannot_leak_hints_watchlists_or_recall(self) -> None:
+        service = _memory_service()
+        async with self.sessions() as session:
+            session.add_all(UserSettings(user_id=owner, memory_enabled=True) for owner in (1, 2))
+            for owner, guild, scope, key, value in (
+                (1, 10, "private", "editor", "Helix"),
+                (2, 10, "private", "language", "Python"),
+                (2, 11, "lore", "deploy_name", "Launch"),
+                (2, 10, "private", "stock_ticker_interest_nvda", "NVDA"),
+                (2, 10, "guild_shared", "shared_market_report_ticker_amd", "AMD"),
+                (2, 11, "guild_shared", "shared_market_report_ticker_mu", "MU"),
+            ):
+                session.add(Memory(
+                    user_id=owner, guild_id=guild, visibility=scope, category="preference", predicate=key,
+                    object_text=value, summary=f"Preference: {value}", confidence=0.9,
+                ))
+            await session.flush()
+            with patch.object(MemoryAccess, "pools", return_value=[true()]):
+                hints = await service.extraction_keys(session, user_id=1, guild_id=10, message="I changed editor")
+                basket = await service.get_active_market_watchlist(session, user_id=1, guild_id=10)
+                hits = await service.search_memories(session, requester_user_id=1, guild_id=10, query="preference")
+            self.assertEqual(("private:editor",), hints)
+            self.assertEqual(((), ("AMD",)), (basket.personal, basket.shared))
+            self.assertCountEqual(["Helix", "AMD"], [row.object_text for row in hits])
+
     async def test_closed_rows_obey_expiry_and_snapshot_scope(self) -> None:
         async with self.sessions() as session:
             session.add(UserSettings(user_id=1, memory_enabled=True))
@@ -274,7 +341,7 @@ class MemoryVisibilityDatabaseTests(DatabaseCase):
             await session.flush()
             service = _memory_service(extractor=_CandidateExtractor())
 
-            candidates, _ = await service.generate_memory_candidates(
+            candidates, _ = await service.extractor.extract_many(
                 current_message="We always call broken deploys moon launches.", recent_context="",
             )
             memory = await service.store_memory_candidate(

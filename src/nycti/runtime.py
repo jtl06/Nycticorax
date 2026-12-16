@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from nycti.agent import Agent
 from nycti.channel_aliases import ChannelAliasService
 from nycti.chat.context import ChatContextBuilder
-from nycti.chat.deep_research_integration import build_web_research_service
+from nycti.chat.deep_research import DeepResearchConfig, WebResearchService
 from nycti.llm.types import ChatModel
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
@@ -40,6 +40,19 @@ if TYPE_CHECKING:
     from nycti.bot import NyctiBot
 
 LOGGER = logging.getLogger(__name__)
+
+
+def build_web_research_service(
+    settings: Settings, llm_client: OpenAIClient, tavily_client: TavilyClient,
+) -> WebResearchService | None:
+    if not getattr(tavily_client, "api_key", None):
+        return None
+    fallback = llm_client.fallback_client
+    model = fallback.settings.openai_chat_model if fallback is not None else settings.openai_memory_model
+    return WebResearchService(
+        llm_client=fallback if fallback is not None else llm_client, tavily_client=tavily_client,
+        config=DeepResearchConfig(economy_model=model),
+    )
 
 
 def build_llm_client(

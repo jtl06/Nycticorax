@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 import unittest
 
 from tool_fakes import tool_outcome
+from nycti.market_models import MarketResult
 from nycti.chat.evidence import build_evidence_ledger
 from nycti.chat.evidence_enforcement import (
     append_evidence_guidance,
@@ -132,14 +134,24 @@ class EvidenceEnforcementTests(unittest.TestCase):
                 for phrase in absent:
                     self.assertNotIn(phrase, guidance)
 
+    def test_missing_symbol_is_repaired_from_a_partial_batch_without_guessing_failed_prices(self):
+        run = _run(external=False)
+        run.outcomes = [_quote("mixed", '["AAA","BBB","CCC"]', "Two quotes and one failure.", failed={"BBB"})]
+        self.assertEqual(run.evidence.quotes.complete, ("AAA", "CCC"))
+        self.assertEqual(run.evidence.quotes.attempted, {"AAA", "BBB", "CCC"})
+        metrics = {}
+        self.assertTrue(request_answer_repair(
+            run, _turn("AAA is up."), metrics=metrics, request_text="Compare AAA, BBB and CCC",
+        ))
+        self.assertEqual(metrics["quote_coverage_missing_symbols"], "CCC")
+
     def test_quote_coverage_repair_cases(self) -> None:
         required = ("NVDA", "AMD", "MU")
-        complete = {"stock_quote_status": "ok"}
         # (name, outcomes or None to keep default, answer, repair kwargs, expected repaired,
         #  guidance phrases, expected metrics or None for metrics=None, expected correction kinds)
         cases = (
             ("complete_batch_requires_every_symbol",
-             [_quote("quotes", '["NVDA","MU","AMD"]', "Three complete quotes.", complete)],
+             [_quote("quotes", '["NVDA","MU","AMD"]', "Three complete quotes.")],
              "NVDA is up while AMD is down.", {"request_text": "Compare NVDA, MU, and AMD."}, True,
              ("MU", "Use the existing quote evidence"), {"quote_coverage_correction_count": 1}, None),
             ("watchlist_forces_missing_quote_calls", None, "AMD is up today.",
@@ -147,16 +159,16 @@ class EvidenceEnforcementTests(unittest.TestCase):
              ("NVDA, AMD, MU", "Quote only the missing required symbols"),
              {"watchlist_quote_correction_count": 1}, {CorrectionKind.ANSWER_REPAIR}),
             ("watchlist_coverage_uses_typed_required_symbols",
-             [_quote("quotes", '["NVDA","AMD","MU"]', "Three complete quotes.", complete)],
+             [_quote("quotes", '["NVDA","AMD","MU"]', "Three complete quotes.")],
              "AMD and MU are up.",
              {"request_text": "hows stock i care", "required_quote_symbols": required}, True,
              ("NVDA",), None, None),
             ("partial_batch_does_not_claim_missing_results",
              [_quote("quotes", '["NVDA","UNKNOWN"]', "One quote and one failure.",
-                     {"stock_quote_status": "mixed"})],
+                     failed={"UNKNOWN"})],
              "NVDA is up.", {"request_text": "Compare NVDA and UNKNOWN."}, False, (), None, None),
             ("dynamic_universe_does_not_require_every_candidate",
-             [_quote("quotes", '["NVDA","MU","MCHP"]', "Three complete quotes.", complete)],
+             [_quote("quotes", '["NVDA","MU","MCHP"]', "Three complete quotes.")],
              "NVDA and MU are the large-cap names in this result.",
              {"request_text": "Report on semiconductor companies over $100B."}, False, (), None, None),
         )
@@ -329,14 +341,15 @@ def _run(
     return run
 
 
-def _quote(call_id: str, symbols: str, content: str, metrics: dict[str, int | str]) -> ToolOutcome:
+def _quote(call_id: str, symbols: str, content: str, *, failed=(), valuation=False) -> ToolOutcome:
     return tool_outcome(
         call_id=call_id,
         tool_name="quote",
         arguments=f'{{"symbols":{symbols}}}',
         status=ToolStatus.OK,
         content=content,
-        metrics=dict(metrics),
+        market={symbol: MarketResult(content, "http_error" if symbol in failed else "ok", valuation_count=int(valuation))
+                for symbol in json.loads(symbols)},
     )
 
 
@@ -361,15 +374,14 @@ def _web_run_without_quote() -> AgentRun:
 
 def _company_move_run() -> AgentRun:
     run = _run(external=True)
-    run.outcomes.append(_quote("quote", '["SNOW"]', "SNOW closed down 3.5% in a broad risk-off session.",
-                               {"stock_quote_success_symbol_count": 1}))
+    run.outcomes.append(_quote("quote", '["SNOW"]', "SNOW closed down 3.5% in a broad risk-off session."))
     return run
 
 
 def _broad_quote_batch_run() -> AgentRun:
     run = _run(external=False)
     run.outcomes = [_quote("quotes", '["NVDA","TSM","AVGO","AMD","QCOM","TXN","MU","INTC"]',
-                           "Eight current semiconductor quotes.", {"stock_quote_success_symbol_count": 8})]
+                           "Eight current semiconductor quotes.")]
     return run
 
 
@@ -377,15 +389,14 @@ def _valuation_batch_run() -> AgentRun:
     run = _run(external=False)
     run.outcomes = [_quote("valuation-quotes", '["AAPL","NVDA"]',
                            "Two current quotes with market caps and share counts.",
-                           {"stock_quote_success_symbol_count": 2, "stock_quote_valuation_symbol_count": 2})]
+                           valuation=True)]
     return run
 
 
 def _overlapping_batches_run() -> AgentRun:
     run = _run(external=False)
     run.outcomes = [
-        _quote(f"quotes-{index}", '["NVDA","TSM","AVGO","AMD","MU"]', f"Quote batch {index}.",
-               {"stock_quote_success_symbol_count": 5})
+        _quote(f"quotes-{index}", '["NVDA","TSM","AVGO","AMD","MU"]', f"Quote batch {index}.")
         for index in range(2)
     ]
     return run
