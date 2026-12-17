@@ -16,7 +16,10 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
 3. [Agent](../src/nycti/agent.py) prepares context and images, then hands a
    `Conversation` to the [orchestrator](../src/nycti/chat/orchestrator.py).
    [RequestScope](../src/nycti/chat/tool_io.py) carries the caller identity and
-   write receipts. Handlers receive this scope, not the mutable run.
+   write receipts. It also carries the IDs actually shown in recent context.
+   `channel_ctx` excludes those IDs, not a page offset. A targeted speaker or topic
+   search can revisit clipped previews and returns at most ten attributed excerpts
+   without a separate summary call.
    [Execution planning](../src/nycti/chat/execution_plan.py) intersects the profile,
    configured tools and any caller restrictions before the first model turn.
    `ExecutionPlan.initial_messages` and the [prompt builders](../src/nycti/prompts.py)
@@ -34,7 +37,11 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    server receipts. Discord renders charts from [typed reports](../src/nycti/market_reports.py);
    text clients and rendering failures use the same values. The agent schedules learning
    only after complete delivery. [Feedback](../src/nycti/feedback.py) binds delivered
-   messages to scoped snapshots for buttons, corrections and reports.
+   messages to scoped snapshots for buttons, corrections and reports. Only the model
+   projection groups rows by columns. Refresh compares the selected price with
+   the clicked receipt for the same symbol, currency and session, then binds a new
+   snapshot without copying the previous member's prompt. Why and Expand run
+   privately, without memories or writes.
 6. A [run record](../src/nycti/agent_trace.py) freezes counters, steps and model
    usage before background logging. The writer never queues prompts or tool results.
    [Usage reports](../src/nycti/usage.py) serve both Discord and diagnostics.

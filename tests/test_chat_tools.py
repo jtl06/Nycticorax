@@ -155,6 +155,7 @@ REJECTED_PAYLOAD_CASES = (
     ("web_country_with_news_topic", content.WebSearchToolArguments.parse, '{"queries":["沈阳 暴雨"],"topic":"news","country":"china"}'),
     ("price_history_bad_outputsize", market.PriceHistoryToolArguments.parse, '{"symbol":"SPY","outputsize":99}'),
     ("price_history_unknown_mode", market.PriceHistoryToolArguments.parse, '{"symbol":"SPY","mode":"raw"}'),
+    ("channel_search_needs_filter", handlers.ChannelContextToolArguments.parse, '{"mode":"search"}'),
     ("channel_context_unknown_mode", handlers.ChannelContextToolArguments.parse, '{"mode":"all"}'),
     ("channel_context_multiplier_too_large", handlers.ChannelContextToolArguments.parse, '{"mode":"raw","multiplier":4}'),
     ("channel_context_non_bool_expand", handlers.ChannelContextToolArguments.parse, '{"mode":"raw","expand":"maybe"}'),

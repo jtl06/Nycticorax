@@ -41,6 +41,15 @@ def load_collector(root, name):
         return module.MessageContextCollector
 
 
+async def collect_for_comparison(collector, current, timings):
+    # The paired baseline can predate the ID-aware AssembledContext result.
+    if hasattr(collector, "collect"):
+        result = await collector.collect(current, timing_metrics=timings)
+        return result.lines, result.image_urls, result.image_lines
+    lines, images, labels, _ = await collector.build_message_context_with_members(current, timing_metrics=timings)
+    return lines, images, labels
+
+
 async def benchmark(args, report):
     baseline = load_collector(args.baseline, "baseline")
     candidate = load_collector(args.candidate, "candidate")
@@ -108,8 +117,7 @@ async def benchmark(args, report):
                     started = time.perf_counter()
                     try:
                         with patch.object(client.http, "request", measured_request):
-                            lines, images, image_lines, _ = await collector.build_message_context_with_members(
-                                current, timing_metrics=record["phase_ms"])
+                            lines, images, image_lines = await collect_for_comparison(collector, current, record["phase_ms"])
                         record["context_lines"] = lines
                         record["image_urls"] = images
                         record["image_context_lines"] = image_lines

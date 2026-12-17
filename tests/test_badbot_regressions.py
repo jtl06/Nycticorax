@@ -1,4 +1,5 @@
 from dataclasses import replace
+import json
 import unittest
 
 from nycti_benchmarks.discord_context import build_live_benchmark_message_context
@@ -38,8 +39,11 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
         context = await build_live_benchmark_message_context(
             case, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,
         )
-        self.assertIn('"requested_symbols": ["NVDA", "AMD", "MU"]', " ".join(context.context_lines))
-        self.assertIn("public market report receipt", " ".join(context.context_lines))
+        lines = "\n".join(context.context_lines).splitlines()
+        receipt = next(line for line in lines if line.startswith("[public market report receipt "))
+        public, = json.loads(receipt.split("] ", 1)[1])
+        self.assertEqual(public["requested_symbols"], ["NVDA", "AMD", "MU"])
+        self.assertEqual(public["requested_session"], "latest")
 
     def test_scoring_rejects_wrong_scope_ungrounded_and_repeated_calls(self):
         case = load_live_benchmark_manifest().get_case("fixture-badbot-basket-2")

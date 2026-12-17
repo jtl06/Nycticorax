@@ -60,16 +60,19 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"Current user: {case.discord.requester} (id={actor_id})", context)
             if case.scenario_reply_turn:
                 self.assertIn("[reply depth 1]", context)
-                self.assertIn('"requested_symbols": ["NVDA", "AMD"]', context)
+                receipt = next(line for line in context.splitlines() if line.startswith("[public market report receipt "))
+                self.assertEqual(json.loads(receipt.split("] ", 1)[1])[0]["requested_symbols"], ["NVDA", "AMD"])
             if case.scenario_id == "market-recovery" and case.scenario_turn == 2:
-                self.assertIn("AMD: unavailable", context)
+                self.assertIn("providers returned no matching price", context)
+                self.assertNotIn("AMD: unavailable", context)
             if case.case_id == "fixture-competing-reports-4":
                 self.assertIn("MU", context)
                 self.assertIn("What's 2 + 2?", context)
                 self.assertIn("4", context)
                 self.assertEqual("MemberB", case.discord.requester)
-                self.assertIn('NVDA', case.discord.reply_chain[0].content)
-                self.assertNotIn("MU", case.discord.reply_chain[0].content)
+                self.assertEqual("[1 attachment(s)]", case.discord.reply_chain[0].content)
+                self.assertNotIn("NVDA: $", context)
+                self.assertEqual(2, context.count("[1 attachment(s)]"))
             seen.append((case.case_id, actor_id, execution.answer))
             return execution
 

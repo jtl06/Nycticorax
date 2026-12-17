@@ -5,7 +5,7 @@ Nothing here performs I/O, awaits, or checks permissions: callers pass only mess
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -50,6 +50,7 @@ class AssembledContext:
     image_urls: list[str] = field(default_factory=list)
     image_lines: list[str] = field(default_factory=list)
     members: list[object] = field(default_factory=list)
+    message_ids: frozenset[int] = frozenset()
 
 
 def assemble_context(
@@ -60,21 +61,11 @@ def assemble_context(
     covered_report_ids: frozenset[int] | set[int] = frozenset(),
 ) -> AssembledContext:
     message, bot_id = inputs.message, inputs.bot_user_id
-    reply_lines = _format_lines(
-        ((f"reply depth {depth}", item) for depth, item in enumerate(inputs.replies, start=1)), bot_user_id=bot_id,
-    )
-    linked_lines = _format_lines(("linked message", item) for item in inputs.linked)
-    anchor_lines = _format_lines(("anchor context", item) for item in inputs.anchors)
-    recent_lines = [
-        format_message_line(item, bot_user_id=bot_id)
-        for item in inputs.recent if message_has_visible_content(item)
+    selected = _select_messages(inputs)
+    lines = [
+        format_message_line(item, prefix=label, include_timestamp=label is not None, bot_user_id=bot_id)
+        for label, item in selected
     ]
-    if message_has_visible_content(message):
-        recent_lines.append(format_message_line(message))
-
-    lines = select_context_lines(
-        inputs.line_limit, direct=reply_lines + linked_lines, anchor=anchor_lines, recent=recent_lines,
-    )
     # Receipts and attachment text ride on the last line so they never consume the message budget.
     for extra_lines in (list(report_receipts), list(attachment_lines)):
         if extra_lines and lines:
@@ -87,6 +78,7 @@ def assemble_context(
     )
     return AssembledContext(
         lines=lines,
+        message_ids=frozenset(item.id for _, item in selected if item.id != message.id),
         image_urls=[url for _, url in image_refs],
         image_lines=[f"- image {index}: {label}" for index, (label, _) in enumerate(image_refs, start=1)],
         members=collect_message_members(
@@ -124,22 +116,30 @@ def collect_image_refs(
     return refs
 
 
-def select_context_lines(limit: int, *, direct: list[str], anchor: list[str], recent: list[str]) -> list[str]:
-    """Pin reply/link lines and their neighbors, reserving one slot for the newest recent line."""
-    direct, anchor, recent = dedupe_lines(direct), dedupe_lines(anchor), dedupe_lines(recent)
-    pinned_budget = max(limit - (1 if recent else 0), 0)
-    direct_budget = min(len(direct), pinned_budget - 1 if anchor and pinned_budget > 1 else pinned_budget)
-    pinned = dedupe_lines(direct[:direct_budget] + anchor[: max(pinned_budget - direct_budget, 0)])
-    remaining = limit - len(pinned)
-    return dedupe_lines(pinned + (recent[-remaining:] if remaining > 0 else []))
-
-
-def _format_lines(labeled: Iterable[tuple[str, Any]], *, bot_user_id: int | None = None) -> list[str]:
-    return [
-        format_message_line(item, prefix=label, include_timestamp=True, bot_user_id=bot_user_id)
-        for label, item in labeled
-        if message_has_visible_content(item)
-    ]
+def _select_messages(inputs: ContextAssemblyInput) -> list[tuple[str | None, Any]]:
+    """Pin direct references and neighbors, then fill with the newest distinct messages."""
+    direct: dict[int, tuple[str | None, Any]] = {}
+    for depth, item in enumerate(inputs.replies, start=1):
+        if message_has_visible_content(item):
+            direct.setdefault(item.id, (f"reply depth {depth}", item))
+    for item in inputs.linked:
+        if message_has_visible_content(item):
+            direct.setdefault(item.id, ("linked message", item))
+    anchors = {
+        item.id: ("anchor context", item) for item in inputs.anchors
+        if item.id not in direct and message_has_visible_content(item)
+    }
+    recent = {item.id: item for item in (*inputs.recent, inputs.message) if message_has_visible_content(item)}
+    pinned_budget = max(inputs.line_limit - bool(recent), 0)
+    direct_budget = pinned_budget - int(bool(anchors) and pinned_budget > 1)
+    pinned = list(direct.values())[:direct_budget]
+    pinned.extend(list(anchors.values())[:pinned_budget - len(pinned)])
+    for _, item in pinned:
+        recent.pop(item.id, None)
+    remaining = inputs.line_limit - len(pinned)
+    if remaining > 0:
+        pinned.extend((None, item) for item in list(recent.values())[-remaining:])
+    return pinned
 
 
 def author_id(message: object) -> object:
@@ -156,6 +156,7 @@ def format_message_line(
     prefix: str | None = None,
     include_timestamp: bool = False,
     content_char_limit: int = DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
+    focus: str = "",
     bot_user_id: int | None = None,
 ) -> str:
     content = expand_user_mentions(" ".join(message.content.split()), getattr(message, "mentions", []))
@@ -164,8 +165,12 @@ def format_message_line(
     if embed_preview := _format_embed_preview(message):
         content = f"{content} [embed: {embed_preview}]" if content else f"[embed: {embed_preview}]"
     limit = max(content_char_limit, 16)
+    if focus and len(content) > limit:
+        pos = content.casefold().find(focus)
+        if pos + len(focus) >= limit - 3 and pos >= 0:
+            content = "..." + content[max(0, pos - limit // 3):]
     if len(content) > limit:
-        content = f"{content[: max(limit - 3, 1)]}..."
+        content = f"{content[:limit - 3]}..."
     created_at = message_created_at(message) if include_timestamp else None
     label = (f"[{prefix}] " if prefix else "") + (f"[{created_at:%Y-%m-%d %H:%M} UTC] " if created_at else "")
     scope = ""
@@ -190,10 +195,6 @@ def _mention_label(user: object) -> str:
         if value := getattr(user, attribute, None):
             return str(value)
     return str(getattr(user, "id", "unknown"))
-
-
-def dedupe_lines(lines: list[str]) -> list[str]:
-    return list(dict.fromkeys(lines))
 
 
 def image_refs_for_message(message: Any, *, label: str, image_limit: int) -> list[tuple[str, str]]:

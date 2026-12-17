@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from tool_fakes import tool_outcome
 from nycti.chat.tool_io import RequestScope
 from nycti.agent import AgentRequest
+from nycti.context_assembly import AssembledContext
 from nycti.replay import ReplayRequest
 from nycti_benchmarks.discord_context import build_isolated_benchmark_context
 from nycti.market_models import MarketResult
@@ -175,7 +176,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         registry = ActiveRequestRegistry()
         bot = SimpleNamespace(
             agent=agent, user=SimpleNamespace(id=8), _active_requests=registry,
-            _message_context_collector=SimpleNamespace(build_message_context_with_members=AsyncMock(return_value=([], [], [], []))),
+            _message_context_collector=SimpleNamespace(collect=AsyncMock(return_value=AssembledContext())),
             _remember_member_objects=AsyncMock(), _depth_preferences={}, _memory_debug_enabled_users=set(),
             _thinking_enabled_users=set(),
         )

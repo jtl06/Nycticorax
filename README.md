@@ -14,12 +14,14 @@ Mention Nycti or reply to it. For example:
 > Why did they move in opposite directions?
 
 Nycti renders prices from market data and keeps the symbols attached to the
-delivered report. Anyone who can see that report can refresh its basket. Follow-up
-analysis uses the visible report, not another member's private watchlist.
+delivered report. **Refresh** posts a new public report and compares matching
+quotes with the one you clicked. **Why?** looks into the largest moves privately.
+**Expand** adds detail to a short answer without making another public post.
 
 - `/depth` selects a quick, grounded, or deeper answer. `/cancel` stops a request.
-- `/memory enable:true` opts in. Personal facts stay yours; shared conventions stay in
-  the server. Inspect saved notes with `/memories` and delete one with `/memory forget:<id>`.
+- `/memory enable:true` opts in. State your usual reply length, humor or technical
+  depth to save a private preference. Shared conventions stay in the server.
+  Inspect notes with `/memories` and delete one with `/memory forget:<id>`.
 - Reply "bad bot" to flag a mistake.
 - `/confirm` approves an exact reminder or cross-channel message. An explicit personal
   watchlist edit is a settings change and requires memory opt-in.

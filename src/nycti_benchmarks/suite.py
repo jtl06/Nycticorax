@@ -412,7 +412,7 @@ async def run_live_benchmark_suite(
                 history.append(
                     (
                         "Nycti",
-                        execution.answer
+                        (execution.channel_content or execution.answer)
                         if execution is not None and execution.answer.strip()
                         else "(no usable response)",
                         str(execution.metrics.get("_market_report_receipts_json", "")) if execution else "",

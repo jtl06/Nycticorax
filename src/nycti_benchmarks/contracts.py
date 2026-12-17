@@ -153,6 +153,7 @@ class LiveBenchmarkExecution:
     called_tools: tuple[str, ...] | None = None
     successful_tools: tuple[str, ...] | None = None
     error: str = ""
+    channel_content: str | None = None  # Images have no text fallback in subsequent Discord turns.
 
     @property
     def resolved_called_tools(self) -> tuple[str, ...]:
@@ -225,6 +226,11 @@ class LiveBenchmarkSuiteResult:
     started_at: datetime
     latency_ms: int
     observer_errors: tuple[str, ...] = ()
+
+    @property
+    def evidence_mode(self) -> str:
+        return next((str(a.execution.metrics["benchmark_evidence_mode"]) for a in self.attempts
+                     if a.execution and "benchmark_evidence_mode" in a.execution.metrics), "cited")
 
     def count(self, status: LiveBenchmarkStatus | str) -> int:
         normalized = LiveBenchmarkStatus(status)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-16 - Conversation history, watchlist refresh and shorter replies
+- Find older messages by speaker or topic without skipping posts at the edge of recent context.
+- Refresh a chart to share another one with working buttons and see changes since that check. Why? looks into the biggest movers privately.
+- Expand a short answer privately. With memory enabled, Nycti can remember your preferred length, humor and technical depth.
+- Test conversations and chart follow-ups with synthetic history, frozen tools and a capped model budget.
+
 ## 2026-12-16 - Stock reports, memory and the agent runtime
 - Keep successful quotes when other tickers fail. Give daily history a chance to use the alternate feed when the primary stalls.
 - Build watchlist charts, plain text and follow-ups from the same report. Keep confirmations and analysis separate from the chart.

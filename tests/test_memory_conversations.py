@@ -1,4 +1,5 @@
 """Offline conversations through the real background writer, SQLite and foreground context."""
+from datetime import timedelta
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -53,6 +54,114 @@ class MemoryConversationTests(DatabaseCase):
             self.agent.context_builder, self.database, guild_id=guild, user_id=author,
             prompt=message, context_text=recent, include_memories=True, mentioned_user_ids=mentions,
         )
+
+    async def test_response_preferences_are_private_independent_and_correctable(self):
+        length = "I prefer brief replies."
+        humor = "I like dry humor in your answers."
+        depth = "Always give me technical explanations."
+        await self.say(1, f"{length} {humor} {depth}",
+                       fact(length, "response_length", "Prefers brief replies"),
+                       fact(humor, "response_humor", "Likes dry humor in answers"),
+                       fact(depth, "response_technical_depth", "Prefers technical explanations"))
+        self.model.assert_awaited_once()
+        for key in ("response_length", "response_humor", "response_technical_depth"):
+            self.assertIn(key, self.model.await_args.kwargs["messages"][0]["content"])
+
+        other = "I prefer detailed answers in this server."
+        await self.say(2, other, fact(other, "response_length", "Prefers detailed answers", visibility="guild_shared"))
+        await self.say(4, length, fact(length, "response_length", "Prefers brief replies"))
+        self.assertEqual(2, self.model.await_count)
+        mine = await self.ask(1, "hello", mentions=(2,))
+        for phrase in ("brief replies", "dry humor", "technical explanations"):
+            self.assertIn(phrase, mine.memory_snapshot_block)
+        self.assertNotIn("detailed answers", mine.memory_snapshot_block)
+        outsider = await self.ask(3, "replies humor technical answers", mentions=(1, 2))
+        self.assertEqual(("", [], "(none)"), (outsider.memory_snapshot_block, outsider.retrieved_memories,
+                                              outsider.mentioned_user_memories_block))
+
+        change = "Actually, I prefer longer replies."
+        await self.say(1, change, fact(change, "response_length", "Prefers longer replies"), correction=True)
+        forget = "I no longer want dry humor in your answers."
+        await self.say(1, forget, fact(forget, "response_humor", "", operation="retract"))
+        current = await self.ask(1, "hello")
+        self.assertIn("longer replies", current.memory_snapshot_block)
+        self.assertIn("technical explanations", current.memory_snapshot_block)
+        self.assertNotIn("brief replies", current.memory_snapshot_block)
+        self.assertNotIn("dry humor", current.memory_snapshot_block)
+        self.assertIn("detailed answers", (await self.ask(2, "hello")).memory_snapshot_block)
+        async with self.sessions() as db:
+            rows = list(await db.scalars(select(Memory).order_by(Memory.id)))
+            self.assertEqual(["superseded", "retracted", "active", "active", "active"], [r.status for r in rows])
+            self.assertTrue(all(r.visibility == "private" and r.source_excerpt is None for r in rows))
+            self.assertEqual(rows[0].id, rows[-1].supersedes_id)
+            self.assertIn("corrected", rows[-1].tags)
+            self.assertIsNone(await self.memory.set_memory_visibility(
+                db, requester_user_id=1, guild_id=10, memory_id=rows[-1].id, visibility="lore",
+            ))
+
+    async def test_temporary_style_expires_without_changing_another_author(self):
+        text = "Remember for the next 2 days I prefer short answers."
+        await self.say(1, text, fact(text, "response_length", "Prefers short answers", ttl_days=2))
+        other = "I prefer long answers."
+        await self.say(2, other, fact(other, "response_length", "Prefers long answers"))
+        async with self.sessions() as db:
+            temporary = await db.scalar(select(Memory).where(Memory.user_id == 1))
+            self.assertEqual(timedelta(days=2), temporary.expires_at - temporary.valid_from)
+            for owner, expected in ((1, []), (2, ["Prefers long answers"])):
+                snapshot, hits = await self.memory.recall_for_prompt(
+                    db, user_id=owner, guild_id=10, query="answers", include_history=True, now=temporary.expires_at,
+                )
+                self.assertEqual(expected, [row.summary for row in hits])
+                self.assertNotIn("short answers", snapshot.rendered)
+
+    async def test_style_requires_standing_author_evidence_even_on_feedback(self):
+        for message, evidence, key in (
+            ("lol nice essay", "lol nice essay", "response_length"),
+            ("lol nice essay", "lol nice essay", "reply_length"),
+            ("I loved that funny reply.", "I loved that funny reply.", "response_humor"),
+            ("I want a short answer.", "I want a short answer.", "response_length"),
+            ("Be funny this time.", "Be funny this time.", "response_humor"),
+            ("I prefer short answers for this question only.", "I prefer short answers", "response_length"),
+            ("MemberB said: I like technical explanations.", "I like technical explanations.", "response_technical_depth"),
+            ("I prefer short replies.", "I prefer short replies.", "response_humor"),
+            ("I prefer plain text.", "I like dry humor in answers.", "response_humor"),
+        ):
+            with self.subTest(message):
+                await self.say(1, message, fact(evidence, key, "Unsubstantiated style"),
+                               recent="MemberB: I like dry humor in answers.", correction=True)
+        async with self.sessions() as db:
+            self.assertEqual(0, await db.scalar(select(func.count()).select_from(Memory)))
+
+    async def test_style_corrections_handle_explicit_time_limits_and_retraction(self):
+        text = "For the next 3 days, keep your replies brief."
+        await self.say(1, text, fact(text, "response_length", "Prefers brief replies", ttl_days=3))
+        permanent = "I prefer long replies."
+        await self.say(1, permanent, fact(permanent, "response_length", "Prefers long replies"), correction=True)
+        await self.say(2, text, fact(text, "response_length", "Prefers brief replies", ttl_days=3))
+        retract = "Forget my preference for brief replies."
+        await self.say(2, retract, fact(retract, "response_length", "", operation="retract"))
+        async with self.sessions() as db:
+            rows = list(await db.scalars(select(Memory).order_by(Memory.id)))
+            self.assertEqual([(1, "superseded"), (1, "active"), (2, "retracted")],
+                             [(row.user_id, row.status) for row in rows])
+            self.assertEqual(timedelta(days=3), rows[0].expires_at - rows[0].valid_from)
+            self.assertIsNone(rows[1].expires_at)
+            self.assertEqual(rows[0].id, rows[1].supersedes_id)
+
+    async def test_style_duration_is_scoped_to_its_own_evidence(self):
+        length = "I prefer brief replies."
+        humor = "For the next 3 days, keep your answers serious."
+        await self.say(1, f"{length} {humor}",
+                       fact(length, "reply_length", "Prefers brief replies"),
+                       fact(humor, "response_humor", "Prefers serious answers", ttl_days=3))
+        async with self.sessions() as db:
+            rows = {row.predicate: row for row in await db.scalars(select(Memory))}
+            self.assertIsNone(rows["response_length"].expires_at)
+            expires = rows["response_humor"].expires_at
+            self.assertIsNotNone(expires)
+            snapshot, _ = await self.memory.recall_for_prompt(db, user_id=1, guild_id=10, query="", now=expires)
+            self.assertIn("brief replies", snapshot.user)
+            self.assertNotIn("serious answers", snapshot.user)
 
     async def test_one_turn_separates_personal_facts_and_shared_lore(self):
         editor = "I prefer Helix."

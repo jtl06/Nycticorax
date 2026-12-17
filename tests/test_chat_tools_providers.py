@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
@@ -336,7 +337,8 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         execution = await executor.execute(
             tool_name=GET_CHANNEL_CONTEXT_TOOL_NAME,
             arguments='{"mode":"raw","multiplier":1}',
-            scope=RequestScope(user_id=1, guild_id=1, channel_id=123, source_message_id=99),
+            scope=RequestScope(user_id=1, guild_id=1, channel_id=123, source_message_id=99,
+                               context_message_ids=frozenset({6, 7})),
         )
 
         self.assertIn("Older Discord channel context (raw", execution.content)
@@ -348,6 +350,40 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution.metrics["channel_context_mode"], "raw")
         self.assertEqual(execution.metrics["channel_context_status"], "ok")
         self.assertEqual(execution.metrics["channel_context_expand"], "no")
+
+    async def test_focused_history_is_attributed_bounded_and_skips_model_summary(self):
+        speaker = SimpleNamespace(display_name="Member A", name="pilot", id=8)
+        other = SimpleNamespace(display_name="Member B", id=9)
+        messages = [
+            SimpleNamespace(id=i, content=text, attachments=[], author=author)
+            for i, (author, text) in enumerate([
+                (speaker, "blue lantern meetup at 7"), (other, "blue lantern meetup at 9"),
+                *[(speaker, "lantern") for _ in range(12)], (speaker, "unrelated"),
+            ])
+        ]
+        channel = _FakeHistoryChannel(messages, SimpleNamespace(id=99))
+        llm = SimpleNamespace(complete_chat=AsyncMock())
+        executor = offline_executor(
+            settings=SimpleNamespace(channel_context_limit=2), bot=SimpleNamespace(get_channel=lambda _: channel),
+            llm_client=llm,
+        )
+        scope = RequestScope(user_id=1, guild_id=1, channel_id=123, source_message_id=99)
+        for name in ("member a", "@Pilot", "<@!8>"):
+            result = await executor.execute(
+                tool_name=GET_CHANNEL_CONTEXT_TOOL_NAME,
+                arguments=json.dumps({"mode": "search", "speaker": name, "query": "Blue Lantern"}), scope=scope,
+            )
+            self.assertIn("Older Discord channel context (search", result.content)
+            self.assertIn("Member A: blue lantern meetup at 7", result.content)
+            self.assertNotIn("at 9", result.content)
+            self.assertNotIn("unrelated", result.content)
+            self.assertEqual(10, result.content.count("Member A:"))
+        miss = await executor.execute(
+            tool_name=GET_CHANNEL_CONTEXT_TOOL_NAME, arguments='{"mode":"search","query":"missing"}', scope=scope,
+        )
+        self.assertEqual(ToolStatus.EMPTY, miss.status)
+        self.assertIn("bounded", miss.content)
+        llm.complete_chat.assert_not_called()
 
     async def test_url_extract_reports_tavily_failure_without_secondary_fallback(self) -> None:
         from nycti.tavily.models import TavilyHTTPError

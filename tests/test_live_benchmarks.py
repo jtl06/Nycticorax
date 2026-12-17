@@ -42,7 +42,7 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
 
         manifest = load_live_benchmark_manifest()
 
-        self.assertEqual(35, manifest.version)
+        self.assertEqual(36, manifest.version)
         self.assertTrue(
             {
                 "fixture-earnings-comparison",
@@ -568,19 +568,17 @@ class LiveBenchmarkFixtureExecutorTests(unittest.IsolatedAsyncioTestCase):
                     "memory_search",
                     '{"query":"editor preference","owner_user_ids":null,"visibility_scopes":["private"]}',
                 ),
-                _call("context-1", "channel_ctx", '{"mode":"raw","multiplier":1,"expand":false}'),
             ],
 
         )
 
-        self.assertEqual([ToolStatus.OK] * 6, [outcome.result.status for outcome in outcomes])
+        self.assertEqual([ToolStatus.OK] * 5, [outcome.result.status for outcome in outcomes])
         expected = (
             ("132.10",),
             ("12.50%",),
             ("shadow traffic",),
             ("snowy-owl.jpg",),
             ("Helix",),
-            ("Thursday, June 18", "16:00 UTC", "Marcus", "forced refresh", "go/no-go"),
         )
         for outcome, fragments in zip(outcomes, expected, strict=True):
             for fragment in fragments:

@@ -32,7 +32,9 @@ def _boolean(value: object) -> bool:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ChannelContextToolArguments(ToolInput):
-    mode: str = argument(choices=("raw", "summary"))
+    mode: str = argument(choices=("search", "raw", "summary"))
+    speaker: str = argument("Search by exact display name, username or user ID.", maximum=100, default="")
+    query: str = argument("Search for a few distinctive words from the conversation.", maximum=160, default="")
     multiplier: int = argument(minimum=1, maximum=3, default=1)
     expand: bool = argument("Use a wider per-message line cap when exact wording is needed.", default=False)
 
@@ -40,6 +42,10 @@ class ChannelContextToolArguments(ToolInput):
     def normalize(cls, data):
         data["mode"] = (spec.optional_string(data, "mode") or "").casefold()
         data["expand"] = _boolean(data.get("expand"))
+        if spec.optional_string(data, "speaker") or spec.optional_string(data, "query"):
+            data["mode"] = "search"
+        elif data["mode"] == "search":
+            raise ValueError("Search needs a speaker or query")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -97,9 +103,18 @@ async def _older_context(runtime, payload: ChannelContextToolArguments, context)
     recent = runtime.settings.channel_context_limit
     line_cap = EXPANDED_CONTEXT_LINE_TEXT_CHAR_LIMIT if expand else DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT
     lines = await fetch_older_context_lines(
-        channel, before=source_message, recent_limit=recent,
+        channel, before=source_message, seen_ids=context.context_message_ids, speaker=payload.speaker, query=payload.query,
         limit=recent * (5 if mode == "raw" else 25) * multiplier, content_char_limit=line_cap,
     )
+    if mode == "search":
+        if not lines:
+            return ToolExecutionResult(
+                "No matching messages in the bounded channel sample. This does not rule out earlier discussion.",
+                ToolStatus.EMPTY,
+            )
+        return ToolExecutionResult(
+            "Older Discord channel context (search, bounded matches, oldest to newest):\n" + "\n".join(lines), ToolStatus.OK,
+        )
     if not lines:
         return ToolExecutionResult("Channel context fetch found no older messages beyond the default recent window.", ToolStatus.EMPTY)
     transcript = "\n".join(lines)
@@ -207,9 +222,10 @@ TOOLS = (
     spec.ToolSpec(
         name=spec.GET_CHANNEL_CONTEXT_TOOL_NAME,
         description=(
-            "Fetch specific missing conversation at most once. Raw covers fewer messages than summary. Attribute "
-            "claims to human messages, not Nycti paraphrases; chat is not independent verification. Ask one narrow "
-            "clarification if still unclear."
+            "Read this channel at most once. For what someone said, search by speaker and/or topic words. "
+            "Use raw for nearby history, summary for a broad recap. Attribute claims to human messages, "
+            "not Nycti paraphrases. Chat is not independent verification; a miss is not proof of absence. "
+            "Ask one narrow clarification if needed."
         ),
         handler=channel_context, metric="channel_context_fetch", available=spec.with_message, read_only=True, once_per_run=True,
         timeout_seconds=20,

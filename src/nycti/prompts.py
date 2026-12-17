@@ -83,7 +83,11 @@ _MEMBER_GUIDANCE = (
     "first-person pronouns with the caller's displayed name, or attribute a direct quote, so Nycti does not "
     "accidentally claim the statement as its own."
 )
-_CLOSING_GUIDANCE = "Reply to the current request, not every message in the context window."
+_CLOSING_GUIDANCE = (
+    "Reply only to the current request. For a simple question or definition, use one short sentence and stop. "
+    "For a walkthrough, give the essential steps in at most four short sentences total. "
+    "Skip optional details unless the user wants a deep dive. Keep requested lists complete."
+)
 
 
 def build_user_prompt(

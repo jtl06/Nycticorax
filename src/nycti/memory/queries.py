@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from nycti.db.models import Memory, UserSettings
-from nycti.memory.filtering import PERSONAL_TICKER, contains_sensitive_pattern, tokenize
+from nycti.memory.filtering import PERSONAL_TICKER, RESPONSE_STYLE, contains_sensitive_pattern, tokenize
 from nycti.memory.lifecycle import (
     HISTORY_STATUSES,
     MemoryKind,
@@ -61,15 +61,21 @@ async def write_targets(
     """Newest active key and possible same-summary twin, scoped to one author even for lore."""
     key = and_(Memory.subject_key == incoming.subject_key, Memory.predicate == incoming.predicate)
     summary = incoming.summary.lower()
+    # Each style dimension has one current value, even across temporary and durable edits.
+    if incoming.predicate in RESPONSE_STYLE:
+        match = and_(key, Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.WORKING]))
+    else:
+        match = and_(Memory.memory_kind == incoming.memory_kind,
+                     key if retract else or_(key, func.lower(Memory.summary) == summary))
     stmt = select(Memory).where(
-        valid_at(now), Memory.user_id == incoming.user_id, Memory.memory_kind == incoming.memory_kind,
-        Memory.visibility == incoming.visibility, key if retract else or_(key, func.lower(Memory.summary) == summary),
+        valid_at(now), Memory.user_id == incoming.user_id, Memory.visibility == incoming.visibility, match,
     )
     if incoming.visibility != _PRIVATE:
         stmt = stmt.where(Memory.guild_id == incoming.guild_id)
     rows = (await session.scalars(stmt.order_by(Memory.updated_at.desc(), Memory.created_at.desc()))).all()
     current = next((r for r in rows if r.subject_key == incoming.subject_key and r.predicate == incoming.predicate), None)
-    twin = next((r for r in rows if not retract and r is not current and r.summary.lower() == summary), None)
+    twin = next((r for r in rows if not retract and r is not current
+                 and r.predicate not in RESPONSE_STYLE and r.summary.lower() == summary), None)
     return current, twin
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection
 from dataclasses import dataclass
 from functools import partial
@@ -27,10 +28,13 @@ from nycti_benchmarks.contracts import (
     LiveBenchmarkObserver,
     LiveBenchmarkSuiteResult,
 )
-from nycti_benchmarks.fixtures import LIVE_BENCHMARK_FIXTURE_TOOL_NAMES, build_live_benchmark_fixture_tool_runner
+from nycti_benchmarks.fixtures import (
+    FixtureHistory, LIVE_BENCHMARK_FIXTURE_TOOL_NAMES, build_live_benchmark_fixture_tool_runner,
+)
 from nycti_benchmarks.suite import load_live_benchmark_image_data_uri, run_live_benchmark_suite
 from nycti.timing import elapsed_ms
 from nycti.message_context import MessageContextCollector
+from nycti.market_report_images import render_receipt_images
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +43,7 @@ class LiveBenchmarkMessageContext:
     image_attachment_urls: tuple[str, ...] = ()
     image_context_lines: tuple[str, ...] = ()
     timing_metrics: dict[str, int] | None = None
+    history: FixtureHistory | None = None
 
 
 def build_isolated_benchmark_context(
@@ -82,7 +87,7 @@ def build_isolated_benchmark_context(
 async def run_agent_suite(
     agent: Agent, manifest: LiveBenchmarkManifest, *, mode: LiveBenchmarkMode | str,
     case_id: str | Collection[str] | None, repeats: int,
-    on_attempt: LiveBenchmarkObserver | None = None,
+    on_attempt: LiveBenchmarkObserver | None = None, evidence_mode: EvidenceMode = EvidenceMode.CITED,
 ) -> LiveBenchmarkSuiteResult:
     """Discord and the CLI use the same capability check before paying for a turn."""
     def available(case: LiveBenchmarkCase) -> frozenset[str]:
@@ -92,7 +97,7 @@ async def run_agent_suite(
         return agent.tools.available_tool_names(scope)
 
     return await run_live_benchmark_suite(
-        execute_case=partial(execute_benchmark_case, agent, manifest),
+        execute_case=partial(execute_benchmark_case, agent, manifest, evidence_mode=evidence_mode),
         manifest=manifest, mode=mode, case_id=case_id, repeats=repeats,
         on_attempt=on_attempt, available_tools=available,
     )
@@ -128,7 +133,7 @@ async def execute_benchmark_case(
     runner = None
     if case.mode == LiveBenchmarkMode.FIXTURES:
         runner = build_live_benchmark_fixture_tool_runner(
-            case.tool_fixtures, market_watchlist_symbols=prepared.market_watchlist_symbols,
+            case.tool_fixtures, market_watchlist_symbols=prepared.market_watchlist_symbols, history=message_context.history,
         )
     reply = await agent.respond(ReplayRequest(
         prompt=case.prompt, actor=case.discord.requester, prepared=prepared, tools=runner,
@@ -137,9 +142,16 @@ async def execute_benchmark_case(
     ))
     timings = message_context.timing_metrics or {}
     combined_metrics = {**timings, **(reply.metrics or {})}
+    combined_metrics["benchmark_evidence_mode"] = evidence_mode.value
     combined_metrics["context_fetch_ms"] = timings.get("ctx_discord_ms", 0)
+    channel_content = None
+    if case.scenario_id and any(receipt.display == "image" for receipt in reply.reports):
+        rendered = await asyncio.to_thread(render_receipt_images, reply.answer, reply.receipts)
+        if rendered.images:
+            combined_metrics["benchmark_chart_count"] = len(rendered.images)
+            channel_content = rendered.text or f"[{len(rendered.images)} attachment(s)]"
     combined_metrics["end_to_end_ms"] = elapsed_ms(case_started_at)
-    return LiveBenchmarkExecution(answer=reply.text, metrics=combined_metrics)
+    return LiveBenchmarkExecution(answer=reply.text, metrics=combined_metrics, channel_content=channel_content)
 
 
 async def build_live_benchmark_message_context(
@@ -204,7 +216,7 @@ async def build_live_benchmark_message_context(
             cached_message=reply_chain[0],
         )
 
-    channel.set_messages([*recent, *reply_chain])
+    channel.set_messages([*recent, *reply_chain, current])
     fake_bot = _SyntheticBot(channel=channel, user=author("Nycti"))
     from nycti.feedback import ResponseDiagnosticSnapshot
     from nycti.market_receipts import RECEIPTS_KEY
@@ -220,17 +232,16 @@ async def build_live_benchmark_message_context(
     # Only the adapter crosses from synthetic Discord objects to the real collector.
     collector = MessageContextCollector(bot=cast("discord.Client", fake_bot), channel_context_limit=channel_context_limit)
     timings: dict[str, int] = {}
-    context_lines, image_urls, image_context_lines, _members = (
-        await collector.build_message_context_with_members(
-            cast("discord.Message", current),
-            timing_metrics=timings,
-        )
-    )
+    assembled = await collector.collect(cast("discord.Message", current), timing_metrics=timings)
     return LiveBenchmarkMessageContext(
-        context_lines=tuple(context_lines),
-        image_attachment_urls=tuple(image_urls),
-        image_context_lines=tuple(image_context_lines),
+        context_lines=tuple(assembled.lines),
+        image_attachment_urls=tuple(assembled.image_urls),
+        image_context_lines=tuple(assembled.image_lines),
         timing_metrics=timings,
+        history=FixtureHistory(fake_bot, RequestScope(
+            guild_id=guild.id, channel_id=channel.id, source_message_id=current.id, user_id=current_author.id,
+            context_message_ids=assembled.message_ids,
+        ), channel_context_limit),
     )
 
 

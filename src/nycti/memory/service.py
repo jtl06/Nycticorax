@@ -14,6 +14,7 @@ from nycti.db.models import Memory
 from nycti.llm.types import EmbeddingResult, MemoryModel
 from nycti.memory.consolidation import MemoryConsolidator
 from nycti.memory.extractor import MemoryCandidate, MemoryExtractor
+from nycti.memory.filtering import RESPONSE_STYLE
 from nycti.memory.lifecycle import (
     MAX_RELATED_ENTITIES,
     MemoryKind,
@@ -222,8 +223,8 @@ class MemoryService(MemoryPreferences):
             return None
         if memory.visibility == target:
             return memory
-        if memory.memory_kind == MemoryKind.SUMMARY:
-            return None  # A derived private overview is not independently shareable.
+        if memory.memory_kind == MemoryKind.SUMMARY or (memory.predicate in RESPONSE_STYLE and target is not _PRIVATE):
+            return None  # Overviews and personal reply settings are private.
         await invalidate_derivatives(session, memory, _now())
         memory.visibility = target.value
         if target is MemoryVisibility.LORE:
@@ -292,6 +293,8 @@ class MemoryService(MemoryPreferences):
 
 
 def _same_value(current: Memory, incoming: Memory) -> bool:
+    if current.memory_kind != incoming.memory_kind:
+        return False
     old = (current.object_text or current.summary).casefold().split()
     return bool(old and old == (incoming.object_text or incoming.summary).casefold().split())
 

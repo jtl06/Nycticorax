@@ -156,6 +156,7 @@ def format_live_benchmark_batch_report(
         f"- Batch: `{result.batch_id}`",
         f"- Manifest version: `{result.manifest_version}`",
         f"- Mode: `{result.mode.value}`",
+        f"- Evidence: `{result.evidence_mode}`",
         f"- Started: `{result.started_at.isoformat()}`",
         f"- Runtime: `{result.latency_ms / 1000:.1f}s`",
         f"- Pass rate: `{aggregate.pass_count}/{aggregate.attempt_count}` ({aggregate.pass_rate:.1%})",

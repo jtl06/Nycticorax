@@ -1,7 +1,7 @@
 """Read-only follow-ups bound to the delivered message. Only successful refreshes are shared."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import logging
 import time
@@ -13,15 +13,18 @@ import discord
 from nycti.request_control import RequestCancelled
 from nycti.agent import AgentRequest
 from nycti.chat.contracts import AgentReply
-from nycti.chat.tool_io import RequestScope
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tools.registry import PUBLIC_SOURCE_TOOL_NAMES
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
 from nycti.chat.tools.stock_workflows import MarketReportArguments
 from nycti.discord.common import is_configured_guild
-from nycti.discord.reply_delivery import send_interaction_reply_chunks
+from nycti.discord.reply_delivery import send_interaction_reply_chunks, send_message_reply_chunks
 from nycti.feedback import report_message
+from nycti.feedback_store import ResponseDiagnosticSnapshot
 from nycti.llm.tool_calls import LLMToolCall
-from nycti.market_receipts import RECEIPTS_KEY, report_request
+from nycti.market_receipts import RECEIPTS_KEY, receipt_payload, serialize_receipts
+from nycti.market_models import finite_number
+from nycti.market_reports import MarketReceipt
 from nycti.usage import record_standalone_event, tool_event
 
 if TYPE_CHECKING:
@@ -30,14 +33,26 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 LABELS = {"refresh": "Refresh", "performance": "Performance", "drawdown": "Drawdown",
           "sources": "Sources", "research": "Dig deeper", "summary": "Summarize",
-          "retry": "Retry", "report": "Report"}
+          "retry": "Retry", "report": "Report", "expand": "Expand", "why": "Why?"}
 _READS = READ_ONLY_TOOL_NAMES - {"channel_ctx", "memory_search"}
 _MARKET_ACTIONS = ("refresh", "performance", "drawdown")
 
 
-@dataclass(frozen=True, slots=True)
-class _SharedRefresh:
-    text: str
+def _movers(report: dict, symbols: tuple[str, ...]) -> str:
+    """Only public, measured moves within this report. No saved profile or prior request."""
+    rows = report.get("rows")
+    if report.get("view") != "quotes" or not isinstance(rows, list):
+        return ""
+    movers = [
+        row for row in rows if isinstance(row, dict) and row.get("symbol") in symbols
+        and finite_number(row.get("price")) and row["price"] > 0
+        and finite_number(row.get("percent")) and abs(row["percent"]) >= 0.005
+    ]
+    ranked = sorted(movers, key=lambda row: -abs(row["percent"]))[:2]
+    return "\n".join(
+        f"{row['symbol']} {row['percent']:+.2f}% {row.get('basis', '')} "
+        f"({row.get('session', '')}, {row.get('timestamp', '')})" for row in ranked
+    )
 
 
 def _actions(
@@ -54,41 +69,54 @@ def _actions(
             actions["research"] = ""
         if len(text) >= 600:
             actions["summary"] = ""
+        elif len(text.strip()) >= 60 and tools <= _READS:
+            actions["expand"] = ""
         return actions
 
     # Never reconstruct a missing basket from the clicking member's personal settings.
     if not isinstance(reports, list) or len(reports) != 1 or not isinstance(reports[0], dict):
         return {}
     report = reports[0]
+    movers = ""
     for action in _MARKET_ACTIONS:
         payload = {
             "symbols": report.get("requested_symbols"),
             "session": report.get("requested_session") if action == "refresh" else "latest",
             "view": report.get("view", "quotes") if action == "refresh" else action,
-            "period": report.get("period") or "1mo", "display": "text", "finish": True,
+            "period": report.get("period") or "1mo", "finish": True,
+            "display": report.get("display", "image") if action == "refresh" else "text",
         }
         parsed = MarketReportArguments.from_payload(payload)
         if parsed and parsed.symbols:
             actions[action] = json.dumps(payload)
+            if action == "refresh":
+                movers = _movers(report, parsed.symbols)
+    if "refresh" in actions and movers:
+        actions["why"] = movers
     return actions
 
 
 def reply_actions(reply: AgentReply) -> dict[str, str]:
     return _actions(reply.status, reply.text, reply.successful_tools, reply.sources,
-                    [report_request(r) for r in reply.reports] or None)
+                    [receipt_payload(r) for r in reply.reports] or None)
+
+
+def _reports(metrics: dict) -> list | None:
+    if RECEIPTS_KEY not in metrics:
+        return None
+    try:
+        reports = json.loads(metrics[RECEIPTS_KEY])
+        return reports if isinstance(reports, list) else []
+    except (ValueError, TypeError):
+        return []
 
 
 def snapshot_actions(snapshot) -> dict[str, str]:
     metrics = snapshot.metrics
-    reports = None
-    if RECEIPTS_KEY in metrics:
-        try:
-            reports = json.loads(metrics[RECEIPTS_KEY]) or []
-        except (ValueError, TypeError):
-            reports = []
+    reports = _reports(metrics)
     return _actions(
         metrics.get("agent_final_status"), getattr(snapshot, "reply_text", ""),
-        frozenset(str(metrics.get("agent_successful_tool_sequence", "")).split(", ")),
+        frozenset(str(metrics.get("agent_successful_tool_sequence", "")).split(", ")) - {"", "(none)"},
         str(metrics.get("_reply_sources", "")).splitlines(), reports,
     )
 
@@ -126,16 +154,34 @@ async def handle_click(action: str, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         result = await _dispatch(bot, interaction, action)
+        if isinstance(result, MarketReceipt):
+            await _share_refresh(bot, interaction, message, result)
+            return
     except Exception:
         LOGGER.exception("Reply action %s failed for message %s", action, message.id)
         result = "I couldn't finish that follow-up. Please try again."
-    if isinstance(result, _SharedRefresh):
-        await send_interaction_reply_chunks(interaction, result.text, ephemeral=False)
-    else:
-        await send_interaction_reply_chunks(interaction, result, ephemeral=True)
+    await send_interaction_reply_chunks(interaction, result, ephemeral=True)
 
 
-async def _dispatch(bot, interaction, action: str) -> str | _SharedRefresh:
+async def _share_refresh(bot, interaction, message, receipt: MarketReceipt) -> None:
+    metrics: dict[str, int | str] = {
+        RECEIPTS_KEY: serialize_receipts((receipt,)), "agent_final_status": "success",
+        "agent_successful_tool_sequence": "market_report",
+    }
+    # A fresh public message gets its own receipt, never the previous member's request or diagnostics.
+    snapshot = ResponseDiagnosticSnapshot(
+        captured_at=datetime.now(timezone.utc), guild_id=interaction.guild_id, channel_id=interaction.channel_id,
+        source_message_id=interaction.id, source_message_url=message.jump_url, source_user_id=interaction.user.id,
+        prompt="Refresh", context_lines=(), image_context_lines=(), reply_text=receipt.text, metrics=metrics,
+    )
+    delivery = await send_message_reply_chunks(
+        bot, message, "", receipts=(receipt,), view=reply_view(snapshot_actions(snapshot)),
+    )
+    if delivery.complete:
+        await bot.diagnostics.remember(snapshot, [sent.id for sent in delivery.messages])
+
+
+async def _dispatch(bot, interaction, action: str) -> str | MarketReceipt:
     snapshot = await bot.diagnostics.lookup(
         guild_id=interaction.guild_id, channel_id=interaction.channel_id, reference_message_id=interaction.message.id,
     )
@@ -170,7 +216,7 @@ async def _dispatch(bot, interaction, action: str) -> str | _SharedRefresh:
         return "Cancelled."
 
 
-async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) -> str | _SharedRefresh | None:
+async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) -> str | MarketReceipt | None:
     user = interaction.user
     scope = dict(guild_id=interaction.guild_id, channel_id=interaction.channel_id,
                  user_id=user.id, source_message_id=interaction.id)
@@ -185,14 +231,19 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
             bot.database, tool_event, tool_name="market_report", status=outcome.result.status, latency_ms=outcome.latency_ms,
             guild_id=interaction.guild_id, channel_id=interaction.channel_id, user_id=user.id,
         )
-        if not outcome.result.direct_reply:
+        receipt = outcome.result.receipt
+        if outcome.result.status != ToolStatus.OK or not isinstance(receipt, MarketReceipt):
             LOGGER.warning("Market follow-up unavailable action=%s status=%s latency_ms=%s",
                            action, outcome.result.status, outcome.latency_ms)
             return None
-        return _SharedRefresh(outcome.result.direct_reply) if action == "refresh" else outcome.result.direct_reply
+        if action == "refresh":
+            previous, = _reports(snapshot.metrics) or [{}]
+            return receipt.compared_to(previous)
+        return receipt.text
 
     prompt = snapshot.prompt
     context, images, labels = [], [], []
+    tools = _READS
     if action == "retry":
         # Rebuild linked context under today's permissions, never replay a diagnostic dump.
         try:
@@ -201,10 +252,19 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
             return "I can't read the original request anymore."
         if original.author.id != snapshot.source_user_id or original.edited_at:
             return "That request changed. Please ask again in chat."
-        context, images, labels = await bot._message_context_collector.build_message_context(original, requester=user)
-    elif action == "summary":
-        prompt = "Summarize your previous answer in one or two sentences. Keep its caveats."
+        assembled = await bot._message_context_collector.collect(original, requester=user)
+        context, images, labels = assembled.lines, assembled.image_urls, assembled.image_lines
+    elif action in {"summary", "expand"}:
+        prompt = ("Summarize your previous answer in one or two sentences. Keep its caveats." if action == "summary"
+                  else "Explain your previous answer a little further. Unpack the reasoning in a few sentences "
+                       "without adding unverified facts. Keep its caveats.")
         context = ["Nycti: " + snapshot.reply_text[:6000]]
+        tools = frozenset()
+    elif action == "why":
+        prompt = ("What explains these moves in the displayed report? Check news from that session. "
+                  "Give one short line per ticker; if no catalyst is verified, say so. Don't guess.")
+        context = ["Displayed market moves:\n" + arguments]
+        tools = frozenset({"quote", "web", "url_extract"}) & _READS
     elif action == "research":
         # Other members can expand the answer without recovering the original prompt.
         prompt = "Research your previous answer further. Verify the key claims and add new findings."
@@ -215,7 +275,8 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
         **scope, user_name=user.display_name, user_global_name=user.global_name or user.name,
         prompt=prompt, context_lines=context, include_memories=False,
         image_attachment_urls=images, image_context_lines=labels,
-        depth_override="deep" if action == "research" else None,
-        tool_allowlist=frozenset() if action == "summary" else _READS,
+        depth_override={"research": "deep", "why": "quick"}.get(action), tool_allowlist=tools,
     ))
+    if action == "why" and not answer.sources:
+        return "I couldn't verify a catalyst for the displayed moves."
     return bot._render_discord_emojis(answer.text, interaction.guild)

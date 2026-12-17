@@ -83,14 +83,18 @@ class ResponseDiagnostics:
                 prompt=request.prompt, context_lines=tuple(request.context_lines),
                 image_context_lines=tuple(request.image_context_lines), reply_text=reply.text, metrics=dict(reply.metrics),
             )
-            self.record(snapshot, bot_message_ids=delivered_ids)
-            await persist_response_diagnostic_snapshot(database, snapshot=snapshot, enabled=self.persist_snapshots)
+            await self.remember(snapshot, delivered_ids)
         try:
             async with database.session() as session:
                 await record_message_debug_stats(session, metrics=reply.metrics, **ids)
                 await session.commit()
         except Exception:
             LOGGER.warning("Failed to record message debug timing stats.", exc_info=True)
+
+    async def remember(self, snapshot: ResponseDiagnosticSnapshot, delivered_ids: list[int]) -> None:
+        self.record(snapshot, bot_message_ids=delivered_ids)
+        if self.database is not None:
+            await persist_response_diagnostic_snapshot(self.database, snapshot=snapshot, enabled=self.persist_snapshots)
 
     def record(self, snapshot: ResponseDiagnosticSnapshot, *, bot_message_ids: list[int]) -> None:
         snapshot.bot_message_ids = tuple(dict.fromkeys(bot_message_ids))

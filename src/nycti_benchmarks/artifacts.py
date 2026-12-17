@@ -61,6 +61,7 @@ def _write_raw_traces(path: Path, result: LiveBenchmarkSuiteResult, revision: st
                 "synthetic_discord": asdict(attempt.case.discord),
                 "image_fixture": attempt.case.image_fixture,
                 "answer": execution.answer if execution is not None else "",
+                "channel_content": execution.channel_content if execution is not None else None,
                 "evaluation_reason": attempt.evaluation.reason,
                 "checks": [asdict(check) for check in attempt.evaluation.checks],
                 "metrics": metrics,

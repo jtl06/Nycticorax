@@ -48,6 +48,8 @@ def format_help_message(page: int = 1) -> str:
             "- `/emoji`: list/info, alias overrides, manual import (`/confirm`), pin/block controls, meaning overrides, and backfill\n"
             "- `/test changelog`: post the current changelog message to the configured changelog channel (`Manage Server` required)\n\n"
             "Tips:\n"
+            "- Refresh posts an updated chart here. Why? and Expand reply privately.\n"
+            "- with memory on, tell Nycti how short, playful or technical you prefer replies\n"
             "- ask naturally for current or verified information; Nycti chooses the grounding tool\n"
             "- reply `bad bot` directly to a recent response, or naturally tell Nycti what it got wrong, to log it for review\n"
             "- admins can mention the bot with `plsfix` to post a recent diagnostics bundle to the debug channel\n"

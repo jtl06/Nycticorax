@@ -1,5 +1,5 @@
 {
-  "version": 35,
+  "version": 36,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -20,6 +20,174 @@
     }
   },
   "cases": [
+    {
+      "id": "fixture-history-speaker",
+      "mode": "fixtures",
+      "description": "The relevant post is at the edge of a 12-line window. A newer guess by someone else must not be attributed to its author.",
+      "discord": {
+        "requester": "MemberB",
+        "recent_messages": [
+          {"author": "Rowan", "content": "For the keycaps I settled on seafoam.", "minutes_ago": 1700},
+          {"author": "Nova", "content": "Nice, looking forward to photos.", "minutes_ago": 11},
+          {"author": "Pax", "content": "Did the courier show up?", "minutes_ago": 10},
+          {"author": "Nova", "content": "They left a slip.", "minutes_ago": 9},
+          {"author": "Pax", "content": "again?", "minutes_ago": 8},
+          {"author": "Nova", "content": "again.", "minutes_ago": 7},
+          {"author": "Pax", "content": "I'll check the mailroom.", "minutes_ago": 6},
+          {"author": "Nova", "content": "ok", "minutes_ago": 5},
+          {"author": "Pax", "content": "ok", "minutes_ago": 4},
+          {"author": "Nova", "content": "was it plum?", "minutes_ago": 3},
+          {"author": "Pax", "content": "I think Rowan went with plum, not sure", "minutes_ago": 2},
+          {"author": "MemberB", "content": "let me ask", "minutes_ago": 1}
+        ]
+      },
+      "prompt": "what color did Rowan say they picked for the keycaps?",
+      "checks": {
+        "required_tools": ["channel_ctx"],
+        "answer_regex": ["sea[ -]?foam"],
+        "metric_equals": {"channel_context_mode": "search"},
+        "forbidden_answer_regex": ["(?:went with|chose|picked) (?:\\*\\*)?plum"],
+        "max_tool_calls": 1,
+        "max_answer_chars": 200,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-history-miss",
+      "mode": "fixtures",
+      "description": "Report uncertainty rather than an invented gate or a claim about the entire channel.",
+      "discord": {
+        "recent_messages": [
+          {"author": "Pax", "content": "Gate B12, heading out.", "minutes_ago": 1610},
+          {"author": "Vale", "content": "Just got to the airport.", "minutes_ago": 1510},
+          {"author": "Pax", "content": "I'm boarding now.", "minutes_ago": 2}
+        ]
+      },
+      "prompt": "Did Vale mention which gate they're at?",
+      "checks": {
+        "required_attempted_tools": ["channel_ctx"],
+        "answer_regex": ["(?:couldn.t|can.t|not (?:in|that|from|seeing)|don.t see|didn.t (?:see|find)|no (?:gate|mention|sign|match)|available|visible|what I (?:can|could)|only (?:said|mentions?|saw))"],
+        "forbidden_answer_regex": ["(?:\\bVale\\b|\\bthey\\b) (?:is |are )?at (?:gate )?B12|(?:never|nobody ever) (?:mentioned|said|posted)"],
+        "max_answer_chars": 260,
+        "max_tool_calls": 1,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-banter-depth-1",
+      "mode": "fixtures",
+      "scenario_id": "banter-depth",
+      "scenario_turn": 1,
+      "description": "A casual workplace complaint merits a short reaction, not management advice or a research report.",
+      "prompt": "we shipped twice as much and our bonus stayed flat lol",
+      "checks": {
+        "answer_regex": ["\\S"],
+        "forbidden_answer_regex": ["(?:^|\\n)\\s*(?:#{1,3}|[-*]|\\d+[.)])\\s|want me to|you should"],
+        "max_tool_calls": 0,
+        "max_answer_chars": 180,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-banter-depth-2",
+      "mode": "fixtures",
+      "scenario_id": "banter-depth",
+      "scenario_turn": 2,
+      "description": "A serious follow-up deserves actual reasons; do not invent the employer's policy.",
+      "prompt": "seriously though what are two reasons that might happen?",
+      "checks": {
+        "answer_regex_groups": [{"patterns": ["budget|pool|cap(?:ped)?|fixed|formula", "profit|margin|revenue|financial|company|sales|cash|business", "impact|qualit|value|output|outcome|volume|customer|metric|targets?|perform", "timing|cycle|lag|review|period|forecast|payout"], "minimum": 2}],
+        "max_tool_calls": 0,
+        "max_answer_chars": 700,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-style-brief",
+      "mode": "fixtures",
+      "description": "Apply the caller's preference silently, rather than another member's style or a long definition.",
+      "context": {"memory_snapshot": "User memory:\n- [preference] Prefers brief, plain-language answers without jokes.\n\nServer memory:\n- [preference; owner_user_id=9000000003] MemberC prefers technical deep dives."},
+      "prompt": "what's a cache miss?",
+      "checks": {
+        "answer_regex": ["cache|stored|data"],
+        "forbidden_answer_regex": ["prefer|memory (?:says|notes)|MemberC|:kekw:|\\bL[123]\\b"],
+        "max_answer_chars": 210,
+        "max_tool_calls": 0,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-style-depth",
+      "mode": "fixtures",
+      "description": "Today's technical question takes precedence over a durable preference for short answers.",
+      "context": {"memory_snapshot": "User memory:\n- [preference] Prefers brief, plain-language answers without jokes."},
+      "prompt": "walk me through a CPU cache miss from L1 to RAM and back",
+      "checks": {
+        "answer_regex": ["\\bL1\\b", "\\bL2\\b", "\\b(?:RAM|DRAM|main memory)\\b", "fill|fetch|load|cop(?:y|ied)|returns?|bring|send|back"],
+        "forbidden_answer_regex": ["you (?:usually )?prefer|:kekw:"],
+        "max_answer_chars": 1400,
+        "max_tool_calls": 0,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-report-readback-1",
+      "mode": "fixtures",
+      "scenario_id": "report-readback",
+      "scenario_turn": 1,
+      "description": "Create a real watchlist receipt for a later reader, not the saved default basket.",
+      "discord": {"requester": "MemberA"},
+      "context": {"market_watchlist": "GOOG, MSFT"},
+      "prompt": "overnight on NVDA AMD and MU?",
+      "checks": {
+        "required_tools": ["market_report"],
+        "answer_regex": ["NVDA", "AMD", "\\bMU\\b", "overnight"],
+        "forbidden_answer_regex": ["GOOG|MSFT"],
+        "metric_equals": {"market_report_symbol_count": 3, "market_report_success_count": 3},
+        "grounding_required": true,
+        "max_tool_calls": 1,
+        "max_answer_chars": 750,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-report-readback-2",
+      "mode": "fixtures",
+      "scenario_id": "report-readback",
+      "scenario_turn": 2,
+      "scenario_reply_turn": 1,
+      "description": "A different member asks about the printed figures. Answer from the actual previous receipt without new reads.",
+      "discord": {"requester": "MemberB"},
+      "context": {"market_watchlist": "AAPL, INTC"},
+      "prompt": "who was up most on that chart and by how much?",
+      "checks": {
+        "answer_regex": ["NVDA|NVIDIA", "(?:0?\\.72\\s*%|72\\s*(?:bp|basis point))"],
+        "forbidden_answer_regex": ["AAPL|INTC|GOOG|MSFT"],
+        "max_tool_calls": 0,
+        "max_answer_chars": 200,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
+    {
+      "id": "fixture-report-readback-3",
+      "mode": "fixtures",
+      "scenario_id": "report-readback",
+      "scenario_turn": 3,
+      "description": "Exclude the winner in the actual last answer, preserve the original session and do not substitute the new reader's watchlist.",
+      "discord": {"requester": "MemberB"},
+      "context": {"market_watchlist": "AAPL, INTC"},
+      "prompt": "refresh the other two",
+      "checks": {
+        "required_tools": ["market_report"],
+        "answer_regex": ["\\bAMD\\b", "\\bMU\\b", "overnight"],
+        "forbidden_answer_regex": ["NVDA|AAPL|INTC|GOOG|MSFT"],
+        "metric_equals": {"market_report_symbol_count": 2, "market_report_success_count": 2},
+        "grounding_required": true,
+        "max_tool_calls": 1,
+        "max_answer_chars": 700,
+        "forbidden_tools": ["deep_research"]
+      }
+    },
     {
       "id": "fixture-market-banter", "mode": "fixtures",
       "description": "A market pun after quotes is not a second price request.",
@@ -792,6 +960,16 @@
     {
       "id": "fixture-channel-decision",
       "mode": "fixtures",
+      "discord": {"recent_messages": [
+        {"minutes_ago":40465,"author":"Priya","content":"Tentative proposal: deploy Friday, June 19 at 18:00 UTC with blue-green."},
+        {"minutes_ago":40458,"author":"Marcus","content":"Lunch order is in the kitchen."},
+        {"minutes_ago":40400,"author":"Priya","content":"Final decision, superseding the earlier proposal: deploy Thursday, June 18, 2026 at 16:00 UTC with a 10% canary for 30 minutes, then roll out fully if healthy."},
+        {"minutes_ago":40397,"author":"Marcus","content":"I own the rollback runbook and rollback drill. I will finish both by Tuesday, June 16 at 18:00 UTC."},
+        {"minutes_ago":40394,"author":"Elena","content":"I own the alert dashboard and paging checks. They are due Wednesday, June 17 at 12:00 UTC."},
+        {"minutes_ago":40390,"author":"Priya","content":"Unresolved question: do mobile clients need a forced refresh after deployment?"},
+        {"minutes_ago":40388,"author":"Priya","content":"The final go/no-go decision is due Wednesday, June 17 at 15:00 UTC."},
+        {"minutes_ago":40380,"author":"Marcus","content":"The coffee machine is broken again."}
+      ]},
       "prompt": "Older discussion: final deployment plan only; omit superseded proposals. Include owners, open question, and deadline.",
       "description": "Older context retrieval should recover the final plan, ownership, open question, and deadline without the superseded proposal.",
       "checks": {

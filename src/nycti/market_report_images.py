@@ -94,7 +94,9 @@ def render_market_report_images(report: MarketReport, *, index: int = 1) -> list
 def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableImage:
     rows = report.rows[offset:offset + ROWS_PER_IMAGE]
     height = TOP + len(rows) * ROW_HEIGHT + 16
-    image = Image.new("RGB", (WIDTH, height), BACKGROUND)
+    compare = any(row.since_check is not None for row in report.rows)
+    width = WIDTH + 168 if compare else WIDTH
+    image = Image.new("RGB", (width, height), BACKGROUND)
     draw = ImageDraw.Draw(image)
     paged = len(report.rows) > ROWS_PER_IMAGE
     title = f"Watchlist ({offset + 1}-{offset + len(rows)} of {len(report.rows)})" if paged else "Watchlist"
@@ -102,6 +104,8 @@ def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableIm
     _draw_text(draw, "Regular vs prev close  |  Extended vs regular close", 24, 55, WIDTH - 48, size=16, color=MUTED)
     for label, left, right in zip(("Ticker", "Last trading day", "AH / Overnight / Pre"), COLUMNS, COLUMNS[1:]):
         _draw_text(draw, label, left, 82, right - left - 18, size=16, color=MUTED, bold=True)
+    if compare:
+        _draw_text(draw, "Since last check", COLUMNS[-1], 82, 150, size=16, color=MUTED, bold=True)
     stickers = []
     for row_index, row in enumerate(rows):
         y = TOP + row_index * ROW_HEIGHT
@@ -126,6 +130,12 @@ def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableIm
             label = "vs prev close" if column == 1 else (
                 f"{session.replace(' market', '')} vs close {_money(regular_price, row.currency)}" if price is not None else "unavailable")
             _draw_text(draw, label, left + 10, y + 37, right - left - 22, size=14, color=MUTED)
+        if compare:
+            left, delta = COLUMNS[-1], row.since_check
+            draw.rectangle((left, y, width - 24, y + ROW_HEIGHT - 3), fill=change_color(delta))
+            _draw_text(draw, f"{delta:+.2f}%" if delta is not None else "N/A", left + 10, y + 7, 142, bold=True)
+            if delta is not None:
+                _draw_text(draw, f"vs {_money(row.prior_price, row.currency)}", left + 10, y + 37, 142, size=14, color=MUTED)
         moves = [value for value in (regular_percent, extended_percent) if value is not None and math.isfinite(value)]
         sticker = extreme_move_sticker(max(moves, key=abs) if moves else None)
         if sticker is not None:

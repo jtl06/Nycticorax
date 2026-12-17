@@ -1,5 +1,5 @@
 """Render the same recorded market values for chat or source-rich model evidence."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 
 from nycti.market_models import SESSION_LABELS, MarketAnalysis, MarketReport, QuoteRow, finite_number
@@ -17,6 +17,26 @@ class MarketReceipt:
     @property
     def symbols(self) -> tuple[str, ...]:
         return tuple(row.symbol for row in self.report.rows)
+
+    def compared_to(self, previous: dict) -> "MarketReceipt":
+        """Compare like-for-like prints, never another user's watchlist or a different session."""
+        if not isinstance(self.report, MarketReport) or previous.get("view", "quotes") != "quotes":
+            return self
+        rows = previous.get("rows")
+        if not isinstance(rows, list):
+            return self
+        prior = {r["symbol"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("symbol"), str)}
+
+        def compare(row: QuoteRow) -> QuoteRow:
+            old = prior.get(row.symbol, {})
+            price = old.get("price")
+            if (not finite_number(price) or price <= 0 or not finite_number(row.price) or row.price <= 0
+                    or not row.currency or row.currency == "currency unknown" or row.currency != old.get("currency")
+                    or not row.session or row.session != old.get("session")):
+                return row
+            return replace(row, prior_price=price)
+
+        return replace(self, report=replace(self.report, rows=tuple(compare(r) for r in self.report.rows)))
 
     @cached_property
     def text(self) -> str:
@@ -41,7 +61,8 @@ def render_quote(row: QuoteRow, *, include_timestamps: bool = False) -> str:
     if row.currency == "USD":
         price = f"${row.price:,.2f}"
     session = DISPLAY_SESSIONS.get(row.session, row.session)
-    return f"- {direction} {row.symbol}: {price} | {change} | {session}"
+    delta = f" | {row.since_check:+.2f}% since last check" if row.since_check is not None else ""
+    return f"- {direction} {row.symbol}: {price} | {change} | {session}{delta}"
 
 
 def render_market_report(report: MarketReport | MarketAnalysis, *, include_timestamps: bool = False) -> str:

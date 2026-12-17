@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import typing
 
 from nycti.llm.payloads import parse_json_object_payload
@@ -18,25 +18,32 @@ from nycti.chat.tools.schemas import (
 )
 from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkToolFixture
 from nycti_benchmarks.fixture_tools import (
-    FixtureLedger, frozen_calc, frozen_channel_context, frozen_memory_search, frozen_runtime,
+    FixtureLedger, frozen_calc, frozen_memory_search, frozen_runtime,
 )
 
 if typing.TYPE_CHECKING:
     from nycti.chat.tools.executor import ChatToolExecutor
+    from nycti_benchmarks.discord_context import _SyntheticBot
 
 # Production handlers fed by frozen provider data.
 _PRODUCTION_TOOLS = frozenset({
     WEB_SEARCH_TOOL_NAME, EXTRACT_URL_TOOL_NAME, IMAGE_SEARCH_TOOL_NAME,
     YOUTUBE_TRANSCRIPT_TOOL_NAME, DEEP_RESEARCH_TOOL_NAME, STOCK_QUOTE_TOOL_NAME, PRICE_HISTORY_TOOL_NAME,
-    ANNUAL_PERFORMANCE_TOOL_NAME, MARKET_REPORT_TOOL_NAME,
+    ANNUAL_PERFORMANCE_TOOL_NAME, MARKET_REPORT_TOOL_NAME, GET_CHANNEL_CONTEXT_TOOL_NAME,
 })
-# Canned stand-ins where production needs the Python sandbox, the memory store or Discord history.
+# Canned stand-ins where production needs the Python sandbox, or the memory store.
 _CANNED_TOOLS: dict[str, Callable[..., ToolExecutionResult]] = {
     PYTHON_EXEC_TOOL_NAME: frozen_calc,
     MEMORY_SEARCH_TOOL_NAME: frozen_memory_search,
-    GET_CHANNEL_CONTEXT_TOOL_NAME: frozen_channel_context,
 }
 LIVE_BENCHMARK_FIXTURE_TOOL_NAMES = _PRODUCTION_TOOLS | frozenset(_CANNED_TOOLS)
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureHistory:
+    bot: _SyntheticBot
+    scope: RequestScope
+    limit: int
 
 
 class LiveBenchmarkFixtureExecutor:
@@ -44,7 +51,9 @@ class LiveBenchmarkFixtureExecutor:
 
     def __init__(
         self, fixtures: Sequence[LiveBenchmarkToolFixture] = (), *, market_watchlist_symbols: Sequence[str] = (),
+        history: FixtureHistory | None = None,
     ) -> None:
+        self.history = history
         self.market_watchlist_symbols = market_watchlist_symbols
         self._frozen = bool(fixtures)
         self._fixtures = list(fixtures)
@@ -79,6 +88,13 @@ class LiveBenchmarkFixtureExecutor:
             result = canned(payload, scope, ledger)
         else:
             runtime = frozen_runtime(ledger, self.market_snapshots)
+            if tool_name == GET_CHANNEL_CONTEXT_TOOL_NAME:
+                if self.history is None:
+                    return ToolExecutionResult("No earlier messages in the synthetic channel.", ToolStatus.EMPTY)
+                # Only the history handler gets a Discord scope, constructed from the synthetic channel.
+                runtime.bot = self.history.bot
+                runtime.settings.channel_context_limit = self.history.limit
+                scope = self.history.scope
             result = await spec.invoke(typing.cast("ChatToolExecutor", runtime), arguments, scope)
             if result.metrics.get("invalid_tool_arguments_count"):
                 result.metrics["live_benchmark_invalid_tool_arguments_count"] = 1
@@ -109,6 +125,8 @@ class LiveBenchmarkFixtureExecutor:
 
 def build_live_benchmark_fixture_tool_runner(
     fixtures: Sequence[LiveBenchmarkToolFixture] = (),
-    *, market_watchlist_symbols: tuple[str, ...] = (),
+    *, market_watchlist_symbols: tuple[str, ...] = (), history: FixtureHistory | None = None,
 ) -> ToolRunner:
-    return ToolRunner(LiveBenchmarkFixtureExecutor(fixtures, market_watchlist_symbols=market_watchlist_symbols))
+    return ToolRunner(LiveBenchmarkFixtureExecutor(
+        fixtures, market_watchlist_symbols=market_watchlist_symbols, history=history,
+    ))

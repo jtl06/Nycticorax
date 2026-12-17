@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, cast
 from nycti.chat.deep_research import DeepResearchConfig, WebResearchService
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools.content import PythonArguments
-from nycti.chat.tools.handlers import ChannelContextToolArguments
 from nycti.chat.tools.memory import MEMORY_SCOPES, MemorySearchToolArguments
 from nycti.llm.types import LLMResult
 from nycti.tavily.models import (
@@ -400,7 +399,7 @@ def frozen_runtime(ledger: FixtureLedger, snapshots: Sequence[YahooMarketSnapsho
     )
 
 
-# Canned stand-ins: the production handlers need a sandbox, the memory store or Discord.
+# Canned stand-ins: the production handlers need a sandbox, or the memory store.
 
 _CALCULATIONS = {"9173*62011": "568826903", "17*19": "323"}
 
@@ -462,36 +461,4 @@ def frozen_memory_search(
         f"- memory_id={hit.memory_id}; owner_user_id={scope.user_id}; visibility={hit.visibility}; "
         f"category={hit.category}: {hit.summary}",
         ToolStatus.OK, metrics,
-    )
-
-
-_CHANNEL_LINES = (
-    "[2026-06-12 13:05 UTC] Priya: Tentative proposal: deploy Friday, June 19 at 18:00 UTC with blue-green.",
-    "[2026-06-12 13:12 UTC] Marcus: Lunch order is in the kitchen.",
-    "[2026-06-12 14:10 UTC] Priya: Final decision, superseding the earlier proposal: deploy Thursday, "
-    "June 18, 2026 at 16:00 UTC with a 10% canary for 30 minutes, then roll out fully if healthy.",
-    "[2026-06-12 14:13 UTC] Marcus: I own the rollback runbook and rollback drill. "
-    "I will finish both by Tuesday, June 16 at 18:00 UTC.",
-    "[2026-06-12 14:16 UTC] Elena: I own the alert dashboard and paging checks. "
-    "They are due Wednesday, June 17 at 12:00 UTC.",
-    "[2026-06-12 14:20 UTC] Priya: Unresolved question: do mobile clients need a forced refresh after deployment?",
-    "[2026-06-12 14:22 UTC] Priya: The final go/no-go decision is due Wednesday, June 17 at 15:00 UTC.",
-    "[2026-06-12 14:30 UTC] Marcus: The coffee machine is broken again.",
-)
-
-
-def frozen_channel_context(
-    payload: ChannelContextToolArguments, scope: RequestScope, ledger: FixtureLedger,
-) -> ToolExecutionResult:
-    return ToolExecutionResult(
-        "Older Discord channel context (raw, oldest to newest):\n" + "\n".join(_CHANNEL_LINES),
-        ToolStatus.OK,
-        {
-            "channel_context_fetch_count": 1,
-            "channel_context_mode": payload.mode,
-            "channel_context_multiplier": payload.multiplier,
-            "channel_context_expand": "yes" if payload.expand else "no",
-            "channel_context_status": "ok",
-            "channel_context_fetch_ms": 0,
-        },
     )

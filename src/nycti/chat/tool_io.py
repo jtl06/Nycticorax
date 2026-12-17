@@ -108,6 +108,7 @@ class RequestScope:
     guild_id: int | None = None
     channel_id: int | None = None
     source_message_id: int | None = None
+    context_message_ids: frozenset[int] = frozenset()
     isolated: IsolatedUserData | None = None
     as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
     writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)

@@ -88,19 +88,20 @@ class DiscordTurn:
         typing = asyncio.create_task(_send_typing_while_pending(message.channel, done, send_initial=False))
         try:
             started = time.perf_counter()
-            lines, urls, labels, members = await bot._message_context_collector.build_message_context_with_members(
+            context = await bot._message_context_collector.collect(
                 message, timing_metrics=self.context_metrics,
             )
             member_started = time.perf_counter()
             assert self.request.guild_id is not None
-            await bot._remember_member_objects(guild_id=self.request.guild_id, members=members)
+            await bot._remember_member_objects(guild_id=self.request.guild_id, members=context.members)
             self.context_metrics.update(ctx_member_write_ms=elapsed_ms(member_started), context_fetch_ms=elapsed_ms(started))
             if DISCORD_OUTBOUND_CIRCUIT_BREAKER.is_open:
                 return None
             user_id = self.request.user_id
             assert bot.user is not None
             self.request = replace(
-                self.request, context_lines=lines, image_attachment_urls=urls, image_context_lines=labels,
+                self.request, context_lines=context.lines, context_message_ids=context.message_ids,
+                image_attachment_urls=context.image_urls, image_context_lines=context.image_lines,
                 mentioned_user_ids=select_human_mentioned_user_ids(message.mentions, bot_user_id=bot.user.id),
                 depth_override=bot._depth_preferences.get(user_id), progress=self.progress,
                 collect_memory_debug=user_id in bot._memory_debug_enabled_users,

@@ -13,7 +13,7 @@ import re
 from typing import TypeVar
 from zoneinfo import ZoneInfo
 
-from nycti.market_models import SESSION_LABELS, MarketReport, QuoteRow, finite_number
+from nycti.market_models import SESSION_LABELS, MarketReport, QuoteRow, finite_number, price_change
 from nycti.market_research import QuoteResearch
 from nycti.twelvedata.models import (
     TwelveDataAPIKeyMissingError, TwelveDataDataError, TwelveDataHTTPError, TwelveDataQuote,
@@ -34,13 +34,6 @@ _NOT_A_LOOKUP_ERROR = (
     "timed out", "connection", "network",
 )
 _LOOKUP_ERROR = ("symbol", "instrument", "ticker", "not found", "unknown", "no data", "not available", "invalid")
-
-
-def _percent(price: float, base: float | None, supplied: float | None = None) -> float | None:
-    if finite_number(base) and base > 0:
-        calculated = (price / base - 1) * 100
-        return calculated if finite_number(calculated) else None
-    return supplied if finite_number(supplied) else None
 
 
 def _currency(value: str | None) -> str:
@@ -107,7 +100,7 @@ def extended_row(symbol: str, yahoo: YahooMarketSnapshot | None, now: datetime) 
         return None
     return QuoteRow(
         symbol, yahoo.extended_price, _currency(yahoo.currency),
-        _percent(yahoo.extended_price, yahoo.regular_price),
+        price_change(yahoo.extended_price, yahoo.regular_price),
         SESSION_LABELS[yahoo.extended_session], "vs regular close", stamp, "Yahoo",
         reference_price=yahoo.regular_price,
     )
@@ -138,7 +131,7 @@ def _regular_row(
 def _session_row(symbol: str, price: float, currency: str | None, previous: float | None, supplied: float | None,
                  is_open: bool, stamp: str, source: str) -> QuoteRow:
     """Normalize either provider's regular-session values into one display row."""
-    return QuoteRow(symbol, price, _currency(currency), _percent(price, previous, supplied),
+    return QuoteRow(symbol, price, _currency(currency), price_change(price, previous, supplied),
                     "regular" if is_open else "last regular", "vs prev close", stamp, source, reference_price=previous)
 
 

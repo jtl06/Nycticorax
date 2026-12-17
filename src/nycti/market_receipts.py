@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime, timezone
+from itertools import groupby
 import json
 import math
 from typing import Any
@@ -27,7 +28,8 @@ def receipt_payload(receipt: MarketReceipt) -> dict[str, Any]:
     return {
         "display": receipt.display, **report_request(receipt),
         "rows": [{key: (None if isinstance(value, float) and not math.isfinite(value) else value)
-                  for key, value in asdict(row).items() if key != "source"}
+                  for key, value in asdict(row).items()
+                  if key != "source" and not (key == "prior_price" and value is None)}
                  for row in receipt.report.rows],
     }
 
@@ -35,6 +37,17 @@ def receipt_payload(receipt: MarketReceipt) -> dict[str, Any]:
 def serialize_receipts(receipts: tuple[MarketReceipt, ...]) -> str:
     """Keep the existing bounded snapshot format for replays and previously delivered messages."""
     return json.dumps([receipt_payload(r) for r in receipts[-MAX_RECEIPTS:]], allow_nan=False)
+
+
+_PUBLIC_ROW_FIELDS = (
+    "symbol", "price", "currency", "percent", "session", "basis", "timestamp", "reference_price", "unavailable",
+    "regular_price", "regular_percent", "extended_price", "extended_percent", "extended_session", "prior_price",
+    "start_date", "end_date", "adjustment", "market_cap", "reference_date",
+)
+
+
+def _public_columns(row: dict) -> list[str]:
+    return [key for key in _PUBLIC_ROW_FIELDS if key in row]
 
 
 def _public_receipts(value: object) -> list[dict]:
@@ -48,14 +61,18 @@ def _public_receipts(value: object) -> list[dict]:
     for item in raw[-MAX_RECEIPTS:]:
         if not isinstance(item, dict) or not isinstance(item.get("rows"), list):
             continue
-        rows = [{key: row[key] for key in (
-            "symbol", "price", "currency", "percent", "session", "basis", "timestamp", "reference_price", "unavailable",
-            "regular_price", "regular_percent", "extended_price", "extended_percent", "extended_session",
-            "start_date", "end_date", "adjustment", "market_cap", "reference_date"
-        ) if key in row} for row in item["rows"][:40] if isinstance(row, dict)]
-        receipts.append({"requested_symbols": [row.get("symbol") for row in rows],
-                         "requested_session": item.get("requested_session"),
-                         "view": item.get("view", "quotes"), "period": item.get("period", ""), "rows": rows})
+        rows = [row for row in item["rows"][:40] if isinstance(row, dict)]
+        # Group only adjacent matching shapes: legacy rows can omit fields rather than store null.
+        groups = [
+            {"columns": columns, "rows": [[row[key] for key in columns] for row in group]}
+            for columns, group in groupby(rows, _public_columns)
+        ]
+        receipts.append({
+            "requested_symbols": [row.get("symbol") for row in rows],
+            "requested_session": item.get("requested_session"),
+            "view": item.get("view", "quotes"), "period": item.get("period", ""),
+            "groups": groups,
+        })
     return receipts
 
 
@@ -88,7 +105,7 @@ async def visible_report_context(bot, messages, *, now: datetime | None = None,
     seen = set()
     for mid in candidates:
         if payloads.get(mid):
-            payload = json.dumps(payloads[mid])
+            payload = json.dumps(payloads[mid], separators=(",", ":"))
             if payload in seen:
                 continue
             seen.add(payload)

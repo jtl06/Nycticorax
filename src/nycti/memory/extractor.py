@@ -11,6 +11,8 @@ from nycti.llm.types import LLMResult, TextModel
 from nycti.memory.filtering import (
     PERSONAL_TICKER, SHARED_TICKER, TICKER_SYMBOL_RE,
     ALLOWED_MEMORY_CATEGORIES,
+    RESPONSE_STYLE,
+    STYLE_DURATION,
     contains_sensitive_pattern,
     contains_transient_memory_pattern,
     has_explicit_working_memory_directive,
@@ -19,6 +21,8 @@ from nycti.memory.filtering import (
     has_guild_shared_configuration_signal,
     has_memory_retraction_signal,
     mentions_ticker,
+    response_style_evidence,
+    response_style_keys,
     should_skip_memory_extraction,
 )
 from nycti.memory.visibility import MemoryVisibility, validate_memory_visibility_context
@@ -63,6 +67,10 @@ Up to 3 independent facts. For each return:
   explicitly temporary, with ttl_days 1-30), or lore. related_entities: durable named entities only.
 - predicate: stable specific snake_case attribute without its value. Reuse a known key in the same scope
   when updating the same subject. Distinguish parallel projects and different server jokes.
+- Explicit standing preferences for your replies are private preferences. Use response_length (brevity or
+  detail), response_humor (including no jokes), or response_technical_depth (expertise or jargon).
+  State the preference in the summary. Cite the author's full sentence, including any time limit.
+  Never infer style from how they write, a quip, a reaction, a complaint or a one-turn instruction.
 - operation: upsert with value, or retract with empty memory only if explicitly no longer true without replacement.
   In a correction, learn only the author's supplied replacement, not the bot's mistake or a bare complaint.
 - visibility: private by default, always private for personal facts. guild_shared only for an explicit future
@@ -102,6 +110,8 @@ class MemoryCandidate:
         scope = validate_memory_visibility_context(
             default if visibility is None else visibility or MemoryVisibility.PRIVATE, guild_id=guild_id,
         )
+        if self.predicate in RESPONSE_STYLE and scope is not MemoryVisibility.PRIVATE:
+            return None
         kind = coerce_enum(MemoryKind, self.memory_kind, MemoryKind.FACT)
         expires = None
         if kind is MemoryKind.WORKING and self.operation != MemoryOperation.RETRACT:
@@ -195,7 +205,7 @@ def _extract_candidates(
         short_lived = has_explicit_working_memory_directive(clause)
         if temporary and not short_lived:
             continue
-        candidate = _candidate(fact, clause, correction=correction, threshold=threshold, temporary=short_lived)
+        candidate = _candidate(fact, clause, author_text, correction=correction, threshold=threshold, temporary=short_lived)
         if candidate is None:
             continue
         for item in _expand(candidate, fact, clause, recent_context):
@@ -230,7 +240,7 @@ def _visibility(requested: object, category: str, clause: str, correction: bool)
 
 
 def _candidate(
-    fact: dict[str, object], clause: str, *, correction: bool, threshold: float, temporary: bool,
+    fact: dict[str, object], clause: str, author_text: str, *, correction: bool, threshold: float, temporary: bool,
 ) -> MemoryCandidate | None:
     if (coerce_json_bool(fact.get("should_store", True)) is not True
             or coerce_json_bool(fact.get("contains_sensitive", False)) is not False):
@@ -246,7 +256,21 @@ def _candidate(
     if contains_transient_memory_pattern(summary):
         return None
 
-    visibility = _visibility(fact.get("visibility"), category, clause, correction)
+    tags = [tag.strip().lower() for tag in raw_tags if isinstance(tag, str) and tag.strip()]
+    predicate = normalize_predicate(fact.get("predicate"), fallback=tags[0] if tags else summary)
+    if category == "preference" and predicate not in RESPONSE_STYLE:
+        axes = response_style_keys(predicate.replace("_", " ") + " " + summary)
+        if len(axes) > 1:
+            return None  # A combined claim cannot be corrected independently.
+        if axes:
+            predicate = axes.pop()
+    if predicate in RESPONSE_STYLE:
+        if category != "preference" or not response_style_evidence(clause, author_text, predicate):
+            return None
+        visibility = MemoryVisibility.PRIVATE
+        temporary = temporary or STYLE_DURATION.search(clause) is not None
+    else:
+        visibility = _visibility(fact.get("visibility"), category, clause, correction)
     operation = coerce_enum(MemoryOperation, str(fact.get("operation")).strip().lower(), MemoryOperation.UPSERT)
     if operation is MemoryOperation.RETRACT and (summary or not has_memory_retraction_signal(clause)):
         return None
@@ -257,8 +281,8 @@ def _candidate(
         return None
     kind, ttl = lifetime
 
-    tags = [tag.strip().lower() for tag in raw_tags if isinstance(tag, str) and tag.strip()]
-    predicate = normalize_predicate(fact.get("predicate"), fallback=tags[0] if tags else summary)
+    if predicate in RESPONSE_STYLE and kind == MemoryKind.EPISODE:
+        return None
     if correction and "corrected" not in tags:
         tags.insert(0, "corrected")
     if visibility is MemoryVisibility.LORE:

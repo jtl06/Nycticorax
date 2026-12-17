@@ -29,6 +29,7 @@ def build_live_benchmark_baseline(
         "captured_at": datetime.now(UTC).isoformat(),
         "manifest_version": result.manifest_version,
         "mode": result.mode.value,
+        "evidence_mode": result.evidence_mode,
         "case_ids": list(case_ids),
         "models": sorted(_observed_models(result.attempts)),
         "aggregate": asdict(aggregate),
@@ -87,6 +88,8 @@ def compare_live_benchmark_baseline(
                 f"{label} changed: baseline={baseline.get(key)!r}, current={current_value!r}"
             )
 
+    if baseline.get("evidence_mode", "cited") != result.evidence_mode:
+        failures.append("evidence mode differs from the baseline")
     current_case_ids = sorted({attempt.case.case_id for attempt in result.attempts})
     baseline_case_ids = baseline.get("case_ids")
     if baseline_case_ids != current_case_ids:

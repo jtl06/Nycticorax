@@ -12,6 +12,13 @@ def finite_number(value: object) -> TypeGuard[float | int]:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def price_change(price: float, base: float | None, supplied: float | None = None) -> float | None:
+    if finite_number(base) and base > 0:
+        calculated = (price / base - 1) * 100
+        return calculated if finite_number(calculated) else None
+    return supplied if finite_number(supplied) else None
+
+
 @dataclass(frozen=True)
 class MarketResult:
     """One symbol's evidence and verified coverage, including failed lookups."""
@@ -46,6 +53,11 @@ class QuoteRow:
     extended_price: float | None = None
     extended_percent: float | None = None
     extended_session: str = ""
+    prior_price: float | None = None  # Selected session in the report that was refreshed.
+
+    @property
+    def since_check(self) -> float | None:
+        return price_change(self.price, self.prior_price) if self.price is not None else None
 
 
 @dataclass(frozen=True)

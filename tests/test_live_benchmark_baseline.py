@@ -52,6 +52,9 @@ class LiveBenchmarkBaselineTests(unittest.TestCase):
         self.assertTrue(comparison.passed)
         self.assertEqual((), comparison.failures)
         self.assertIn("fewer than 3 attempts", comparison.notices[0])
+        mismatched = compare_live_benchmark_baseline(result, baseline | {"evidence_mode": "internal"})
+        self.assertFalse(mismatched.passed)
+        self.assertIn("evidence mode differs from the baseline", mismatched.failures)
 
     def test_comparison_reports_quality_and_latency_regressions(self) -> None:
         baseline_result = _suite(

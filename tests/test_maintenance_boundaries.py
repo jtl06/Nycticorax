@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from nycti_benchmarks import artifacts
 from nycti_benchmarks.contracts import LiveBenchmarkMode, LiveBenchmarkSuiteResult
@@ -51,6 +51,12 @@ class MaintenanceBoundaryTests(unittest.TestCase):
                 results.append(benchmark.load_collector(root, name))
         self.assertEqual(["before", "after"], results)
         self.assertIs(installed, sys.modules["nycti.context_assembly"])
+
+        values = (["context"], ["image"], ["label"])
+        old = SimpleNamespace(build_message_context_with_members=AsyncMock(return_value=(*values, [])))
+        new = SimpleNamespace(collect=AsyncMock(return_value=installed.AssembledContext(*values)))
+        for collector in (old, new):
+            self.assertEqual(values, asyncio.run(benchmark.collect_for_comparison(collector, object(), {})))
 
     def test_cli_validates_comparison_before_starting_a_paid_run(self):
         bench = load_script("run_live_benchmarks")

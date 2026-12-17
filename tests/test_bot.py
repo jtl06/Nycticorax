@@ -13,6 +13,7 @@ from nycti.discord.reply_delivery import DiscordReplyDelivery, send_message_repl
 from nycti.request_control import ActiveRequestRegistry
 from nycti.llm.payloads import parse_json_object_payload
 from nycti.agent import Agent, AgentRequest
+from nycti.context_assembly import AssembledContext
 from nycti.replay import BENCHMARK_USER_ID, ReplayRequest
 from nycti_benchmarks.discord_context import build_isolated_benchmark_context
 from nycti.chat.contracts import AgentReply, AnswerProfile, EvidenceMode, StopReason
@@ -121,8 +122,8 @@ def _pipeline_bot(reason=None, **extra):
         _invocation_policy=SimpleNamespace(reason_for=AsyncMock(return_value=reason)),
         _active_requests=ActiveRequestRegistry(), _latency_debug_enabled_users=set(),
         _memory_debug_enabled_users=set(), _thinking_enabled_users=set(), _depth_preferences={},
-        _message_context_collector=SimpleNamespace(build_message_context_with_members=AsyncMock(
-            return_value=(["recent context"], [], [], []))),
+        _message_context_collector=SimpleNamespace(collect=AsyncMock(
+            return_value=AssembledContext(lines=["recent context"], message_ids=frozenset({31})))),
         _render_discord_emojis=Mock(side_effect=lambda text, _guild: text),
         _background_memory_writer=Mock(), _background_procedure_learner=Mock(),
     )
@@ -430,7 +431,7 @@ class BotUtilitiesTests(unittest.TestCase):
                 asyncio.run(NyctiBot.on_message(bot, _pipeline_message()))
 
         progress_factory.assert_not_called()
-        bot._message_context_collector.build_message_context_with_members.assert_not_awaited()
+        bot._message_context_collector.collect.assert_not_awaited()
 
     def test_context_period_429_aborts_before_llm_and_cleans_progress(self) -> None:
         breaker = _breaker()
@@ -439,10 +440,10 @@ class BotUtilitiesTests(unittest.TestCase):
 
         async def collect_context(_message, **_kwargs):
             breaker.record_exception(_RateLimit())
-            return [], [], [], []
+            return AssembledContext()
 
         bot = _pipeline_bot(InvocationReason.MENTION, agent=SimpleNamespace(respond=AsyncMock()))
-        bot._message_context_collector.build_message_context_with_members.side_effect = collect_context
+        bot._message_context_collector.collect.side_effect = collect_context
         message = _pipeline_message()
         with _pipeline_patches(
             breaker,
@@ -469,7 +470,7 @@ class BotUtilitiesTests(unittest.TestCase):
 
             bot = _pipeline_bot(InvocationReason.MENTION, agent=SimpleNamespace(respond=AsyncMock()))
             registry = bot._active_requests
-            collector = bot._message_context_collector.build_message_context_with_members
+            collector = bot._message_context_collector.collect
             collector.side_effect = collect
             first, second = _pipeline_message(reply=AsyncMock()), _pipeline_message(id=45, reply=AsyncMock())
             with _pipeline_patches(_breaker()):
@@ -501,7 +502,7 @@ class BotUtilitiesTests(unittest.TestCase):
         reply = AgentReply("answer", None, StopReason.FINAL_TEXT, "success")
 
         with (
-            patch.object(Agent, "respond", return_value=reply),
+            patch.object(Agent, "respond", return_value=reply) as respond,
             patch("nycti.discord.message_pipeline.send_message_reply_chunks", side_effect=deliver),
             patch("nycti.discord.message_pipeline.clean_trigger_content", return_value="I follow NVDA."),
             patch("nycti.discord.message_pipeline._try_send_typing_once", new=AsyncMock()),
@@ -513,6 +514,7 @@ class BotUtilitiesTests(unittest.TestCase):
         ):
             asyncio.run(NyctiBot.on_message(bot, message))
 
+        self.assertEqual({31}, respond.await_args.args[0].scope().context_message_ids)
         self.assertEqual(["delivery", "memory"], events)
         bot._background_memory_writer.schedule.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, current_message="I follow NVDA.",

@@ -12,7 +12,6 @@ from nycti.context_assembly import (
     collect_image_refs,
     collect_message_members,
     dedupe_image_refs,
-    dedupe_lines,
     expand_user_mentions,
     format_message_line,
     image_refs_for_message,
@@ -136,7 +135,7 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         collector = _collector(SimpleNamespace(cached_messages=[]), context_limit=1)
         with patch("nycti.message_context.collect_text_attachments", new_callable=AsyncMock) as read:
             read.return_value = ["Attached files: example content"]
-            lines, _, _ = await collector.build_message_context(current)
+            lines = (await collector.collect(current)).lines
         read.assert_awaited_once_with([current])
         self.assertEqual(len(lines), 1)
         self.assertIn("read this file", lines[0])
@@ -245,8 +244,40 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rendered, "cc @Garrett (user_id=456)")
 
-    def test_dedupe_lines_preserves_order(self) -> None:
-        self.assertEqual(dedupe_lines(["a", "b", "a", "c", "b"]), ["a", "b", "c"])
+    async def test_recent_and_history_have_no_gaps_even_with_pins_or_repeated_text(self):
+        for pinned in (None, 4, 19):
+            with self.subTest(pinned=pinned):
+                messages = [_message(i, f"line {i}") for i in range(1, 21)]
+                messages[-1].content = messages[-2].content = "same"
+                channel = _FakeHistoryChannel(messages, channel_id=1)
+                reference = (SimpleNamespace(message_id=pinned, channel_id=1, resolved=messages[pinned-1])
+                             if pinned else None)
+                source = _message(21, "question", channel, reference=reference)
+                result = await _collector(_FakeBot(), context_limit=10, anchor_context_per_side=1).collect(source)
+                self.assertEqual(9, len(result.message_ids))
+                self.assertNotIn(source.id, result.message_ids)
+                if pinned:
+                    self.assertIn(pinned, result.message_ids)
+                self.assertEqual(2, sum(line.endswith("same") for line in result.lines))
+                older = await message_context_module.fetch_older_context_lines(
+                    channel, before=source, seen_ids=result.message_ids, limit=11,
+                )
+                self.assertEqual(
+                    [m.content for m in messages if m.id not in result.message_ids],
+                    [line.partition("user: ")[2] for line in older],
+                )
+
+    async def test_search_returns_a_bounded_excerpt_at_the_match_even_in_an_already_previewed_message(self):
+        content = "preamble " * 100 + "I'll bring the projector and HDMI cable."
+        channel = _FakeHistoryChannel([_message(1, content)], channel_id=1)
+        source = _message(2, "What else is coming?", channel)
+        result = await _collector(_FakeBot()).collect(source)
+        self.assertNotIn("projector", result.lines[0])
+        line, = await message_context_module.fetch_older_context_lines(
+            channel, before=source, seen_ids=result.message_ids, query="projector", limit=5, content_char_limit=90,
+        )
+        self.assertIn("projector and HDMI", line)
+        self.assertLessEqual(len(line.split("user: ")[1]), 90)
 
     def test_image_refs_for_message_labels_sources(self) -> None:
         message = SimpleNamespace(
@@ -301,7 +332,8 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         collector = _collector(SimpleNamespace(), context_limit=4, max_reply_chain_depth=1,
                                max_linked_message_count=0, anchor_context_per_side=1)
 
-        context_lines, image_urls, image_context_lines = await collector.build_message_context(current_message)
+        result = await collector.collect(current_message)
+        context_lines, image_urls, image_context_lines = result.lines, result.image_urls, result.image_lines
 
         self.assertEqual(len(context_lines), 4)
         self.assertIn("reply depth 1", context_lines[0])
@@ -315,7 +347,7 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
                                max_linked_message_count=1, max_context_image_count=1, anchor_context_per_side=1)
         timings: dict[str, int] = {}
 
-        await collector.build_message_context_with_members(current_message, timing_metrics=timings)
+        await collector.collect(current_message, timing_metrics=timings)
 
         expected = {"ctx_recent_ms", "ctx_reply_ms", "ctx_links_ms", "ctx_anchor_ms",
                     "ctx_msg_format_ms", "ctx_discord_ms"}
@@ -342,13 +374,13 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         collector._fetch_context_messages = fetch_history  # type: ignore[method-assign]
         collector._collect_reply_chain_messages = fetch_reply_chain  # type: ignore[method-assign]
 
-        context_lines, _, _, _ = await asyncio.wait_for(
-            collector.build_message_context_with_members(current_message), timeout=2,
+        context = await asyncio.wait_for(
+            collector.collect(current_message), timeout=2,
         )
 
         self.assertTrue(history_started.is_set())
         self.assertTrue(reply_started.is_set())
-        self.assertTrue(any("current ask" in line for line in context_lines))
+        self.assertTrue(any("current ask" in line for line in context.lines))
 
     async def test_build_message_context_omits_recent_timestamps_and_skips_older_than_24h(self) -> None:
         old_message = _message(1, "old context", author=_author("old"),
@@ -359,7 +391,7 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
                                    mentions=[BOT_MENTION], author=_author())
         collector = _collector(SimpleNamespace(), max_reply_chain_depth=0, max_linked_message_count=0)
 
-        context_lines, _, _ = await collector.build_message_context(current_message)
+        context_lines = (await collector.collect(current_message)).lines
 
         self.assertIn("recent: recent context", context_lines)
         self.assertNotIn("old context", "\n".join(context_lines))
@@ -379,7 +411,7 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         collector = _collector(SimpleNamespace(), max_reply_chain_depth=1, max_linked_message_count=0,
                                anchor_context_per_side=1)
 
-        context_lines, _, _ = await collector.build_message_context(current_message)
+        context_lines = (await collector.collect(current_message)).lines
 
         self.assertTrue(any("main anchor message" in line for line in context_lines))
         self.assertTrue(any("anchor context" in line and "context before anchor" in line for line in context_lines))
@@ -506,8 +538,8 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
         original = _message(90, "https://discord.com/channels/1/20/80", channel, guild=guild,
                             author=_author("user", id=7))
         collector = _collector(_FakeBot(cached_messages=[linked], channels={20: target}))
-        owner, _, _ = await collector.build_message_context(original)
-        guest, _, _ = await collector.build_message_context(original, requester=SimpleNamespace(id=8))
+        owner = (await collector.collect(original)).lines
+        guest = (await collector.collect(original, requester=SimpleNamespace(id=8))).lines
         self.assertIn("restricted context", "\n".join(owner))
         self.assertNotIn("restricted context", "\n".join(guest))
 

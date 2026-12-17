@@ -19,6 +19,42 @@ def _any_of(*patterns: str) -> re.Pattern[str]:
     return re.compile("|".join(patterns), re.IGNORECASE)
 
 
+RESPONSE_STYLE = {
+    "response_length": _any_of(r"\b(?:brevity|brief(?:er)?|short(?:er)?|concise|terse|long(?:er)?|detailed|length|verbose)\b"),
+    "response_humor": _any_of(r"\b(?:humou?r(?:ous)?|jokes?|funny|funnier|witty|wit|sarcasm|sarcastic|playful|serious)\b"),
+    "response_technical_depth": _any_of(r"\b(?:technical|depth|in-depth|beginner|advanced|expert|jargon|plain english|high-level)\b"),
+}
+_REPLY = _any_of(r"\b(?:answers?|repl(?:y|ies)|responses?|respond|explanations?|explain)\b")
+STYLE_DURATION = _any_of(r"\bfor (?:the )?(?:next )?(?:\d+|one|a) (?:days?|weeks?)\b")
+_STYLE_INTENT = _any_of(
+    r"^(?:actually[,\s]+|please\s+)?(?:i (?:now |generally |usually |no longer )?(?:prefer|like|love|hate|want)|"
+    r"my (?:preferred|default)|always|by default|from now on|going forward|remember|forget)\b",
+    r"^(?:please )?(?:keep|give|make|use|answer|reply|respond|explain)\b.{0,80}\b(?:by default|from now on|going forward)\b",
+)
+_ONE_OFF = _any_of(
+    r"\b(?:this (?:one|time|question|prompt)|just (?:once|now)|for now|today|right now)\b",
+    r"\b(?:this|that|last|previous|one|a|an) (?:\w+ ){0,2}(?:answer|reply|response|explanation)\b",
+)
+
+
+def response_style_keys(text: str) -> set[str]:
+    if not _REPLY.search(text):
+        return set()
+    return {key for key, pattern in RESPONSE_STYLE.items() if pattern.search(text)}
+
+
+def _style_request(text: str) -> bool:
+    return bool((_STYLE_INTENT.match(text) or STYLE_DURATION.match(text)) and not _ONE_OFF.search(text))
+
+
+def response_style_evidence(clause: str, message: str, key: str) -> bool:
+    """A quoted or clipped preference, even in feedback, is not the author's standing request."""
+    return bool(
+        _style_request(clause) and key in response_style_keys(clause)
+        and clause.rstrip(".!;") in re.split(r"[.!?;]\s+|[.!;]$", message)
+    )
+
+
 _LOW_VALUE = _any_of(r"(?:lol|lmao|lmfao|ok|okay|nice|cool|bet|yup|nope|same|true|wtf|(?:ha){2,})[!. ]*")
 _TRANSIENT = _any_of(
     r"\bfree (?:phone|iphone|apple watch|watch)\b",
@@ -138,6 +174,8 @@ def should_skip_memory_extraction(text: str, *, correction_context: bool = False
         return True, "transient"
     if correction_context:
         return False, "explicit_correction"
+    if _style_request(cleaned) and response_style_keys(cleaned):
+        return False, "candidate"
     if any(pattern.search(cleaned) for pattern in (_DURABLE, _LORE, _SHARED, _RETRACTION)) or has_emoji_meaning_signal(cleaned):
         return False, "candidate"
     return True, "low_value" if len(cleaned) < 5 or _LOW_VALUE.fullmatch(cleaned) else "no_durable_signal"

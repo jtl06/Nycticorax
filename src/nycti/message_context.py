@@ -15,6 +15,7 @@ import discord
 
 from nycti.context_assembly import (
     DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
+    AssembledContext,
     ContextAssemblyInput,
     assemble_context,
     expand_user_mentions,
@@ -57,24 +58,13 @@ class MessageContextCollector:
         self.anchor_context_per_side = anchor_context_per_side
         self._anchor_fetch_limit = asyncio.Semaphore(2)
 
-    async def build_message_context(
-        self,
-        message: discord.Message,
-        *,
-        requester: object | None = None,
-    ) -> tuple[list[str], list[str], list[str]]:
-        lines, image_urls, image_lines, _members = await self.build_message_context_with_members(
-            message, requester=requester,
-        )
-        return lines, image_urls, image_lines
-
-    async def build_message_context_with_members(
+    async def collect(
         self,
         message: discord.Message,
         *,
         timing_metrics: dict[str, int] | None = None,
         requester: object | None = None,
-    ) -> tuple[list[str], list[str], list[str], list[object]]:
+    ) -> AssembledContext:
         metrics = timing_metrics
         started_at = time.perf_counter()
         async with asyncio.TaskGroup() as group:
@@ -119,7 +109,7 @@ class MessageContextCollector:
         )
         _record(metrics, "ctx_msg_format_ms", stage)
         _record(metrics, "ctx_discord_ms", started_at)
-        return assembled.lines, assembled.image_urls, assembled.image_lines, assembled.members
+        return assembled
 
     async def _fetch_context_messages(
         self,
@@ -390,18 +380,45 @@ async def fetch_older_context_lines(
     channel: discord.abc.Messageable,
     *,
     before: discord.Message,
-    recent_limit: int,
     limit: int,
+    seen_ids: frozenset[int] = frozenset(),
     content_char_limit: int = DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT,
+    speaker: str = "",
+    query: str = "",
 ) -> list[str]:
+    """Read only the caller's channel. The recent prompt is not a contiguous history page."""
     if limit <= 0:
         return []
-    history = [item async for item in channel.history(limit=limit + recent_limit, before=before, oldest_first=False)]
-    history.reverse()
-    if len(history) <= recent_limit:
-        return []
+    focused = bool(speaker or query)
+    query = " ".join(query.casefold().split())
+    terms = set(re.findall(r"\w+", query))
+    name = speaker.casefold().strip("<@!>")
+    matches: list[tuple[int, discord.Message, str]] = []
+    async for item in channel.history(limit=limit + len(seen_ids), before=before, oldest_first=False):
+        if not message_has_visible_content(item):
+            continue
+        # A targeted lookup can recover words truncated in a recent preview.
+        if item.id in seen_ids and not focused:
+            continue
+        if speaker and not any(name == str(value).casefold() for field in ("display_name", "global_name", "name", "id")
+                               if (value := getattr(item.author, field, None)) is not None):
+            continue
+        focus = ""
+        score = 0
+        if query:
+            text = " ".join(item.content.split()).casefold()
+            hits = terms.intersection(re.findall(r"\w+", text))
+            score = len(hits) + int(query in text)
+            if not score:
+                continue
+            focus = query if query in text else max(hits, key=lambda word: (len(word), word))
+        matches.append((score, item, focus))
+        if len(matches) == (10 if speaker and not query else limit):
+            break
+    # Highest overlap first, breaking ties by recency; present the result chronologically.
+    indices = range(len(matches))
+    chosen = sorted(indices, key=lambda i: -matches[i][0])[:10] if focused else indices
     return [
-        format_message_line(item, include_timestamp=True, content_char_limit=content_char_limit)
-        for item in history[:-recent_limit][-limit:]
-        if message_has_visible_content(item)
+        format_message_line(item, include_timestamp=True, content_char_limit=content_char_limit, focus=focus)
+        for _, item, focus in (matches[i] for i in sorted(chosen, reverse=True))
     ]

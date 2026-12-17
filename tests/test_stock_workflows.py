@@ -202,8 +202,12 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                   channel=SimpleNamespace(id=10))
         lines = await visible_report_context(bot, [message], now=now)
         self.assertEqual(len(lines), 2)
-        self.assertIn('"requested_symbols": ["NVDA", "AMD"]', lines[1])
-        self.assertIn('"reference_price": 100.0', lines[1])
+        public, = json.loads(lines[1].split("] ", 1)[1])
+        self.assertEqual(public["requested_symbols"], ["NVDA", "AMD"])
+        group, = public["groups"]
+        rows = [dict(zip(group["columns"], values, strict=True)) for values in group["rows"]]
+        self.assertEqual(rows[0]["reference_price"], 100.0)
+        self.assertEqual(rows, json.loads(metrics[RECEIPTS_KEY])[0]["rows"])
         self.assertNotIn("private", " ".join(lines))
         for field in ("guild", "channel", "author"):
             original = getattr(message, field)
@@ -475,7 +479,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.reports[0].symbols, ("AAA", "BBB"))
         self.assertEqual(len(render_receipt_images(reply.answer, reply.receipts).images), 1)
         actions = reply_actions(reply)
-        self.assertEqual(list(actions), ["refresh", "performance", "drawdown"])
+        self.assertEqual(list(actions), ["refresh", "performance", "drawdown", "why"])
         snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: serialize_receipts(reply.reports)})
         self.assertEqual(actions, snapshot_actions(snapshot))
 

@@ -19,7 +19,7 @@ to older reports. They cannot establish live model quality.
 
 Even `fixtures` calls the foreground model. [Frozen providers](../src/nycti_benchmarks/fixture_tools.py)
 supply synthetic inputs to real handlers at a fixed market time. Exact replays, the
-calculator, memory and Discord history use isolated stand-ins. `canaries` also uses
+calculator and memory use isolated stand-ins. Discord history reads run against the case's synthetic channel. `canaries` also uses
 changing external data. Only run within an approved budget. For example, after approval:
 
 ```sh
@@ -35,7 +35,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --repeats 3 \
 - The CLI writes `results/latest/{results,traces}.md` including passing attempts.
   Use `--results` and `--traces` for a dated archive, and `--write-baseline` or
   `--compare-baseline` for matching case sets and manifest versions.
-  Version 35 uses production handlers for frozen providers and tests unreadable pages without inventing results.
+  Version 36 adds conversation, style and chart-readback cases. Chart turns carry the rendered caption or attachment marker and the real receipt, not duplicated fallback text.
   Give each file a distinct path.
   The CLI exits nonzero on a failure, error, all-skipped run or failed comparison.
   Missing required tools skip a case before a model call. Never commit private data.
@@ -49,10 +49,31 @@ per million tokens. It supports standard-tier Terra text fixtures only. A failed
 request retains its full reservation. Use `--ledger` to continue the same authorized
 comparison without resetting spend. Never reuse a past approval.
 
+## Capped Discord dry runs
+
+With an approved budget and the [Fable profile](../docs/maintenance.md) configured,
+use one dedicated ledger for **all** batches covered by that approval:
+
+```sh
+python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
+  --fable-budget-usd "$APPROVED_USD" --ledger .local/maintenance/experiment.sqlite3 \
+  --repeats 3 --case-id fixture-history-speaker --case-id fixture-history-miss \
+  --case-id fixture-banter-depth-2 --case-id fixture-style-brief \
+  --case-id fixture-style-depth --case-id fixture-report-readback-3
+```
+
+`internal` matches Discord; the default `cited` tests the evidence contract.
+The capped path accepts only Fable Low Fast text fixtures and never falls back.
+It reserves the full output and a conservative input estimate before each call.
+A stop preserves completed attempts; uncertain calls retain their reservations.
+Keep the same ledger and cap on retry. This ledger is separate from the bot's
+rolling usage window. Never commit it or reuse an earlier authorization.
+
 ## Historical runs
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 16: conversation and watchlist replays](results/2026-12-16-fable-replays/results.md)
 - [December 11: Fable vs Sol](results/2026-12-11-fable-sol/results.md)
 - [November 14: live markets and multi-turn replays](results/2026-11-14-market-live/README.md)
 - [October 4: watchlist recovery](results/2026-10-04-watchlist-replay/REPORT.md) and [raw attempts](results/2026-10-04-watchlist-replay/raw-attempts.json)

@@ -34,6 +34,26 @@ def receipts(report, display="image"):
 
 
 class MarketReportImageTests(unittest.TestCase):
+    def test_refresh_separates_comparable_moves_from_daily_and_extended_changes(self):
+        receipt = MarketReceipt(sample_report(), "image")
+        previous = {"rows": [
+            {"symbol": "BBB", "price": 0, "currency": "USD", "session": "regular"},
+            {"symbol": "AAA", "price": 80, "currency": "USD", "session": "regular"},
+            {"symbol": "CCC", "price": 115, "currency": "USD", "session": "overnight"},
+            {"symbol": "DDD", "price": 200, "currency": "USD", "session": "regular"},
+        ]}
+        refreshed = receipt.compared_to(previous)
+        self.assertEqual([6.25, None, None, None], [r.since_check for r in refreshed.report.rows])
+        self.assertIn("-15.00% vs prev close $100.00 | regular | +6.25% since last check", refreshed.text)
+        self.assertNotIn("since last check", receipt.text)
+        self.assertEqual(receipt, receipt.compared_to({"view": "drawdown", **previous}))
+        output = render_receipt_images("", (refreshed,))
+        self.assertEqual("", output.text)
+        with Image.open(BytesIO(output.images[0].data)) as img:
+            self.assertGreater(img.width, WIDTH)
+            self.assertEqual(change_color(6.25), img.getpixel((WIDTH, TOP + 2)))
+            self.assertEqual(NEUTRAL, img.getpixel((WIDTH, TOP + ROW_HEIGHT + 2)))
+
     def test_sticker_rotation_changes_per_render_not_cached_with_asset(self):
         for percent in (-30, 30):
             with patch("nycti.market_report_images.random.choice", side_effect=[-22, 22]) as choose:
