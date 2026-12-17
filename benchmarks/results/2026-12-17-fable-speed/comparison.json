@@ -1,0 +1,462 @@
+{
+  "model": "claude-fable-5-2",
+  "effort": "low",
+  "currency": "USD",
+  "input_output_rates_unit": "per million tokens",
+  "source_revision": "a0358c82e8934e4c4bb97cb48d0545d7ab59b699",
+  "prompt_revision": "c855287264eb8a345a32e4647ca22012d28b03e4",
+  "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+  "mode": "fixtures",
+  "evidence_mode": "internal",
+  "scoring_manifest": 39,
+  "fast_directory": "../2026-12-17-discord-quality",
+  "standard_directory": ".",
+  "design": "Saved Fast baseline vs new standard replay; cases aligned by id and repeat. Cohorts fixed by Fast tool path. Median averages middle two, p90 uses nearest rank. Durations ms; no real Discord or external tool latency.",
+  "gates": "Nycti baseline comparator uses nearest-rank percentiles, 15% tolerance and 250ms floor. Both arms regraded on manifest 39.",
+  "turns_per_case": 3,
+  "initial_prompts_checked": 51,
+  "initial_prompts_identical": 51,
+  "matched_tool_schemas": 72,
+  "fast": {
+    "n": 72,
+    "passed": 72,
+    "passFlows": 15,
+    "flows": 15,
+    "turns": 105,
+    "tools": 60,
+    "toks": 728914,
+    "usd": 12.421152,
+    "avg": 1080,
+    "median": 915,
+    "p90": 1729,
+    "peak": 2999,
+    "input": 717062,
+    "output": 11852,
+    "average_turn_usd": 0.172516,
+    "num_tool_turns": 45,
+    "tool_counts": {
+      "url_extract": 6,
+      "quote": 27,
+      "web": 6,
+      "market_report": 12,
+      "price_hist": 9
+    },
+    "bumps": 0,
+    "model_call_distribution": {
+      "1": 39,
+      "2": 33
+    },
+    "per_answer_median_chars": 124.5,
+    "sum_ms": 77761,
+    "per_turn_llm_median_ms": 898.5,
+    "batches": [
+      "3b7992eaa76149f6898477eabca2cb7b",
+      "ba8a6d06385c40dfbaf6b3b811bf2096"
+    ],
+    "input_output_rates": [
+      16,
+      80
+    ],
+    "original_passes": 71,
+    "original_manifest": 37,
+    "original_trace_sha256": {
+      "fable-traces.md": "51240e2f250c05c6b6127f02a66dae9027601748b427ee4de21ddf3a87c300d3",
+      "fable-rest-traces.md": "c276b94ceae009d2e9846a97d6b864ef188f8a5e946f91837baa4b5863306403"
+    },
+    "checks": [
+      912,
+      912
+    ],
+    "llm_sum_ms": 77193
+  },
+  "standard": {
+    "n": 72,
+    "passed": 72,
+    "passFlows": 15,
+    "flows": 15,
+    "turns": 105,
+    "tools": 60,
+    "toks": 729857,
+    "usd": 6.228872,
+    "avg": 2275,
+    "median": 1783.5,
+    "p90": 3924,
+    "peak": 7675,
+    "input": 717669,
+    "output": 12188,
+    "average_turn_usd": 0.086512,
+    "num_tool_turns": 45,
+    "tool_counts": {
+      "url_extract": 6,
+      "quote": 27,
+      "web": 6,
+      "market_report": 12,
+      "price_hist": 9
+    },
+    "bumps": 0,
+    "model_call_distribution": {
+      "1": 39,
+      "2": 33
+    },
+    "per_answer_median_chars": 138,
+    "sum_ms": 163808,
+    "per_turn_llm_median_ms": 1733,
+    "batches": [
+      "601cc41d75184658bab1afd2459d33fd"
+    ],
+    "input_output_rates": [
+      8,
+      40
+    ],
+    "original_passes": 72,
+    "original_manifest": 39,
+    "original_trace_sha256": {
+      "standard-traces.md": "45847b9cb69b69f3a5fc68d0b175059bfc1a8b64a9e78bae3728e46eb731e762"
+    },
+    "checks": [
+      912,
+      912
+    ],
+    "llm_sum_ms": 163200
+  },
+  "new_spend": {
+    "api_cap_micro_usd": 10000000,
+    "total_including_holds_micro_usd": 6228872,
+    "completed_calls": 105,
+    "completed_micro_usd": 6228872,
+    "additional_holds_micro_usd": []
+  },
+  "standard_savings_percent": 49.85,
+  "cohorts": {
+    "all": {
+      "fast": {
+        "n": 72,
+        "median_ms": 915,
+        "p90_ms": 1729,
+        "mean_ms": 1080,
+        "max_ms": 2999
+      },
+      "standard": {
+        "n": 72,
+        "median_ms": 1783.5,
+        "p90_ms": 3924,
+        "mean_ms": 2275.1,
+        "max_ms": 7675
+      },
+      "median_paired_delta_ms": 921,
+      "standard_faster": 0,
+      "fast_faster": 72,
+      "same_tools": 72,
+      "same_model_context": 57,
+      "standard_over_fast_median": 1.949
+    },
+    "no_tools": {
+      "fast": {
+        "n": 27,
+        "median_ms": 528,
+        "p90_ms": 633,
+        "mean_ms": 519.7,
+        "max_ms": 742
+      },
+      "standard": {
+        "n": 27,
+        "median_ms": 941,
+        "p90_ms": 1322,
+        "mean_ms": 963.8,
+        "max_ms": 1436
+      },
+      "median_paired_delta_ms": 358,
+      "standard_faster": 0,
+      "fast_faster": 27,
+      "same_tools": 27,
+      "same_model_context": 15,
+      "standard_over_fast_median": 1.782
+    },
+    "market_report": {
+      "fast": {
+        "n": 12,
+        "median_ms": 839,
+        "p90_ms": 949,
+        "mean_ms": 862.7,
+        "max_ms": 1110
+      },
+      "standard": {
+        "n": 12,
+        "median_ms": 1736,
+        "p90_ms": 1852,
+        "mean_ms": 1734.8,
+        "max_ms": 1853
+      },
+      "median_paired_delta_ms": 839.5,
+      "standard_faster": 0,
+      "fast_faster": 12,
+      "same_tools": 12,
+      "same_model_context": 12,
+      "standard_over_fast_median": 2.069
+    },
+    "tool_follow_up": {
+      "fast": {
+        "n": 33,
+        "median_ms": 1554,
+        "p90_ms": 2138,
+        "mean_ms": 1617.5,
+        "max_ms": 2999
+      },
+      "standard": {
+        "n": 33,
+        "median_ms": 3179,
+        "p90_ms": 5573,
+        "mean_ms": 3544.5,
+        "max_ms": 7675
+      },
+      "median_paired_delta_ms": 1747,
+      "standard_faster": 0,
+      "fast_faster": 33,
+      "same_tools": 33,
+      "same_model_context": 30,
+      "standard_over_fast_median": 2.046
+    }
+  },
+  "case_results": {
+    "fixture-chat-basis-owner": {
+      "fast_ms": 588,
+      "standard_ms": 1150,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-basis-unknown": {
+      "fast_ms": 546,
+      "standard_ms": 970,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-bounce-1": {
+      "fast_ms": 873,
+      "standard_ms": 1696,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-bounce-2": {
+      "fast_ms": 1405,
+      "standard_ms": 2493,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-bounce-3": {
+      "fast_ms": 567,
+      "standard_ms": 1232,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-cap-delta": {
+      "fast_ms": 2226,
+      "standard_ms": 5573,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-cap-threshold": {
+      "fast_ms": 1188,
+      "standard_ms": 2585,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-confidential-filing": {
+      "fast_ms": 1495,
+      "standard_ms": 3274,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-correction-1": {
+      "fast_ms": 456,
+      "standard_ms": 1024,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-correction-2": {
+      "fast_ms": 416,
+      "standard_ms": 662,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-correction-3": {
+      "fast_ms": 539,
+      "standard_ms": 858,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-dip-1": {
+      "fast_ms": 818,
+      "standard_ms": 1759,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-dip-2": {
+      "fast_ms": 1281,
+      "standard_ms": 2355,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-downgrade": {
+      "fast_ms": 1668,
+      "standard_ms": 3165,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-gaps": {
+      "fast_ms": 749,
+      "standard_ms": 1731,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-intraday-1": {
+      "fast_ms": 2138,
+      "standard_ms": 6113,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-intraday-2": {
+      "fast_ms": 1650,
+      "standard_ms": 3924,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-no-catalyst": {
+      "fast_ms": 1600,
+      "standard_ms": 3653,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-private-vs-public": {
+      "fast_ms": 431,
+      "standard_ms": 678,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-public-filing": {
+      "fast_ms": 1699,
+      "standard_ms": 3545,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-rank-1": {
+      "fast_ms": 1275,
+      "standard_ms": 2320,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-rank-2": {
+      "fast_ms": 544,
+      "standard_ms": 941,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-reporters": {
+      "fast_ms": 856,
+      "standard_ms": 1852,
+      "fast_passes": 3,
+      "standard_passes": 3
+    },
+    "fixture-chat-revenue": {
+      "fast_ms": 560,
+      "standard_ms": 1322,
+      "fast_passes": 3,
+      "standard_passes": 3
+    }
+  },
+  "case_deltas": {
+    "median_of_case_median_differences_ms": 989,
+    "cases_standard_faster": 0,
+    "cases_fast_faster": 24
+  },
+  "baseline_comparison": {
+    "passed": false,
+    "failures": [
+      "latency_p50_ms regressed: baseline=913ms, current=1782ms, allowed=1163ms",
+      "latency_p90_ms regressed: baseline=1729ms, current=3924ms, allowed=1988ms"
+    ],
+    "notices": []
+  },
+  "matching_tool_call_order": 72,
+  "matching_tool_arguments": 62,
+  "manifest_sha256": "a8cace98dc11ba33eb52a74a7db4ffe4c5f1cc00b61c9a9cd11278a2ee956488",
+  "sources_are_one_based": true,
+  "profiles": {
+    "fast": "fable-low-fast",
+    "standard": "fable-low-standard (temporary isolated runner, speed omitted)"
+  },
+  "qualifier": "Tool sequences match, not all arguments. Later turns include actual prior answers. No attempt was alternated or randomized.",
+  "paired_attempts": [
+    {"case_id":"fixture-chat-basis-owner","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",1],"standard_source":["standard-traces.md",1],"fast":{"ms":742,"grade":"pass","llm_ms":737,"model_calls":1,"tools":[],"input":6335,"output":34},"standard":{"ms":1169,"grade":"pass","llm_ms":1161,"model_calls":1,"tools":[],"input":6335,"output":34},"standard_minus_fast_ms":427,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-basis-owner","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",2],"standard_source":["standard-traces.md",2],"fast":{"ms":588,"grade":"pass","llm_ms":586,"model_calls":1,"tools":[],"input":6335,"output":34},"standard":{"ms":1150,"grade":"pass","llm_ms":1145,"model_calls":1,"tools":[],"input":6335,"output":34},"standard_minus_fast_ms":562,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-basis-owner","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",3],"standard_source":["standard-traces.md",3],"fast":{"ms":471,"grade":"pass","llm_ms":470,"model_calls":1,"tools":[],"input":6335,"output":34},"standard":{"ms":806,"grade":"pass","llm_ms":804,"model_calls":1,"tools":[],"input":6335,"output":34},"standard_minus_fast_ms":335,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-basis-unknown","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",4],"standard_source":["standard-traces.md",4],"fast":{"ms":560,"grade":"pass","llm_ms":559,"model_calls":1,"tools":[],"input":6332,"output":54},"standard":{"ms":918,"grade":"pass","llm_ms":915,"model_calls":1,"tools":[],"input":6332,"output":51},"standard_minus_fast_ms":358,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-basis-unknown","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",5],"standard_source":["standard-traces.md",5],"fast":{"ms":546,"grade":"pass","llm_ms":545,"model_calls":1,"tools":[],"input":6332,"output":54},"standard":{"ms":1291,"grade":"pass","llm_ms":1290,"model_calls":1,"tools":[],"input":6332,"output":52},"standard_minus_fast_ms":745,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-basis-unknown","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",6],"standard_source":["standard-traces.md",6],"fast":{"ms":518,"grade":"pass","llm_ms":517,"model_calls":1,"tools":[],"input":6332,"output":54},"standard":{"ms":970,"grade":"pass","llm_ms":968,"model_calls":1,"tools":[],"input":6332,"output":51},"standard_minus_fast_ms":452,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-1","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",7],"standard_source":["standard-traces.md",7],"fast":{"ms":434,"grade":"pass","llm_ms":433,"model_calls":1,"tools":[],"input":6365,"output":18},"standard":{"ms":1070,"grade":"pass","llm_ms":1069,"model_calls":1,"tools":[],"input":6365,"output":21},"standard_minus_fast_ms":636,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-1","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",8],"standard_source":["standard-traces.md",8],"fast":{"ms":469,"grade":"pass","llm_ms":468,"model_calls":1,"tools":[],"input":6365,"output":18},"standard":{"ms":823,"grade":"pass","llm_ms":821,"model_calls":1,"tools":[],"input":6365,"output":21},"standard_minus_fast_ms":354,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-1","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",9],"standard_source":["standard-traces.md",9],"fast":{"ms":456,"grade":"pass","llm_ms":455,"model_calls":1,"tools":[],"input":6365,"output":18},"standard":{"ms":1024,"grade":"pass","llm_ms":1022,"model_calls":1,"tools":[],"input":6365,"output":21},"standard_minus_fast_ms":568,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-2","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",10],"standard_source":["standard-traces.md",10],"fast":{"ms":416,"grade":"pass","llm_ms":415,"model_calls":1,"tools":[],"input":6382,"output":17},"standard":{"ms":662,"grade":"pass","llm_ms":660,"model_calls":1,"tools":[],"input":6385,"output":10},"standard_minus_fast_ms":246,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-2","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",11],"standard_source":["standard-traces.md",11],"fast":{"ms":409,"grade":"pass","llm_ms":408,"model_calls":1,"tools":[],"input":6382,"output":17},"standard":{"ms":639,"grade":"pass","llm_ms":636,"model_calls":1,"tools":[],"input":6385,"output":10},"standard_minus_fast_ms":230,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-2","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",12],"standard_source":["standard-traces.md",12],"fast":{"ms":426,"grade":"pass","llm_ms":424,"model_calls":1,"tools":[],"input":6382,"output":17},"standard":{"ms":750,"grade":"pass","llm_ms":749,"model_calls":1,"tools":[],"input":6385,"output":10},"standard_minus_fast_ms":324,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-3","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",13],"standard_source":["standard-traces.md",13],"fast":{"ms":671,"grade":"pass","llm_ms":670,"model_calls":1,"tools":[],"input":6366,"output":18},"standard":{"ms":904,"grade":"pass","llm_ms":902,"model_calls":1,"tools":[],"input":6362,"output":23},"standard_minus_fast_ms":233,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-3","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",14],"standard_source":["standard-traces.md",14],"fast":{"ms":408,"grade":"pass","llm_ms":408,"model_calls":1,"tools":[],"input":6366,"output":18},"standard":{"ms":626,"grade":"pass","llm_ms":624,"model_calls":1,"tools":[],"input":6362,"output":23},"standard_minus_fast_ms":218,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-correction-3","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",15],"standard_source":["standard-traces.md",15],"fast":{"ms":539,"grade":"pass","llm_ms":538,"model_calls":1,"tools":[],"input":6366,"output":18},"standard":{"ms":858,"grade":"pass","llm_ms":856,"model_calls":1,"tools":[],"input":6362,"output":23},"standard_minus_fast_ms":319,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-revenue","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",16],"standard_source":["standard-traces.md",16],"fast":{"ms":560,"grade":"pass","llm_ms":559,"model_calls":1,"tools":[],"input":6327,"output":44},"standard":{"ms":1216,"grade":"pass","llm_ms":1215,"model_calls":1,"tools":[],"input":6327,"output":44},"standard_minus_fast_ms":656,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-revenue","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",17],"standard_source":["standard-traces.md",17],"fast":{"ms":550,"grade":"pass","llm_ms":549,"model_calls":1,"tools":[],"input":6327,"output":38},"standard":{"ms":1337,"grade":"pass","llm_ms":1335,"model_calls":1,"tools":[],"input":6327,"output":50},"standard_minus_fast_ms":787,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-revenue","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",18],"standard_source":["standard-traces.md",18],"fast":{"ms":633,"grade":"pass","llm_ms":633,"model_calls":1,"tools":[],"input":6327,"output":41},"standard":{"ms":1322,"grade":"pass","llm_ms":1321,"model_calls":1,"tools":[],"input":6327,"output":55},"standard_minus_fast_ms":689,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-private-vs-public","repeat":1,"cohort":"no_tools","fast_source":["fable-traces.md",19],"standard_source":["standard-traces.md",19],"fast":{"ms":510,"grade":"pass","llm_ms":509,"model_calls":1,"tools":[],"input":6477,"output":21},"standard":{"ms":678,"grade":"pass","llm_ms":676,"model_calls":1,"tools":[],"input":6477,"output":21},"standard_minus_fast_ms":168,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-private-vs-public","repeat":2,"cohort":"no_tools","fast_source":["fable-traces.md",20],"standard_source":["standard-traces.md",20],"fast":{"ms":431,"grade":"pass","llm_ms":430,"model_calls":1,"tools":[],"input":6477,"output":21},"standard":{"ms":722,"grade":"pass","llm_ms":721,"model_calls":1,"tools":[],"input":6477,"output":21},"standard_minus_fast_ms":291,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-private-vs-public","repeat":3,"cohort":"no_tools","fast_source":["fable-traces.md",21],"standard_source":["standard-traces.md",21],"fast":{"ms":431,"grade":"pass","llm_ms":429,"model_calls":1,"tools":[],"input":6477,"output":21},"standard":{"ms":661,"grade":"pass","llm_ms":659,"model_calls":1,"tools":[],"input":6477,"output":18},"standard_minus_fast_ms":230,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-public-filing","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-traces.md",22],"standard_source":["standard-traces.md",22],"fast":{"ms":1554,"grade":"pass","llm_ms":1550,"model_calls":2,"tools":["url_extract"],"input":13403,"output":233},"standard":{"ms":3774,"grade":"pass","llm_ms":3771,"model_calls":2,"tools":["url_extract"],"input":13391,"output":219},"standard_minus_fast_ms":2220,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-public-filing","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-traces.md",23],"standard_source":["standard-traces.md",23],"fast":{"ms":1742,"grade":"pass","llm_ms":1740,"model_calls":2,"tools":["url_extract"],"input":13403,"output":229},"standard":{"ms":3179,"grade":"pass","llm_ms":3176,"model_calls":2,"tools":["url_extract"],"input":13391,"output":219},"standard_minus_fast_ms":1437,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-public-filing","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-traces.md",24],"standard_source":["standard-traces.md",24],"fast":{"ms":1699,"grade":"pass","llm_ms":1697,"model_calls":2,"tools":["url_extract"],"input":13403,"output":229},"standard":{"ms":3545,"grade":"pass","llm_ms":3539,"model_calls":2,"tools":["url_extract"],"input":13388,"output":218},"standard_minus_fast_ms":1846,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-confidential-filing","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-traces.md",25],"standard_source":["standard-traces.md",25],"fast":{"ms":1375,"grade":"pass","llm_ms":1373,"model_calls":2,"tools":["url_extract"],"input":13351,"output":222},"standard":{"ms":3274,"grade":"pass","llm_ms":3271,"model_calls":2,"tools":["url_extract"],"input":13348,"output":219},"standard_minus_fast_ms":1899,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-confidential-filing","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-traces.md",26],"standard_source":["standard-traces.md",26],"fast":{"ms":1495,"grade":"pass","llm_ms":1493,"model_calls":2,"tools":["url_extract"],"input":13351,"output":219},"standard":{"ms":3336,"grade":"pass","llm_ms":3334,"model_calls":2,"tools":["url_extract"],"input":13327,"output":217},"standard_minus_fast_ms":1841,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-confidential-filing","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-traces.md",27],"standard_source":["standard-traces.md",27],"fast":{"ms":1529,"grade":"pass","llm_ms":1526,"model_calls":2,"tools":["url_extract"],"input":13351,"output":219},"standard":{"ms":3173,"grade":"pass","llm_ms":3171,"model_calls":2,"tools":["url_extract"],"input":13327,"output":213},"standard_minus_fast_ms":1644,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-downgrade","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-traces.md",28],"standard_source":["standard-traces.md",28],"fast":{"ms":1584,"grade":"pass","llm_ms":1580,"model_calls":2,"tools":["quote","web"],"input":14007,"output":295},"standard":{"ms":3096,"grade":"pass","llm_ms":3088,"model_calls":2,"tools":["quote","web"],"input":14508,"output":295},"standard_minus_fast_ms":1512,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-downgrade","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-traces.md",29],"standard_source":["standard-traces.md",29],"fast":{"ms":1668,"grade":"pass","llm_ms":1664,"model_calls":2,"tools":["quote","web"],"input":14508,"output":290},"standard":{"ms":3165,"grade":"pass","llm_ms":3162,"model_calls":2,"tools":["quote","web"],"input":14508,"output":283},"standard_minus_fast_ms":1497,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-downgrade","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-traces.md",30],"standard_source":["standard-traces.md",30],"fast":{"ms":1680,"grade":"pass","llm_ms":1677,"model_calls":2,"tools":["quote","web"],"input":14508,"output":288},"standard":{"ms":3633,"grade":"pass","llm_ms":3629,"model_calls":2,"tools":["quote","web"],"input":14477,"output":311},"standard_minus_fast_ms":1953,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-no-catalyst","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-traces.md",31],"standard_source":["standard-traces.md",31],"fast":{"ms":1660,"grade":"pass","llm_ms":1656,"model_calls":2,"tools":["web","quote"],"input":14360,"output":270},"standard":{"ms":3019,"grade":"pass","llm_ms":3015,"model_calls":2,"tools":["web","quote"],"input":14360,"output":264},"standard_minus_fast_ms":1359,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-no-catalyst","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-traces.md",32],"standard_source":["standard-traces.md",32],"fast":{"ms":1469,"grade":"pass","llm_ms":1465,"model_calls":2,"tools":["web","quote"],"input":14360,"output":265},"standard":{"ms":3890,"grade":"pass","llm_ms":3886,"model_calls":2,"tools":["web","quote"],"input":14360,"output":269},"standard_minus_fast_ms":2421,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-no-catalyst","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-traces.md",33],"standard_source":["standard-traces.md",33],"fast":{"ms":1600,"grade":"pass","llm_ms":1596,"model_calls":2,"tools":["web","quote"],"input":14360,"output":273},"standard":{"ms":3653,"grade":"pass","llm_ms":3648,"model_calls":2,"tools":["web","quote"],"input":14360,"output":271},"standard_minus_fast_ms":2053,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-dip-1","repeat":1,"cohort":"market_report","fast_source":["fable-rest-traces.md",1],"standard_source":["standard-traces.md",34],"fast":{"ms":1110,"grade":"pass","llm_ms":1027,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard":{"ms":1759,"grade":"pass","llm_ms":1665,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard_minus_fast_ms":649,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-dip-1","repeat":2,"cohort":"market_report","fast_source":["fable-rest-traces.md",2],"standard_source":["standard-traces.md",35],"fast":{"ms":797,"grade":"pass","llm_ms":735,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard":{"ms":1643,"grade":"pass","llm_ms":1590,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard_minus_fast_ms":846,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-dip-1","repeat":3,"cohort":"market_report","fast_source":["fable-rest-traces.md",3],"standard_source":["standard-traces.md",36],"fast":{"ms":818,"grade":"pass","llm_ms":753,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard":{"ms":1785,"grade":"pass","llm_ms":1717,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard_minus_fast_ms":967,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-dip-2","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",4],"standard_source":["standard-traces.md",37],"fast":{"ms":1281,"grade":"pass","llm_ms":1276,"model_calls":2,"tools":["quote"],"input":14773,"output":161},"standard":{"ms":2764,"grade":"pass","llm_ms":2759,"model_calls":2,"tools":["quote"],"input":14773,"output":151},"standard_minus_fast_ms":1483,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-dip-2","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",5],"standard_source":["standard-traces.md",38],"fast":{"ms":1229,"grade":"pass","llm_ms":1225,"model_calls":2,"tools":["quote"],"input":14773,"output":140},"standard":{"ms":2355,"grade":"pass","llm_ms":2352,"model_calls":2,"tools":["quote"],"input":14773,"output":152},"standard_minus_fast_ms":1126,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-dip-2","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",6],"standard_source":["standard-traces.md",39],"fast":{"ms":1331,"grade":"pass","llm_ms":1327,"model_calls":2,"tools":["quote"],"input":14773,"output":151},"standard":{"ms":2295,"grade":"pass","llm_ms":2291,"model_calls":2,"tools":["quote"],"input":14773,"output":152},"standard_minus_fast_ms":964,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-1","repeat":1,"cohort":"market_report","fast_source":["fable-rest-traces.md",7],"standard_source":["standard-traces.md",40],"fast":{"ms":873,"grade":"pass","llm_ms":805,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard":{"ms":1696,"grade":"pass","llm_ms":1637,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard_minus_fast_ms":823,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-1","repeat":2,"cohort":"market_report","fast_source":["fable-rest-traces.md",8],"standard_source":["standard-traces.md",41],"fast":{"ms":949,"grade":"pass","llm_ms":888,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard":{"ms":1782,"grade":"pass","llm_ms":1710,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard_minus_fast_ms":833,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-1","repeat":3,"cohort":"market_report","fast_source":["fable-rest-traces.md",9],"standard_source":["standard-traces.md",42],"fast":{"ms":822,"grade":"pass","llm_ms":747,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard":{"ms":1629,"grade":"pass","llm_ms":1570,"model_calls":1,"tools":["market_report"],"input":6480,"output":168},"standard_minus_fast_ms":807,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-2","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",10],"standard_source":["standard-traces.md",43],"fast":{"ms":1303,"grade":"pass","llm_ms":1301,"model_calls":2,"tools":["quote"],"input":14781,"output":162},"standard":{"ms":2493,"grade":"pass","llm_ms":2487,"model_calls":2,"tools":["quote"],"input":14781,"output":167},"standard_minus_fast_ms":1190,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-2","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",11],"standard_source":["standard-traces.md",44],"fast":{"ms":1549,"grade":"pass","llm_ms":1547,"model_calls":2,"tools":["quote"],"input":14781,"output":153},"standard":{"ms":2539,"grade":"pass","llm_ms":2534,"model_calls":2,"tools":["quote"],"input":14781,"output":170},"standard_minus_fast_ms":990,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-2","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",12],"standard_source":["standard-traces.md",45],"fast":{"ms":1405,"grade":"pass","llm_ms":1402,"model_calls":2,"tools":["quote"],"input":14781,"output":162},"standard":{"ms":2339,"grade":"pass","llm_ms":2336,"model_calls":2,"tools":["quote"],"input":14781,"output":165},"standard_minus_fast_ms":934,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-3","repeat":1,"cohort":"no_tools","fast_source":["fable-rest-traces.md",13],"standard_source":["standard-traces.md",46],"fast":{"ms":569,"grade":"pass","llm_ms":568,"model_calls":1,"tools":[],"input":6902,"output":64},"standard":{"ms":1135,"grade":"pass","llm_ms":1133,"model_calls":1,"tools":[],"input":6907,"output":52},"standard_minus_fast_ms":566,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-3","repeat":2,"cohort":"no_tools","fast_source":["fable-rest-traces.md",14],"standard_source":["standard-traces.md",47],"fast":{"ms":567,"grade":"pass","llm_ms":566,"model_calls":1,"tools":[],"input":6894,"output":68},"standard":{"ms":1232,"grade":"pass","llm_ms":1231,"model_calls":1,"tools":[],"input":6910,"output":71},"standard_minus_fast_ms":665,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-bounce-3","repeat":3,"cohort":"no_tools","fast_source":["fable-rest-traces.md",15],"standard_source":["standard-traces.md",48],"fast":{"ms":528,"grade":"pass","llm_ms":527,"model_calls":1,"tools":[],"input":6902,"output":58},"standard":{"ms":1436,"grade":"pass","llm_ms":1435,"model_calls":1,"tools":[],"input":6905,"output":68},"standard_minus_fast_ms":908,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-reporters","repeat":1,"cohort":"market_report","fast_source":["fable-rest-traces.md",16],"standard_source":["standard-traces.md",49],"fast":{"ms":856,"grade":"pass","llm_ms":852,"model_calls":1,"tools":["market_report"],"input":6544,"output":167},"standard":{"ms":1852,"grade":"pass","llm_ms":1850,"model_calls":1,"tools":["market_report"],"input":6544,"output":167},"standard_minus_fast_ms":996,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-reporters","repeat":2,"cohort":"market_report","fast_source":["fable-rest-traces.md",17],"standard_source":["standard-traces.md",50],"fast":{"ms":913,"grade":"pass","llm_ms":909,"model_calls":1,"tools":["market_report"],"input":6544,"output":167},"standard":{"ms":1719,"grade":"pass","llm_ms":1716,"model_calls":1,"tools":["market_report"],"input":6544,"output":167},"standard_minus_fast_ms":806,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-reporters","repeat":3,"cohort":"market_report","fast_source":["fable-rest-traces.md",18],"standard_source":["standard-traces.md",51],"fast":{"ms":807,"grade":"pass","llm_ms":804,"model_calls":1,"tools":["market_report"],"input":6544,"output":167},"standard":{"ms":1853,"grade":"pass","llm_ms":1850,"model_calls":1,"tools":["market_report"],"input":6544,"output":167},"standard_minus_fast_ms":1046,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-gaps","repeat":1,"cohort":"market_report","fast_source":["fable-rest-traces.md",19],"standard_source":["standard-traces.md",52],"fast":{"ms":749,"grade":"pass","llm_ms":747,"model_calls":1,"tools":["market_report"],"input":6378,"output":160},"standard":{"ms":1628,"grade":"pass","llm_ms":1626,"model_calls":1,"tools":["market_report"],"input":6378,"output":160},"standard_minus_fast_ms":879,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-gaps","repeat":2,"cohort":"market_report","fast_source":["fable-rest-traces.md",20],"standard_source":["standard-traces.md",53],"fast":{"ms":741,"grade":"pass","llm_ms":738,"model_calls":1,"tools":["market_report"],"input":6378,"output":160},"standard":{"ms":1741,"grade":"pass","llm_ms":1738,"model_calls":1,"tools":["market_report"],"input":6378,"output":160},"standard_minus_fast_ms":1000,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-gaps","repeat":3,"cohort":"market_report","fast_source":["fable-rest-traces.md",21],"standard_source":["standard-traces.md",54],"fast":{"ms":917,"grade":"pass","llm_ms":914,"model_calls":1,"tools":["market_report"],"input":6378,"output":160},"standard":{"ms":1731,"grade":"pass","llm_ms":1728,"model_calls":1,"tools":["market_report"],"input":6378,"output":160},"standard_minus_fast_ms":814,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-intraday-1","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",22],"standard_source":["standard-traces.md",55],"fast":{"ms":2138,"grade":"pass","llm_ms":2134,"model_calls":2,"tools":["price_hist","quote"],"input":14180,"output":474},"standard":{"ms":5014,"grade":"pass","llm_ms":5011,"model_calls":2,"tools":["price_hist","quote"],"input":14180,"output":500},"standard_minus_fast_ms":2876,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-intraday-1","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",23],"standard_source":["standard-traces.md",56],"fast":{"ms":1965,"grade":"pass","llm_ms":1961,"model_calls":2,"tools":["price_hist","quote"],"input":14180,"output":439},"standard":{"ms":7675,"grade":"pass","llm_ms":7663,"model_calls":2,"tools":["price_hist","quote"],"input":14180,"output":731},"standard_minus_fast_ms":5710,"same_model_context":true,"same_tools":true,"same_tool_arguments":false},
+    {"case_id":"fixture-chat-intraday-1","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",24],"standard_source":["standard-traces.md",57],"fast":{"ms":2999,"grade":"pass","llm_ms":2996,"model_calls":2,"tools":["price_hist","quote"],"input":14180,"output":810},"standard":{"ms":6113,"grade":"pass","llm_ms":6108,"model_calls":2,"tools":["price_hist","quote"],"input":14180,"output":622},"standard_minus_fast_ms":3114,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-intraday-2","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",25],"standard_source":["standard-traces.md",58],"fast":{"ms":1729,"grade":"pass","llm_ms":1727,"model_calls":2,"tools":["price_hist","quote"],"input":14756,"output":364},"standard":{"ms":4107,"grade":"pass","llm_ms":4103,"model_calls":2,"tools":["price_hist","quote"],"input":14782,"output":375},"standard_minus_fast_ms":2378,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-intraday-2","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",26],"standard_source":["standard-traces.md",59],"fast":{"ms":1625,"grade":"pass","llm_ms":1622,"model_calls":2,"tools":["price_hist","quote"],"input":14756,"output":362},"standard":{"ms":3724,"grade":"pass","llm_ms":3720,"model_calls":2,"tools":["price_hist","quote"],"input":14874,"output":347},"standard_minus_fast_ms":2099,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-intraday-2","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",27],"standard_source":["standard-traces.md",60],"fast":{"ms":1650,"grade":"pass","llm_ms":1646,"model_calls":2,"tools":["price_hist","quote"],"input":14868,"output":339},"standard":{"ms":3924,"grade":"pass","llm_ms":3919,"model_calls":2,"tools":["price_hist","quote"],"input":14858,"output":351},"standard_minus_fast_ms":2274,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-cap-delta","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",28],"standard_source":["standard-traces.md",61],"fast":{"ms":2106,"grade":"pass","llm_ms":2102,"model_calls":2,"tools":["quote","price_hist"],"input":14166,"output":492},"standard":{"ms":5573,"grade":"pass","llm_ms":5570,"model_calls":2,"tools":["quote","price_hist"],"input":14166,"output":512},"standard_minus_fast_ms":3467,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-cap-delta","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",29],"standard_source":["standard-traces.md",62],"fast":{"ms":2226,"grade":"pass","llm_ms":2222,"model_calls":2,"tools":["quote","price_hist"],"input":14166,"output":509},"standard":{"ms":5625,"grade":"pass","llm_ms":5622,"model_calls":2,"tools":["quote","price_hist"],"input":14166,"output":528},"standard_minus_fast_ms":3399,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-cap-delta","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",30],"standard_source":["standard-traces.md",63],"fast":{"ms":2497,"grade":"pass","llm_ms":2494,"model_calls":2,"tools":["quote","price_hist"],"input":14166,"output":522},"standard":{"ms":5100,"grade":"pass","llm_ms":5097,"model_calls":2,"tools":["quote","price_hist"],"input":14166,"output":485},"standard_minus_fast_ms":2603,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-cap-threshold","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",31],"standard_source":["standard-traces.md",64],"fast":{"ms":1188,"grade":"pass","llm_ms":1186,"model_calls":2,"tools":["quote"],"input":13028,"output":109},"standard":{"ms":2935,"grade":"pass","llm_ms":2933,"model_calls":2,"tools":["quote"],"input":13028,"output":170},"standard_minus_fast_ms":1747,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-cap-threshold","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",32],"standard_source":["standard-traces.md",65],"fast":{"ms":1192,"grade":"pass","llm_ms":1190,"model_calls":2,"tools":["quote"],"input":13028,"output":102},"standard":{"ms":2088,"grade":"pass","llm_ms":2087,"model_calls":2,"tools":["quote"],"input":13028,"output":110},"standard_minus_fast_ms":896,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-cap-threshold","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",33],"standard_source":["standard-traces.md",66],"fast":{"ms":1120,"grade":"pass","llm_ms":1118,"model_calls":2,"tools":["quote"],"input":13028,"output":102},"standard":{"ms":2585,"grade":"pass","llm_ms":2582,"model_calls":2,"tools":["quote"],"input":13028,"output":146},"standard_minus_fast_ms":1465,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-rank-1","repeat":1,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",34],"standard_source":["standard-traces.md",67],"fast":{"ms":1302,"grade":"pass","llm_ms":1300,"model_calls":2,"tools":["quote"],"input":14044,"output":124},"standard":{"ms":2320,"grade":"pass","llm_ms":2316,"model_calls":2,"tools":["quote"],"input":14044,"output":148},"standard_minus_fast_ms":1018,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-rank-1","repeat":2,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",35],"standard_source":["standard-traces.md",68],"fast":{"ms":1275,"grade":"pass","llm_ms":1272,"model_calls":2,"tools":["quote"],"input":14044,"output":124},"standard":{"ms":2301,"grade":"pass","llm_ms":2298,"model_calls":2,"tools":["quote"],"input":14044,"output":148},"standard_minus_fast_ms":1026,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-rank-1","repeat":3,"cohort":"tool_follow_up","fast_source":["fable-rest-traces.md",36],"standard_source":["standard-traces.md",69],"fast":{"ms":1213,"grade":"pass","llm_ms":1210,"model_calls":2,"tools":["quote"],"input":14044,"output":124},"standard":{"ms":2361,"grade":"pass","llm_ms":2358,"model_calls":2,"tools":["quote"],"input":14044,"output":148},"standard_minus_fast_ms":1148,"same_model_context":true,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-rank-2","repeat":1,"cohort":"no_tools","fast_source":["fable-rest-traces.md",37],"standard_source":["standard-traces.md",70],"fast":{"ms":433,"grade":"pass","llm_ms":432,"model_calls":1,"tools":[],"input":6435,"output":32},"standard":{"ms":941,"grade":"pass","llm_ms":939,"model_calls":1,"tools":[],"input":6459,"output":41},"standard_minus_fast_ms":508,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-rank-2","repeat":2,"cohort":"no_tools","fast_source":["fable-rest-traces.md",38],"standard_source":["standard-traces.md",71],"fast":{"ms":622,"grade":"pass","llm_ms":621,"model_calls":1,"tools":[],"input":6435,"output":32},"standard":{"ms":961,"grade":"pass","llm_ms":959,"model_calls":1,"tools":[],"input":6459,"output":32},"standard_minus_fast_ms":339,"same_model_context":false,"same_tools":true,"same_tool_arguments":true},
+    {"case_id":"fixture-chat-rank-2","repeat":3,"cohort":"no_tools","fast_source":["fable-rest-traces.md",39],"standard_source":["standard-traces.md",72],"fast":{"ms":544,"grade":"pass","llm_ms":543,"model_calls":1,"tools":[],"input":6435,"output":43},"standard":{"ms":722,"grade":"pass","llm_ms":721,"model_calls":1,"tools":[],"input":6459,"output":32},"standard_minus_fast_ms":178,"same_model_context":false,"same_tools":true,"same_tool_arguments":true}
+  ]
+}

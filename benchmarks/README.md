@@ -104,6 +104,7 @@ rolling usage window. Never commit it or reuse an earlier authorization.
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 17: Fable 5.2 Low Standard vs Fast, 72 matched turns](results/2026-12-17-fable-speed/results.md)
 - [December 17: Fable, Opus and Sonnet Discord replays and raw traces](results/2026-12-17-discord-quality/results.md)
 - [December 16: conversation and watchlist replays](results/2026-12-16-fable-replays/results.md)
 - [December 11: Fable vs Sol](results/2026-12-11-fable-sol/results.md)
