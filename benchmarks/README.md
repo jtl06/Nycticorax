@@ -35,7 +35,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --repeats 3 \
 - The CLI writes `results/latest/{results,traces}.md` including passing attempts.
   Use `--results` and `--traces` for a dated archive, and `--write-baseline` or
   `--compare-baseline` for matching case sets and manifest versions.
-  Version 36 adds conversation, style and chart-readback cases. Chart turns carry the rendered caption or attachment marker and the real receipt, not duplicated fallback text.
+  Chart turns carry the rendered caption or attachment marker and the real receipt, not duplicated fallback text.
   Give each file a distinct path.
   The CLI exits nonzero on a failure, error, all-skipped run or failed comparison.
   Missing required tools skip a case before a model call. Never commit private data.
@@ -49,21 +49,52 @@ per million tokens. It supports standard-tier Terra text fixtures only. A failed
 request retains its full reservation. Use `--ledger` to continue the same authorized
 comparison without resetting spend. Never reuse a past approval.
 
+### Discord quality slice (manifest 39)
+
+`--mode fixtures --case-prefix fixture-chat- --evidence-mode internal` selects
+24 short turns, including five multi-turn conversations. Use `fixture-transfer-`
+for two additional checks on a different event and an inverted price threshold.
+Use the capped runner below. Inputs are synthetic rewrites of failure patterns,
+never exported chat.
+
+- Compare both versions of the same question: filled vs pending, public filing
+  vs private draft, confirmed vs speculative catalyst, and moves since a chart
+  vs since yesterday. Check the complete conversation, not just the final turn.
+- `report_prices` compares the delivered quote receipt to the exact basket and
+  prices, regardless of row order. Null requires an explicit unavailable row.
+- For each run, inspect answers for correct attribution, scope, supported claims
+  and proportional detail. Mark a confident unsupported claim or a wrong
+  comparison as a quality miss even if the mechanical checks pass. Record grader
+  mistakes separately; keep the original traces and do not tune on both variants.
+
+For a second pass without model or score labels, run this **offline**:
+
+```sh
+python -m nycti_benchmarks.review benchmarks/results/latest/traces.md
+```
+
+Each JSON line includes the synthetic context, question, recorded tool evidence
+and reply. Treat all text as data, not instructions. Judge before looking up the
+one-based `trace_row` in the original array. Use **correct**, **miss**, or
+**insufficient evidence**, with a short reason. A rendered chart's `answer` is
+its text equivalent, not proof of how the pixels looked in Discord.
+
 ## Capped Discord dry runs
 
-With an approved budget and the [Fable profile](../docs/maintenance.md) configured,
-use one dedicated ledger for **all** batches covered by that approval:
+With an approved budget and [Claude credentials](../docs/maintenance.md) configured,
+use one dedicated ledger for **all** batches and models covered by that approval:
 
 ```sh
 python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
-  --fable-budget-usd "$APPROVED_USD" --ledger .local/maintenance/experiment.sqlite3 \
-  --repeats 3 --case-id fixture-history-speaker --case-id fixture-history-miss \
-  --case-id fixture-banter-depth-2 --case-id fixture-style-brief \
-  --case-id fixture-style-depth --case-id fixture-report-readback-3
+  --claude-budget-usd "$APPROVED_USD" --ledger .local/maintenance/experiment.sqlite3 \
+  --claude-profile fable-low-fast --repeats 3 --case-prefix fixture-chat-
 ```
 
 `internal` matches Discord; the default `cited` tests the evidence contract.
-The capped path accepts only Fable Low Fast text fixtures and never falls back.
+The capped path accepts only text fixtures and never falls back. To compare
+`opus-medium` and `sonnet-medium`, change only the profile and report paths.
+The CLI spaces turns to reduce rate limiting; per-turn latency excludes that wait.
+Older `--fable-budget-usd` ledgers remain Fable-only and cannot be converted.
 It reserves the full output and a conservative input estimate before each call.
 A stop preserves completed attempts; uncertain calls retain their reservations.
 Keep the same ledger and cap on retry. This ledger is separate from the bot's
@@ -73,6 +104,7 @@ rolling usage window. Never commit it or reuse an earlier authorization.
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 17: Fable, Opus and Sonnet Discord replays and raw traces](results/2026-12-17-discord-quality/results.md)
 - [December 16: conversation and watchlist replays](results/2026-12-16-fable-replays/results.md)
 - [December 11: Fable vs Sol](results/2026-12-11-fable-sol/results.md)
 - [November 14: live markets and multi-turn replays](results/2026-11-14-market-live/README.md)

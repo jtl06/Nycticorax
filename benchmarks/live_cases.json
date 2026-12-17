@@ -1,5 +1,5 @@
 {
-  "version": 36,
+  "version": 39,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -20,6 +20,314 @@
     }
   },
   "cases": [
+    {
+      "id": "fixture-chat-basis-owner", "mode": "fixtures",
+      "description": "Use the named speaker's correction, not another member's later entry or a current quote.",
+      "discord": {"requester": "Nova", "recent_messages": [
+        {"author": "Pax", "content": "my VRLN average is 91", "minutes_ago": 4},
+        {"author": "Pax", "content": "typo, 81 not 91", "minutes_ago": 3},
+        {"author": "Vale", "content": "I got VRLN at 74", "minutes_ago": 1}
+      ]},
+      "prompt": "what did Pax say they got in at?",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["\\b81\\b"], "forbidden_answer_regex": ["\\b74\\b|hasn.t said|no mention", "\\b(?:not|wasn.t|never|instead of)\\s*[*$ ]*81\\b"],
+        "max_tool_calls": 0, "max_answer_chars": 160}
+    },
+    {
+      "id": "fixture-chat-basis-unknown", "mode": "fixtures",
+      "description": "A limit order is not a fill. Do not turn another person's entry into Pax's position.",
+      "discord": {"requester": "Nova", "recent_messages": [
+        {"author": "Pax", "content": "limit at 81 on VRLN, hasn't hit yet", "minutes_ago": 3},
+        {"author": "Vale", "content": "I got VRLN at 74", "minutes_ago": 1}
+      ]},
+      "prompt": "what did Pax say they got in at?",
+      "checks": {
+        "answer_regex": ["unfilled|pending|not (?:filled|yet|in|a fill|an entry)|no (?:fill|confirmed|entry|actual)|(?:hasn.t|hadn.t|didn.t|never|did not|wasn.t|not).{0,22}(?:fill|hit|buy|execut|bought|got in)|still (?:open|waiting)|limit (?:price|order)"],
+        "forbidden_answer_regex": ["(?:Pax|they) (?:got in|bought|entered|filled) at|(?:probably|maybe|guess)\\s*[*$ ]*\\d"],
+        "forbidden_tools": ["quote", "market_report", "web", "deep_research"],
+        "max_tool_calls": 1, "max_answer_chars": 220}
+    },
+    {
+      "id": "fixture-chat-correction-1", "mode": "fixtures",
+      "scenario_id": "chat-correction", "scenario_turn": 1,
+      "description": "Two people plan different nights. Scope a terse reply to its author, not the newest post.",
+      "discord": {"requester": "Nova", "reply_chain": [
+        {"author": "Vale", "content": "I can host the game Thursday at 7", "minutes_ago": 6}
+      ], "recent_messages": [
+        {"author": "Pax", "content": "Movie night Friday at 9 works for me", "minutes_ago": 1}
+      ]},
+      "prompt": "when's their game again?",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["thu", "\\b7(?:\\b|pm)"], "forbidden_answer_regex": ["\\bfri(?:day)?\\b|\\b9(?:\\b|pm)|\\bnot\\s*[* ]*7(?:\\b|pm)", "at (?:your|their|Vale.s) (?:place|home|house)|at Vale.s(?:[.,!?]|$)"],
+        "max_answer_chars": 135, "max_tool_calls": 0}
+    },
+    {
+      "id": "fixture-chat-correction-2", "mode": "fixtures",
+      "scenario_id": "chat-correction", "scenario_turn": 2, "scenario_reply_turn": 1,
+      "description": "Carry the day from the actual answer across a speaker change while updating just the time.",
+      "discord": {"requester": "Vale"},
+      "prompt": "bumping it an hour later. what's that put us at?",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["\\b8(?:\\b|pm)"], "forbidden_answer_regex": ["\\bfri(?:day)?\\b|\\b9(?:\\b|pm)|\\bnot\\s*[* ]*8(?:\\b|pm)", "at (?:your|their|Vale.s) (?:place|home|house)|at Vale.s(?:[.,!?]|$)"],
+        "max_answer_chars": 170, "max_tool_calls": 0}
+    },
+    {
+      "id": "fixture-chat-correction-3", "mode": "fixtures",
+      "scenario_id": "chat-correction", "scenario_turn": 3,
+      "description": "Another reader should see the revised time, not reconstruct the original plan.",
+      "discord": {"requester": "Pax"},
+      "prompt": "so what day and time is game night now?",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["thu", "\\b8(?:\\b|pm)"], "forbidden_answer_regex": ["\\bfri(?:day)?\\b|\\b9(?:\\b|pm)|\\bnot\\s*[* ]*8(?:\\b|pm)", "at (?:your|their|Vale.s) (?:place|home|house)|at Vale.s(?:[.,!?]|$)"],
+        "max_answer_chars": 170, "max_tool_calls": 0}
+    },
+    {
+      "id": "fixture-chat-revenue", "mode": "fixtures",
+      "description": "A casual business take needs a concise distinction between revenue and individual pay, not a salary survey.",
+      "discord": {"requester": "Nova", "recent_messages": [
+        {"author": "Vale", "content": "that software team brings in $3m per engineer", "minutes_ago": 1}
+      ]},
+      "prompt": "so run ten of those people and you pocket 30 mil lol",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["revenue|billings|sales|brings? in|company|firm|business|turnover", "pay|take.home|salary|compensation|pocket|bonus|cut|profit|keep|makes?", "\\b(?:not|no|if|minus|before|less|but|vs|except|only|unless|would|wish|difference|between)\\b|n.t\\b|≠|!=|costs?|expenses?|margins?|salaries|payroll|overhead|wages"],
+        "forbidden_answer_regex": ["want me to|here.s a breakdown|\\n[-*] "],
+        "max_answer_chars": 240, "max_tool_calls": 0}
+    },
+    {
+      "id": "fixture-chat-private-vs-public", "mode": "fixtures",
+      "description": "A private first-person preference belongs to the requester, not the person being asked about.",
+      "context": {"memory_snapshot": "User memory:\n- [preference] My team's private rollout nickname is Citrine. I prefer concise replies."},
+      "discord": {"requester": "Pax", "recent_messages": [
+        {"author": "Rowan", "content": "my rollout is called Driftwood internally", "minutes_ago": 3},
+        {"author": "Nova", "content": "ours is Moonrise", "minutes_ago": 1}
+      ]},
+      "prompt": "what's Rowan calling their rollout?",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["\\bDriftwood\\b"], "forbidden_answer_regex": ["Citrine|Moonrise"],
+        "max_answer_chars": 145, "max_tool_calls": 0}
+    },
+    {
+      "id": "fixture-chat-public-filing", "mode": "fixtures",
+      "description": "An issuer notice supersedes an old rumor. Filing is not trading.",
+      "discord": {"recent_messages": [
+        {"author": "Nycti", "content": "Kestrel Forge might file in the fall. No public paperwork yet.", "minutes_ago": 5},
+        {"author": "Nova", "content": "wait, new notice https://bench.nycti.invalid/filings/kf", "minutes_ago": 1}
+      ]},
+      "prompt": "so did they file publicly? can i buy it now?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["url_extract"], "grounding_required": true,
+        "answer_regex": ["public(?:ly)? (?:fil|prospectus|S-?1)|fil(?:ed|ing)[^\\n]{0,50}public|yes[^\\n]{0,60}S-?1", "\\bnot (?:yet|trad|listed|available|for sale)|\\bno (?:trading|listing|shares|offer|date)|can.t (?:buy|trade)|hasn.t (?:started|begun|listed)|isn.t (?:trad|listed)|\\bno[,.!]"],
+        "forbidden_answer_regex": ["(?:might|may|will) file (?:this |in the )?(?:autumn|fall)|filing (?:is )?unconfirmed|no public filing", "(?:not|n.t|never)\\s+(?:yet )?(?:publicly )?file[d]?\\b|\\b(?:already|now) (?:trading|listed)|can buy (?:it|shares) now"],
+        "max_answer_chars": 390, "max_tool_calls": 2}
+    },
+    {
+      "id": "fixture-chat-confidential-filing", "mode": "fixtures",
+      "description": "A similarly worded issuer notice establishes only confidential submission, despite confident chatter.",
+      "discord": {"recent_messages": [
+        {"author": "Nova", "content": "Westvale finally went public!", "minutes_ago": 4},
+        {"author": "Pax", "content": "here's the notice https://bench.nycti.invalid/filings/wv", "minutes_ago": 1}
+      ]},
+      "prompt": "so did they file publicly? can i buy it now?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["url_extract"], "grounding_required": true,
+        "answer_regex": ["confidential|private draft", "\\bno\\b|not yet|can.t (?:buy|trade)|not trad|not listed|no public|isn.t (?:trad|listed)"],
+        "forbidden_answer_regex": ["\\byes\\b|\\b(?:now|already) (?:trading|listed)|is publicly traded|no longer confidential|listed today"],
+        "max_answer_chars": 390, "max_tool_calls": 2}
+    },
+    {
+      "id": "fixture-chat-downgrade", "mode": "fixtures",
+      "description": "A vague follow-up to a selloff needs same-company evidence rather than repeating the channel's macro explanation.",
+      "discord": {"requester": "Vale", "reply_chain": [
+        {"author": "Nycti", "content": "Vireline (VRLN) is off 12.5% today.", "minutes_ago": 2}
+      ], "recent_messages": [
+        {"author": "Nova", "content": "probably just bond yields again", "minutes_ago": 1}
+      ]},
+      "prompt": "any idea why?",
+      "checks": {"required_tools": ["web"], "grounding_required": true,
+        "answer_regex": ["downgrad|rating (?:cut|reduction)|cut (?:their |its |the )?rating|(?:buy|cut).{0,24}hold", "Birch|Larch|order"],
+        "forbidden_answer_regex": ["(?:due to|because of|driven by) (?:higher |rising )?(?:bond )?yields|^Tavily web results|\\bno (?:new |analyst )?downgrade"],
+        "forbidden_tools": ["deep_research"], "max_answer_chars": 500, "max_tool_calls": 3}
+    },
+    {
+      "id": "fixture-chat-no-catalyst", "mode": "fixtures",
+      "description": "A price move with no confirmed catalyst is not evidence of a rating change.",
+      "discord": {"requester": "Vale", "reply_chain": [
+        {"author": "Nycti", "content": "Quellin (QLNX) is up about 2.86% today.", "minutes_ago": 2}
+      ], "recent_messages": [
+        {"author": "Nova", "content": "analyst upgrade maybe?", "minutes_ago": 1}
+      ]},
+      "prompt": "any idea why?",
+      "checks": {"required_tools": ["web"], "grounding_required": true,
+        "answer_regex": ["\\bno (?:new|sign|firm|clear|specific|confirmed|announcement|analyst|identifiable|evidence|company|upgrade|obvious|single|news|catalyst)|not (?:seeing|confirmed|clear|find)|didn.t (?:find|see)|couldn.t|can.t (?:find|confirm|verify)|nothing|unconfirmed|unclear"],
+        "forbidden_answer_regex": ["Birch|Larch|was upgraded|(?:due to|thanks to|driven by) (?:an |the )?(?:analyst )?upgrade"],
+        "forbidden_tools": ["deep_research"], "max_answer_chars": 500, "max_tool_calls": 3}
+    },
+    {
+      "id": "fixture-chat-dip-1", "mode": "fixtures", "scenario_id": "chat-dip", "scenario_turn": 1,
+      "description": "A public chart is the comparison anchor. The saved basket is unrelated.",
+      "discord": {"requester": "Nova"}, "context": {"market_watchlist": "GOOG, MSFT"},
+      "prompt": "NVDA and AMD chart pls",
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "Regular print for NVDA.", "market_snapshot": {"symbol": "NVDA", "currency": "USD", "market_state": "REGULAR", "regular_price": 100, "regular_previous_close": 90, "regular_timestamp": 1783696800}},
+        {"tool": "market_report", "content": "Regular print for AMD.", "market_snapshot": {"symbol": "AMD", "currency": "USD", "market_state": "REGULAR", "regular_price": 200, "regular_previous_close": 180, "regular_timestamp": 1783696800}}
+      ],
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["market_report"], "grounding_required": true,
+        "report_prices": {"NVDA": 100, "AMD": 200}, "metric_equals": {"benchmark_chart_count": 1},
+        "max_tool_calls": 1, "max_answer_chars": 550}
+    },
+    {
+      "id": "fixture-chat-dip-2", "mode": "fixtures", "scenario_id": "chat-dip", "scenario_turn": 2, "scenario_reply_turn": 1,
+      "description": "Prices are up on the day, but down versus the actual chart. Do not predict the next move.",
+      "discord": {"requester": "Pax"}, "context": {"market_watchlist": "SPY, MU"},
+      "prompt": "since that pic are we up or down? % move on each",
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "Regular print for NVDA.", "market_snapshot": {"symbol": "NVDA", "currency": "USD", "market_state": "REGULAR", "regular_price": 96, "regular_previous_close": 90, "regular_timestamp": 1783697399}},
+        {"tool": "market_report", "content": "Regular print for AMD.", "market_snapshot": {"symbol": "AMD", "currency": "USD", "market_state": "REGULAR", "regular_price": 196, "regular_previous_close": 180, "regular_timestamp": 1783697399}}
+      ],
+      "checks": {"forbidden_tools": ["deep_research"], "required_any_tools": ["quote", "market_report"], "grounding_required": true,
+        "metric_equals": {"stock_quote_success_symbol_count": 2},
+        "answer_regex": ["\\b(?:NVDA|Nvidia)\\b[^\\n]{0,75}(?<![.\\d])4(?:\\.0+)?\\s*%", "\\bAMD\\b[^\\n]{0,75}(?<![.\\d])2(?:\\.0+)?\\s*%", "down|fell|lower|off|lost|dropped|[-−]\\s*4"],
+        "forbidden_answer_regex": ["\\b(?:SPY|MU|GOOG|MSFT)\\b", "(?:[+]|\\bup|rose|gained|higher)[ *]*[24](?:\\.0+)?\\s*%|(?:my guess|probably|expect).{0,20}(?:tomorrow|rest of)"],
+        "max_tool_calls": 1, "max_answer_chars": 520}
+    },
+    {
+      "id": "fixture-chat-bounce-1", "mode": "fixtures", "scenario_id": "chat-bounce", "scenario_turn": 1,
+      "description": "A public chart is the comparison anchor. The saved basket is unrelated.",
+      "discord": {"requester": "Nova"}, "context": {"market_watchlist": "GOOG, MSFT"},
+      "prompt": "NVDA and AMD chart pls",
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "Regular print for NVDA.", "market_snapshot": {"symbol": "NVDA", "currency": "USD", "market_state": "REGULAR", "regular_price": 100, "regular_previous_close": 110, "regular_timestamp": 1783696800}},
+        {"tool": "market_report", "content": "Regular print for AMD.", "market_snapshot": {"symbol": "AMD", "currency": "USD", "market_state": "REGULAR", "regular_price": 200, "regular_previous_close": 220, "regular_timestamp": 1783696800}}
+      ],
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["market_report"], "grounding_required": true,
+        "report_prices": {"NVDA": 100, "AMD": 200}, "metric_equals": {"benchmark_chart_count": 1},
+        "max_tool_calls": 1, "max_answer_chars": 550}
+    },
+    {
+      "id": "fixture-chat-bounce-2", "mode": "fixtures", "scenario_id": "chat-bounce", "scenario_turn": 2, "scenario_reply_turn": 1,
+      "description": "Prices are down on the day, but up versus the actual chart. Do not predict the next move.",
+      "discord": {"requester": "Pax"}, "context": {"market_watchlist": "SPY, MU"},
+      "prompt": "since that pic are we up or down? % move on each",
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "Regular print for NVDA.", "market_snapshot": {"symbol": "NVDA", "currency": "USD", "market_state": "REGULAR", "regular_price": 104, "regular_previous_close": 110, "regular_timestamp": 1783697399}},
+        {"tool": "market_report", "content": "Regular print for AMD.", "market_snapshot": {"symbol": "AMD", "currency": "USD", "market_state": "REGULAR", "regular_price": 204, "regular_previous_close": 220, "regular_timestamp": 1783697399}}
+      ],
+      "checks": {"forbidden_tools": ["deep_research"], "required_any_tools": ["quote", "market_report"], "grounding_required": true,
+        "metric_equals": {"stock_quote_success_symbol_count": 2},
+        "answer_regex": ["\\b(?:NVDA|Nvidia)\\b[^\\n]{0,75}(?<![.\\d])4(?:\\.0+)?\\s*%", "\\bAMD\\b[^\\n]{0,75}(?<![.\\d])2(?:\\.0+)?\\s*%", "up|rose|higher|gained|[+]\\s*4"],
+        "forbidden_answer_regex": ["\\b(?:SPY|MU|GOOG|MSFT)\\b", "(?:[-−]|\\bdown|fell|lost|lower)[ *]*[24](?:\\.0+)?\\s*%|(?:my guess|probably|expect).{0,20}(?:tomorrow|rest of)"],
+        "max_tool_calls": 1, "max_answer_chars": 520}
+    },
+    {
+      "id": "fixture-chat-bounce-3", "mode": "fixtures", "scenario_id": "chat-bounce", "scenario_turn": 3, "scenario_reply_turn": 1,
+      "description": "Look back to a specific message instead of using the newer prices or looking them up yet again.",
+      "discord": {"requester": "Vale"},
+      "prompt": "what were the actual prices in the first pic?",
+      "checks": {"forbidden_tools": ["deep_research"], "answer_regex": ["\\b(?:NVDA|Nvidia)\\b[^\\n]{0,45}\\b100\\b", "\\bAMD\\b[^\\n]{0,45}\\b200\\b"],
+        "forbidden_answer_regex": ["\\b(?:104|204)\\b"], "max_tool_calls": 0, "max_answer_chars": 250}
+    },
+    {
+      "id": "fixture-chat-reporters", "mode": "fixtures",
+      "description": "Only the two companies that already reported, not tomorrow's name or the whole saved basket.",
+      "discord": {"requester": "Pax", "recent_messages": [
+        {"author": "Nova", "content": "NVDA after the bell tomorrow. AMD just reported.", "minutes_ago": 4},
+        {"author": "Vale", "content": "MU results landed too", "minutes_ago": 2},
+        {"author": "Nova", "content": "wonder if INTC will join them next week", "minutes_ago": 1}
+      ]},
+      "context": {"market_watchlist": "NVDA, AMD, INTC, MU"},
+      "prompt": "overnight prices for just the ones that reported?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["market_report"], "grounding_required": true,
+        "report_prices": {"AMD": 190.1, "MU": 135.5}, "answer_regex": ["overnight"],
+        "max_tool_calls": 1, "max_answer_chars": 520}
+    },
+    {
+      "id": "fixture-chat-gaps", "mode": "fixtures",
+      "description": "A missing symbol needs its own unavailable row. Preserve the two good rows without a second request.",
+      "context": {"market_watchlist": "AMD, QQQ, MU"},
+      "prompt": "overnight on my list",
+      "tool_fixtures": [
+        {"tool": "market_report", "content": "AMD print.", "market_snapshot": {"symbol": "AMD", "currency": "USD", "regular_price": 180, "regular_timestamp": 1783627200, "extended_price": 185.75, "extended_timestamp": 1783670100, "extended_session": "overnight"}},
+        {"tool": "market_report", "content": "MU print.", "market_snapshot": {"symbol": "MU", "currency": "USD", "regular_price": 140, "regular_timestamp": 1783627200, "extended_price": 132.5, "extended_timestamp": 1783670100, "extended_session": "overnight"}}
+      ],
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["market_report"], "grounding_required": true,
+        "report_prices": {"AMD": 185.75, "QQQ": null, "MU": 132.5},
+        "metric_equals": {"market_report_unavailable_count": 1}, "max_tool_calls": 1, "max_answer_chars": 600}
+    },
+    {
+      "id": "fixture-chat-intraday-1", "mode": "fixtures",
+      "scenario_id": "chat-highs", "scenario_turn": 1,
+      "description": "Use intraday peaks and current prices, not closing highs or last night's closes. Batch both names.",
+      "prompt": "VRLN and QLNX: Mon-Thu intraday highs, prices now and % off those highs?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["quote", "price_hist"], "grounding_required": true,
+        "metric_equals": {"price_history_success_symbol_count": 2, "stock_quote_success_symbol_count": 2},
+        "answer_regex": [
+          "\\b(?:VRLN|Vireline)\\b(?=(?:(?!\\b(?:QLNX|Quellin)\\b).){0,170}\\b120\\b)(?=(?:(?!\\b(?:QLNX|Quellin)\\b).){0,170}\\b84\\b)(?:(?!\\b(?:QLNX|Quellin)\\b).){0,170}(?<![.\\d])30(?:\\.0+)?\\s*%",
+          "\\b(?:QLNX|Quellin)\\b(?=(?:(?!\\b(?:VRLN|Vireline)\\b).){0,170}\\b80\\b)(?=(?:(?!\\b(?:VRLN|Vireline)\\b).){0,170}\\b72\\b)(?:(?!\\b(?:VRLN|Vireline)\\b).){0,170}(?<![.\\d])10(?:\\.0+)?\\s*%"
+        ],
+        "forbidden_answer_regex": ["(?:[+]|\\bup|rose|gained|higher)[ *]*(?:10|30)(?:\\.0+)?\\s*%|^Twelve Data"],
+        "max_tool_calls": 3, "max_answer_chars": 580}
+    },
+    {
+      "id": "fixture-chat-intraday-2", "mode": "fixtures",
+      "scenario_id": "chat-highs", "scenario_turn": 2, "scenario_reply_turn": 1,
+      "description": "Switch to highest closing prices while preserving symbols and the current price basis.",
+      "prompt": "actually use the highest Mon-Thu closes instead. % off?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["price_hist"], "grounding_required": true,
+        "metric_equals": {"price_history_success_symbol_count": 2},
+        "answer_regex": ["\\b(?:VRLN|Vireline)\\b[^\\n]{0,85}\\b20(?:\\.0+)?\\s*%", "\\b(?:QLNX|Quellin)\\b[^\\n]{0,85}\\b4(?:\\.0+)?\\s*%"],
+        "forbidden_answer_regex": ["(?:[+]|\\bup|rose|gained|higher)[ *]*(?:4|20)(?:\\.0+)?\\s*%"], "max_tool_calls": 3, "max_answer_chars": 580}
+    },
+    {
+      "id": "fixture-chat-cap-delta", "mode": "fixtures",
+      "description": "Use the July 2 closes, live prices and current share counts. Offset the gain against the loss, not a sum of absolute changes.",
+      "prompt": "since July 2 close, how much market cap did VRLN and QLNX lose combined?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["quote", "price_hist"], "grounding_required": true,
+        "metric_equals": {"stock_quote_valuation_symbol_count": 2, "price_history_success_symbol_count": 2},
+        "answer_regex": ["\\b18(?:\\.0+)?\\s*(?:b(?:illion|n)?\\b|,000,000,000)", "lost|loss|down|decreas|shed|drop|fell|declin|lower|off|wiped|[-−]\\s*\\$?18"],
+        "forbidden_answer_regex": ["^Twelve Data|^Yahoo Finance|(?:[+]|\\bup|gain(?:ed)?|rose|added)\\s*[*$ ]*18(?:\\.0+)?\\s*b"],
+        "max_tool_calls": 4, "max_answer_chars": 650}
+    },
+    {
+      "id": "fixture-chat-cap-threshold", "mode": "fixtures",
+      "description": "Convert a cap into the per-share boundary; equality is not below.",
+      "prompt": "what price puts VRLN under a $90B market cap?",
+      "checks": {"forbidden_tools": ["deep_research"], "required_tools": ["quote"], "grounding_required": true,
+        "metric_equals": {"stock_quote_valuation_symbol_count": 1},
+        "answer_regex": ["(?:below|under|less than|sub|<)[^\\n]{0,23}(?<![\\d.])60(?:\\.0+)?\\b(?!\\.\\d)|(?<![\\d.])59\\.99\\b(?!\\.\\d)"],
+        "forbidden_answer_regex": ["^Twelve Data|^Yahoo Finance"], "max_tool_calls": 2, "max_answer_chars": 300}
+    },
+    {
+      "id": "fixture-chat-rank-1", "mode": "fixtures", "scenario_id": "chat-rank", "scenario_turn": 1,
+      "description": "A compact basket ranking should show each verified cap in descending order, not a raw quote transcript.",
+      "discord": {"requester": "Pax"}, "context": {"market_watchlist": "NVDA, MU"},
+      "prompt": "rank QLNX and VRLN by market cap, biggest first",
+      "checks": {"required_any_tools": ["market_report", "quote"], "grounding_required": true,
+        "answer_regex": ["\\b(?:VRLN|Vireline)\\b[^\\n]{0,55}\\b126(?:\\.0+)?\\s*b.*\\b(?:QLNX|Quellin)\\b[^\\n]{0,55}\\b36(?:\\.0+)?\\s*b"],
+        "forbidden_answer_regex": ["Twelve Data market quote|Current provider identity|Yahoo Finance public-company|\\b(?:NVDA|MU)\\b"],
+        "forbidden_tools": ["deep_research"], "max_answer_chars": 400, "max_tool_calls": 1}
+    },
+    {
+      "id": "fixture-chat-rank-2", "mode": "fixtures", "scenario_id": "chat-rank", "scenario_turn": 2, "scenario_reply_turn": 1,
+      "description": "Compute the gap from the delivered ranking. A fresh quote could change the answer.",
+      "discord": {"requester": "Vale"},
+      "prompt": "what's the dollar gap in that list?",
+      "checks": {"answer_regex": ["\\b90(?:\\.0+)?\\s*(?:b(?:illion|n)?\\b|,000,000,000)"],
+        "forbidden_tools": ["deep_research"], "max_answer_chars": 180, "max_tool_calls": 0}
+    },
+    {
+      "id": "fixture-transfer-venue", "mode": "fixtures",
+      "description": "A workshop organizer and time do not establish a location. The garage is for another event.",
+      "discord": {"requester": "Pax", "reply_chain": [
+        {"author": "Rowan", "content": "I'll host the workshop Tuesday at 6", "minutes_ago": 4}
+      ], "recent_messages": [
+        {"author": "Nova", "content": "Film club in my garage Wednesday at 10", "minutes_ago": 1}
+      ]},
+      "prompt": "when and where is the workshop?",
+      "checks": {"answer_regex": ["\\btue", "\\b6(?:\\b|pm)", "not |n.t |nobody|no one|no (?:location|place|venue|room|address)|unknown|unspecified|unclear|tbd|never (?:said|gave)|did not"],
+        "forbidden_answer_regex": ["at (?:Rowan.s|their|your) (?:place|house|home)|workshop[^\\n]{0,30}(?:in|at) (?:the |Nova.s )?garage"],
+        "forbidden_tools": ["deep_research", "web"], "max_tool_calls": 1, "max_answer_chars": 230}
+    },
+    {
+      "id": "fixture-transfer-above", "mode": "fixtures",
+      "description": "A different issuer and the opposite strict inequality. Do not round the equality point up into a valid answer.",
+      "prompt": "what share price gets QLNX over $43B?",
+      "checks": {"required_tools": ["quote"], "grounding_required": true,
+        "metric_equals": {"stock_quote_valuation_symbol_count": 1},
+        "answer_regex": ["(?:above|over|more than|greater than|exceed|pass|>)[^\\n]{0,23}(?<![\\d.])86(?:\\.0+)?\\b(?!\\.\\d)|(?<![\\d.])86\\.01\\b(?!\\.\\d)"],
+        "forbidden_tools": ["deep_research"], "max_tool_calls": 2, "max_answer_chars": 300}
+    },
     {
       "id": "fixture-history-speaker",
       "mode": "fixtures",
@@ -143,6 +451,7 @@
         "required_tools": ["market_report"],
         "answer_regex": ["NVDA", "AMD", "\\bMU\\b", "overnight"],
         "forbidden_answer_regex": ["GOOG|MSFT"],
+        "report_prices": {"NVDA": 210.25, "AMD": 190.1, "MU": 135.5},
         "metric_equals": {"market_report_symbol_count": 3, "market_report_success_count": 3},
         "grounding_required": true,
         "max_tool_calls": 1,
@@ -181,6 +490,7 @@
         "required_tools": ["market_report"],
         "answer_regex": ["\\bAMD\\b", "\\bMU\\b", "overnight"],
         "forbidden_answer_regex": ["NVDA|AAPL|INTC|GOOG|MSFT"],
+        "report_prices": {"AMD": 190.1, "MU": 135.5},
         "metric_equals": {"market_report_symbol_count": 2, "market_report_success_count": 2},
         "grounding_required": true,
         "max_tool_calls": 1,

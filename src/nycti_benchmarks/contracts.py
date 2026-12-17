@@ -55,6 +55,7 @@ class LiveBenchmarkChecks:
     metric_min: Mapping[str, float] = field(default_factory=dict)
     metric_max: Mapping[str, float] = field(default_factory=dict)
     metric_equals: Mapping[str, int | str] = field(default_factory=dict)
+    report_prices: Mapping[str, float | None] = field(default_factory=dict)
     grounding_required: bool = False
     image_delivery_required: bool = False
     max_answer_chars: int | None = None

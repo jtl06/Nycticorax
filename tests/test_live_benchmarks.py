@@ -42,7 +42,7 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
 
         manifest = load_live_benchmark_manifest()
 
-        self.assertEqual(36, manifest.version)
+        self.assertEqual(39, manifest.version)
         self.assertTrue(
             {
                 "fixture-earnings-comparison",
@@ -99,6 +99,9 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
     def test_parser_rejects_invalid_manifests(self) -> None:
         scenario_gap = {"version": 1, "cases": [_scenario_case("scenario-two", 2, "What did you say?")]}
         rows = (
+            ("bad_report_price", _patch_case(checks={"report_prices": {"MU": True}}), "report_prices"),
+            ("bad_report_symbol", _patch_case(checks={"report_prices": {"$MU": 10}}), "report_prices"),
+            ("empty_report_prices", _patch_case(checks={"report_prices": {}}), "report_prices"),
             ("image_fixture_path_traversal", _patch_case(image_fixture="../private.png"), "must be a relative"),
             (
                 "synthetic_context_on_canary",

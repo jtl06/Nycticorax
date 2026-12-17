@@ -115,6 +115,20 @@ _PAGES = {_key(page.url): page for page in (
                "AtlasDB 3.2 sustained 18,400 audited transactions per second with serializable writes.", ("atlasdb",)),
     FrozenPage(f"{_BENCH}/databases/novadb", "NovaDB 5.1 benchmark",
                "NovaDB 5.1 scanned 11.8 TB per minute in the published analytical benchmark.", ("novadb",)),
+    FrozenPage(f"{_BENCH}/news/vireline", "Vireline slides after two rating cuts",
+               "On July 10 Birch and Larch downgraded VRLN from Buy to Hold, citing weaker orders. "
+               "The sector index was little changed at the time.", ("vireline", "vrln"), published="2026-07-10"),
+    FrozenPage(f"{_BENCH}/news/quellin", "Quellin ticks higher",
+               "QLNX shares rose Friday alongside peers. No new company announcement or analyst rating change "
+               "was identified by the desk.", ("quellin", "qlnx"), published="2026-07-10"),
+    FrozenPage(f"{_BENCH}/news/kestrel", "Kestrel Forge weighs an IPO",
+               "Bankers said a public filing may come this autumn.", ("kestrel",), published="2026-06-03"),
+    FrozenPage(f"{_BENCH}/filings/kf", "Kestrel Forge investor notice",
+               "Kestrel Forge publicly filed its Form S-1 on July 9, 2026. Trading has not started. "
+               "No offer price or listing date has been set.", published="2026-07-09"),
+    FrozenPage(f"{_BENCH}/filings/wv", "Westvale investor notice",
+               "On July 9, 2026 Westvale submitted a confidential draft registration statement. "
+               "There is no public prospectus or listing date.", published="2026-07-09"),
     FrozenPage(
         "https://investor.nvidia.com/news/press-release-details/2026/"
         "NVIDIA-Announces-Financial-Results-for-First-Quarter-Fiscal-2027/default.aspx",
@@ -228,6 +242,7 @@ class FrozenQuote:
     session: str  # "regular" or "overnight"
     currency: str = "USD"
     source: str = _MARKET_URL
+    shares: int | None = None
 
 
 def _quote(name: str, price: float, move_percent: float, session: str, currency: str = "USD") -> FrozenQuote:
@@ -238,7 +253,15 @@ _ACME_CLOSES = (
     ("2026-07-06", 132.10), ("2026-07-07", 133.40), ("2026-07-08", 134.80),
     ("2026-07-09", 136.00), ("2026-07-10", 137.25),
 )
+# Completed sessions only. The highest trade, highest close and live price differ.
+_DAILY = {
+    "VRLN": ((102, 98, 100), (120, 99, 105), (108, 94, 98), (101, 90, 94), (98, 92, 96)),
+    "QLNX": ((63, 58, 60), (69, 60, 65), (80, 64, 74), (76, 71, 75), (75, 68, 70)),
+}
+_DAYS = ("2026-07-02", "2026-07-06", "2026-07-07", "2026-07-08", "2026-07-09")
 _MARKET_QUOTES = {
+    "VRLN": FrozenQuote("Vireline", 84, 96, "regular", source=f"{_BENCH}/market/vrln", shares=1_500_000_000),
+    "QLNX": FrozenQuote("Quellin", 72, 70, "regular", source=f"{_BENCH}/market/qlnx", shares=500_000_000),
     "ACME": FrozenQuote("Acme Corp", _ACME_CLOSES[-1][1], _ACME_CLOSES[-2][1], "regular", source=_ACME_URL),
     "^GSPC": _quote("S&P 500 Index", 6388.20, 0.08, "regular"),
     "^IXIC": _quote("Nasdaq Composite", 21025.40, 0.21, "regular"),
@@ -275,9 +298,10 @@ _REGULAR, _EXTENDED = _AS_OF - 3600, _AS_OF - 1
 
 
 def _now_relative(snapshot: YahooMarketSnapshot) -> YahooMarketSnapshot:
-    """Keep a case snapshot's frozen values and timestamp spacing, ending one second ago."""
-    latest = snapshot.extended_timestamp or snapshot.regular_timestamp
-    shift = _EXTENDED - latest if latest else 0
+    """Align extended sessions to the fixture clock; keep distinct regular prints on replay."""
+    if not snapshot.extended_timestamp:
+        return snapshot
+    shift = _EXTENDED - snapshot.extended_timestamp
     return replace(
         snapshot,
         regular_timestamp=snapshot.regular_timestamp + shift if snapshot.regular_timestamp else None,
@@ -315,7 +339,18 @@ class FrozenMarketData:
         self, symbol: str, *, interval: str, outputsize: int, start_date: str | None = None,
         end_date: str | None = None,
     ) -> TwelveDataTimeSeries:
-        if symbol.upper() != "ACME" or interval != "1day" or outputsize > _MAX_RECENT_CANDLES:
+        key = symbol.upper()
+        if key in _DAILY and interval == "1day":
+            quote = _MARKET_QUOTES[key]
+            points = [
+                TwelveDataTimeSeriesPoint(day, high=high, low=low, close=close)
+                for day, (high, low, close) in zip(_DAYS, _DAILY[key], strict=True)
+                if (not start_date or day >= start_date[:10]) and (not end_date or day <= end_date[:10])
+            ][-outputsize:][::-1]
+            if points:
+                self.ledger.serve(quote.source, price_history_candle_count=len(points))
+            return TwelveDataTimeSeries(key, quote.name, None, None, "USD", interval, points)
+        if key != "ACME" or interval != "1day" or outputsize > _MAX_RECENT_CANDLES:
             self.ledger.miss(symbol)
             raise TwelveDataHTTPError(f"No frozen {interval} history of that length for {symbol.upper()}")
         values = [
@@ -343,6 +378,7 @@ class FrozenYahoo:
             if key not in self.snapshots:
                 self.ledger.miss(symbol)
                 raise YahooFinanceHTTPError(f"No frozen snapshot for {key}")
+            self.ledger.serve(f"{_BENCH}/market/{key.lower()}")
             return _now_relative(self.snapshots[key])
         quote = _MARKET_QUOTES.get(key)
         if quote is None:
@@ -353,6 +389,7 @@ class FrozenYahoo:
             return YahooMarketSnapshot(
                 symbol=key, currency=quote.currency, market_state="REGULAR", regular_price=quote.price,
                 regular_previous_close=quote.reference, regular_timestamp=_EXTENDED,
+                shares_outstanding=quote.shares, market_cap=quote.price * quote.shares if quote.shares else None,
             )
         return YahooMarketSnapshot(
             symbol=key, currency=quote.currency, market_state="CLOSED", regular_price=quote.reference,

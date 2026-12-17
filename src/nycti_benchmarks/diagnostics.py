@@ -6,6 +6,7 @@ import math
 
 from nycti.agent_trace import diagnostic_steps
 from nycti.market_receipts import RECEIPTS_KEY
+from nycti.market_models import finite_number
 
 _NONE_METRIC_VALUES = frozenset({"", "(none)", "none", "null", "n/a"})
 
@@ -36,12 +37,42 @@ def extract_successful_tools(metrics: Mapping[str, int | str]) -> tuple[str, ...
     )
 
 
-def _priced(receipt: object) -> bool:
-    if not isinstance(receipt, dict) or not isinstance(receipt.get("rows"), list):
+def _receipts(metrics: Mapping[str, int | str]) -> list[dict]:
+    try:
+        data = json.loads(str(metrics.get(RECEIPTS_KEY, "[]")))
+    except (ValueError, TypeError, OverflowError):
+        return []
+    return data if isinstance(data, list) and all(isinstance(r, dict) for r in data) else []
+
+
+def report_prices(metrics: Mapping[str, int | str]) -> dict[str, float | None]:
+    """One delivered basket, not ticker mentions in prose or a proposed tool call."""
+    receipts = _receipts(metrics)
+    if len(receipts) != 1 or receipts[0].get("view") != "quotes":
+        return {}
+    rows = receipts[0].get("rows")
+    if not isinstance(rows, list):
+        return {}
+    prices: dict[str, float | None] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(symbol := row.get("symbol"), str) or symbol in prices:
+            return {}
+        price = row.get("price")
+        if price is None and row.get("unavailable"):
+            prices[symbol] = None
+        elif finite_number(price) and price > 0 and not row.get("unavailable"):
+            prices[symbol] = price
+        else:
+            return {}
+    return prices
+
+
+def _priced(receipt: dict) -> bool:
+    if not isinstance(receipt.get("rows"), list):
         return False
+    field = "market_cap" if receipt.get("view") == "valuation" else "price"
     return any(
-        isinstance(row, dict) and isinstance(price := row.get("price"), (float, int)) and not isinstance(price, bool)
-        and price > 0 and math.isfinite(price)
+        isinstance(row, dict) and not row.get("unavailable") and finite_number(price := row.get(field)) and price > 0
         for row in receipt["rows"]
     )
 
@@ -51,12 +82,9 @@ def grounding_passed(metrics: Mapping[str, int | str]) -> bool:
     if (numeric_metric(metrics.get("server_rendered_reply_count")) or 0) > 0 and (
         RECEIPTS_KEY in metrics or "market_report_success_count" in metrics
     ):
-        try:
-            receipts = json.loads(str(metrics.get(RECEIPTS_KEY, "[]")))
-            return (isinstance(receipts, list) and bool(receipts) and all(map(_priced, receipts))
-                    and (numeric_metric(metrics.get("market_report_success_count")) or 0) > 0)
-        except (ValueError, TypeError, OverflowError):
-            return False
+        receipts = _receipts(metrics)
+        return (bool(receipts) and all(map(_priced, receipts))
+                and (numeric_metric(metrics.get("market_report_success_count")) or 0) > 0)
     quality = numeric_metric(metrics.get("routing_grounding_quality_score"))
     if quality is not None:
         return quality >= 100

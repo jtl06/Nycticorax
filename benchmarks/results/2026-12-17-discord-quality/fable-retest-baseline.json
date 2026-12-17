@@ -1,0 +1,110 @@
+{
+  "aggregate": {
+    "attempt_count": 21,
+    "check_max_score": 255,
+    "check_rate": 0.9961,
+    "check_score": 254,
+    "error_count": 0,
+    "fail_count": 1,
+    "latency_avg_ms": 850,
+    "latency_max_ms": 1496,
+    "latency_p50_ms": 716,
+    "latency_p90_ms": 1405,
+    "model_turns_avg": 1.29,
+    "pass_count": 20,
+    "pass_rate": 0.9524,
+    "reply_generation_avg_ms": 848,
+    "skipped_count": 0,
+    "tokens_avg": 8452,
+    "tool_calls_avg": 0.29
+  },
+  "captured_at": "2026-12-17T07:52:53.100466+00:00",
+  "case_ids": [
+    "fixture-chat-cap-threshold",
+    "fixture-chat-correction-1",
+    "fixture-chat-correction-2",
+    "fixture-chat-correction-3",
+    "fixture-chat-revenue",
+    "fixture-transfer-above",
+    "fixture-transfer-venue"
+  ],
+  "cases": {
+    "fixture-chat-cap-threshold": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1368,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-correction-1": {
+      "attempt_count": 3,
+      "latency_avg_ms": 596,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-correction-2": {
+      "attempt_count": 3,
+      "latency_avg_ms": 553,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-correction-3": {
+      "attempt_count": 3,
+      "latency_avg_ms": 519,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-revenue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 872,
+      "passed": false,
+      "statuses": [
+        "pass",
+        "pass",
+        "fail"
+      ]
+    },
+    "fixture-transfer-above": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1360,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-transfer-venue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 684,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 39,
+  "mode": "fixtures",
+  "models": [
+    "claude-fable-5-2"
+  ],
+  "schema_version": 1
+}

@@ -1,0 +1,55 @@
+{
+  "aggregate": {
+    "attempt_count": 6,
+    "check_max_score": 75,
+    "check_rate": 0.96,
+    "check_score": 72,
+    "error_count": 0,
+    "fail_count": 3,
+    "latency_avg_ms": 2190,
+    "latency_max_ms": 3221,
+    "latency_p50_ms": 1655,
+    "latency_p90_ms": 3221,
+    "model_turns_avg": 1.5,
+    "pass_count": 3,
+    "pass_rate": 0.5,
+    "reply_generation_avg_ms": 2189,
+    "skipped_count": 0,
+    "tokens_avg": 9798,
+    "tool_calls_avg": 0.5
+  },
+  "captured_at": "2026-12-17T07:48:57.246070+00:00",
+  "case_ids": [
+    "fixture-transfer-above",
+    "fixture-transfer-venue"
+  ],
+  "cases": {
+    "fixture-transfer-above": {
+      "attempt_count": 3,
+      "latency_avg_ms": 2947,
+      "passed": false,
+      "statuses": [
+        "fail",
+        "fail",
+        "fail"
+      ]
+    },
+    "fixture-transfer-venue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1433,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 38,
+  "mode": "fixtures",
+  "models": [
+    "claude-sonnet-5-5"
+  ],
+  "schema_version": 1
+}

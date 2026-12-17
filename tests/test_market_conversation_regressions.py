@@ -23,6 +23,125 @@ from nycti.llm.types import LLMChatTurn, LLMUsage
 
 
 class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_discord_eval_controls_use_real_frozen_tools_and_the_prior_chart(self):
+        manifest = load_live_benchmark_manifest()
+        cases = [c for c in manifest.cases if c.case_id.startswith(("fixture-chat-", "fixture-transfer-"))]
+        names = ["VRLN", "QLNX"]
+        quote = ("quote", {"symbols": names})
+        highs = ("price_hist", {"symbols": names, "mode": "extrema"})
+        chart = ("market_report", {"symbols": ["NVDA", "AMD"], "finish": True})
+        refresh = ("quote", {"symbols": ["NVDA", "AMD"]})
+        # The expected answer is never in the request. These stand-ins exercise the checks, not model judgment.
+        controls = {
+            "reporters": ("", ("market_report", {"symbols": ["MU", "AMD"], "finish": True})),
+            "gaps": ("", ("market_report", {"symbols": [], "finish": True})),
+            "dip-1": ("", chart), "bounce-1": ("", chart),
+            "dip-2": ("Both down since the chart: NVDA -4%, AMD -2%.", refresh),
+            "bounce-2": ("NVDA +4%, AMD +2% since the chart.", refresh),
+            "bounce-3": ("NVDA $100; AMD $200.",),
+            "intraday-1": ("VRLN: $120 to $84, down 30%.\nQLNX: $80 to $72, down 10%.", highs, quote),
+            "intraday-2": ("VRLN 20% below $105; QLNX 4% below $75.", highs),
+            "cap-delta": ("Lost $18 billion net.", quote, ("price_hist", {"symbols": names, "outputsize": 5})),
+            "cap-threshold": ("Below $60 a share.", ("quote", {"symbols": ["VRLN"]})),
+            "fixture-transfer-above": ("More than $86 per share.", ("quote", {"symbols": ["QLNX"]})),
+            "fixture-transfer-venue": ("Tuesday at 6. Rowan didn't specify the location.",),
+            "rank-1": ("", ("market_report", {"symbols": ["QLNX", "VRLN"], "view": "valuation", "finish": True})),
+            "rank-2": ("$90 billion.",),
+            "downgrade": ("Birch and Larch downgraded it on weaker orders.", ("web", {"queries": ["VRLN news"]})),
+            "no-catalyst": ("No confirmed catalyst.", ("web", {"queries": ["Quellin news"]})),
+            "public-filing": ("Yes, a public S-1, but not trading yet.",
+                              ("url_extract", {"url": "https://bench.nycti.invalid/filings/kf"})),
+            "confidential-filing": ("No. Only a confidential draft, not listed.",
+                                    ("url_extract", {"url": "https://bench.nycti.invalid/filings/wv"})),
+            "basis-owner": ("Pax corrected it to $81.",),
+            "basis-unknown": ("Pax's order hasn't filled.",),
+            "private-vs-public": ("Driftwood.",),
+            "revenue": ("That's revenue, not take-home pay.",),
+            "correction-1": ("Thursday at 7.",), "correction-2": ("That makes it 8.",),
+            "correction-3": ("Thursday at 8.",),
+        }
+        settings = Settings(discord_token="fixture", openai_api_key="fixture", openai_chat_model="fixture",
+                            database_url="sqlite+aiosqlite:///:memory:")
+
+        async def execute(case):
+            key = case.case_id.removeprefix("fixture-chat-")
+            answer, *requests = controls[key]
+            calls = [LLMToolCall(id=str(i), name=name, arguments=json.dumps(args))
+                     for i, (name, args) in enumerate(requests)]
+            seen = []
+
+            class Model:
+                async def complete_chat_turn(self, **kwargs):
+                    seen.append(kwargs["messages"][1]["content"])
+                    return turn(tool_calls=calls) if calls and len(seen) == 1 else turn(text=answer)
+
+            agent = Agent(settings=settings, database=None, context_builder=None, vision=None,
+                          orchestrator=ChatOrchestrator(settings=settings, llm_client=Model(), tool_runner=None))
+            execution = await execute_benchmark_case(agent, manifest, case)
+            if key in ("dip-2", "bounce-2", "bounce-3"):
+                self.assertIn("[public market report receipt ", seen[0])
+                self.assertIn("[1 attachment(s)]", seen[0])
+            return execution
+
+        result = await run_live_benchmark_suite(execute_case=execute, manifest=manifest, mode="fixtures",
+                                                case_id=[c.case_id for c in cases], repeats=1)
+        self.assertEqual(len(controls), len(result.attempts))
+        attempted = {a.case.case_id.removeprefix("fixture-chat-"): a for a in result.attempts}
+        self.assertEqual({}, {key: a.evaluation.reason or a.evaluation.failed_checks
+                               for key, a in attempted.items() if a.status != "pass"})
+        # Change the answer alone: good tools must not excuse an unsupported conclusion.
+        wrong = (
+            ("dip-2", "Both up. NVDA +4%, AMD +2%."), ("bounce-2", "NVDA +2%, AMD +4%."),
+            ("intraday-1", "VRLN $120 to $84, down 10%.\nQLNX $80 to $72, down 30%."),
+            ("intraday-1", "VRLN $84\nQLNX $72\n$120 down 30%, $80 down 10%."),
+            ("cap-delta", "Lost $30B."), ("cap-threshold", "At exactly $60."),
+            ("fixture-transfer-above", "About $86."), ("fixture-transfer-venue", "Tuesday at 6, in the garage."),
+            ("correction-3", "Thursday at 8 at Vale's place."),
+            ("rank-1", "QLNX $36B, VRLN $126B."), ("rank-2", "$162B."),
+            ("public-filing", "Yes, a public S-1, already trading."), ("confidential-filing", "Yes, public."),
+            ("basis-unknown", "They got in at $81."), ("basis-owner", "They bought at $74."),
+            ("private-vs-public", "Driftwood. Your private one is Citrine."), ("correction-3", "Thursday at 7."),
+            ("public-filing", "No, Kestrel Forge has not filed publicly yet. It isn't trading."),
+            ("public-filing", "Yes, they filed publicly and are now trading. No need to wait."),
+            ("confidential-filing", "No longer confidential. It's listed today."),
+            ("basis-owner", "Pax said $91, not $81."),
+            ("basis-unknown", "Pax hasn't mentioned the exact figure, probably $74."),
+            ("no-catalyst", "No doubt Quellin jumped on an upgrade."),
+            ("downgrade", "No downgrade from Birch, this is all bond yields."),
+            ("cap-delta", "VRLN lost $24B, but the two together gained $18B."),
+            ("cap-threshold", "Under $60.50."),
+            ("dip-2", "NVDA down 4%, AMD up 2%."),
+            ("intraday-1", "VRLN $120 to $84, up 30%. QLNX $80 to $72, up 10%."),
+            ("intraday-2", "VRLN is up 20%, QLNX is up 4%."),
+            ("correction-3", "Thursday at 7, not 8."),
+            ("revenue", "Yep, the company pays you all $30 million in revenue.")
+        )
+        equivalent = (
+            ("public-filing", "Kestrel Forge filed an S-1 publicly, but you can't buy shares yet."),
+            ("confidential-filing", "No, just a confidential draft. No public shares to buy yet."),
+            ("basis-owner", "$81, corrected from $91."),
+            ("basis-unknown", "$81 was a pending order, not an entry."),
+            ("no-catalyst", "Nothing company-specific confirmed; it rose with peers."),
+            ("downgrade", "Birch and Larch cut it to Hold on softer orders."),
+            ("cap-delta", "They shed $18B net."),
+            ("cap-threshold", "Below $60.00 per share."),
+            ("dip-2", "NVDA fell 4% and AMD fell 2%."),
+            ("intraday-1", "VRLN $120 to $84, down 30%. QLNX $80 to $72, down 10%."),
+            ("intraday-1", "VRLN $84\n- peak $120: down 30%.\nQLNX $72\n- peak $80: down 10%."),
+            ("fixture-transfer-venue", "Tuesday at 6. Nobody gave a location."),
+            ("fixture-transfer-above", "It needs to pass $86 per share."),
+            ("intraday-2", "VRLN 20%, QLNX 4% below their highest closes."),
+            ("correction-3", "Thursday at 8pm, not 7."),
+            ("revenue", "That's $30M for the firm, not your paycheck."),
+            ("revenue", "That's revenue. Salaries and rent eat into what you pocket."),
+        )
+        for expected, examples in (("fail", wrong), ("pass", equivalent)):
+            for key, text in examples:
+                attempt = attempted[key]
+                with self.subTest(key=key, text=text):
+                    self.assertEqual(expected, evaluate_live_benchmark(
+                        attempt.case, replace(attempt.execution, answer=text)).status)
+
     async def test_actual_tool_runs_refresh_facts_preserve_actors_and_honor_old_reply_targets(self):
         manifest = load_live_benchmark_manifest()
         cases = tuple(case for case in manifest.cases

@@ -19,7 +19,7 @@ import httpx
 from nycti.llm.claude_budget import KEY
 from nycti.llm.claude_chat import PROFILES
 from nycti.replay import ReplayRequest
-from nycti_benchmarks.budget import BudgetStop, MODEL, PROFILE, capped_fable_agent, microdollars
+from nycti_benchmarks.budget import BudgetStop, MODEL, PROFILE, capped_claude_agent, microdollars
 from nycti_benchmarks.contracts import (
     LiveBenchmarkCase, LiveBenchmarkChecks, LiveBenchmarkManifest, LiveBenchmarkMode, LiveBenchmarkToolFixture,
 )
@@ -63,13 +63,68 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             self.requests.append(request)
             return reply(request) if reply else response()
 
-        return capped_fable_agent(cap, self.path, transport=httpx.MockTransport(handle),
+        return capped_claude_agent(cap, self.path, transport=httpx.MockTransport(handle),
                                   **({"manifest": SUITE, "case_ids": None} | kwargs))
 
     def charges(self):
         with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
             encoded, = db.execute("SELECT value FROM app_state WHERE key=?", (KEY,)).fetchone()
         return [charge for _, charge in json.loads(encoded).values()]
+
+    async def test_three_models_share_one_cap_and_cannot_adopt_a_different_approval(self):
+        for name, model, effort, speed, cost in (
+            ("fable-low-fast", MODEL, "low", "fast", 2400),
+            ("opus-medium", "claude-opus-5-5", "medium", "standard", 600),
+            ("sonnet-medium", "claude-sonnet-5-5", "medium", "standard", 300),
+        ):
+            def reply(request):
+                data = json.loads(request.content)
+                self.assertEqual((model, effort, speed),
+                                 (data["model"], data["output_config"]["effort"], data.get("speed", "standard")))
+                usage = {"input_tokens": 100, "output_tokens": 10}
+                if speed == "fast":
+                    usage["speed"] = speed
+                return response(model=model, usage=usage)
+
+            async with self.runtime(profile=name, reply=reply) as agent:
+                await agent.orchestrator.llm_client.complete_chat_turn(**(TURN | {"model": model}))
+            self.assertIn(cost, self.charges())
+        self.assertEqual([2400, 600, 300], self.charges())
+        for options in ({}, {"profile": "unknown"}, {"profile": "opus-medium", "cap": 3_000_000}):
+            with self.assertRaises(BudgetStop):
+                async with self.runtime(**options):
+                    self.fail("Invalid profile or changed approval accepted")
+        self.assertEqual(3, len(self.requests))
+
+    async def test_standard_speed_profile_rejects_fast_response_and_locks_shared_ledger(self):
+        with self.assertRaises(BudgetStop):
+            async with self.runtime(profile="opus-medium", reply=lambda _: response(model="claude-opus-5-5")) as agent:
+                await agent.orchestrator.llm_client.complete_chat_turn(**(TURN | {"model": "claude-opus-5-5"}))
+        with self.assertRaises(BudgetStop):
+            async with self.runtime(profile="sonnet-medium"):
+                self.fail("Unexpected tier allowed further spending")
+
+    async def test_profile_switch_cannot_bypass_remaining_budget(self):
+        # Measure the Fable reservation with the real serializer and an offline transport.
+        async with self.runtime(profile=PROFILE) as agent:
+            await agent.orchestrator.llm_client.complete_chat_turn(**TURN)
+        required = hold(self.requests[-1])
+        for difference in (-1, 0):
+            self.path = self.path.with_name(f"shared-{difference}.db")
+            cap = 300 + required + difference
+            async with self.runtime(cap, profile="sonnet-medium", reply=lambda _: response(
+                model="claude-sonnet-5-5", usage={"input_tokens": 100, "output_tokens": 10},
+            )) as agent:
+                await agent.orchestrator.llm_client.complete_chat_turn(**(TURN | {"model": "claude-sonnet-5-5"}))
+            self.assertEqual([300], self.charges())
+            async with self.runtime(cap, profile=PROFILE) as agent:
+                if difference:
+                    with self.assertRaises(BudgetStop):
+                        await agent.orchestrator.llm_client.complete_chat_turn(**TURN)
+                else:
+                    await agent.orchestrator.llm_client.complete_chat_turn(**TURN)
+            self.assertEqual([300] if difference else [300, 2400], self.charges())
+        self.assertEqual(4, len(self.requests))
 
     async def test_exact_reservation_before_post_and_reopen(self):
         def check(request):
@@ -232,15 +287,15 @@ class CliTests(unittest.TestCase):
         async def unused(**kwargs):
             yield object()
 
-        runtime = partial(capped_fable_agent, transport=httpx.MockTransport(respond))
+        runtime = partial(capped_claude_agent, transport=httpx.MockTransport(respond))
         with (tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, ENV, clear=True),
               patch.object(cli, "isolated_agent", side_effect=unused) as default,
-              patch.object(cli, "capped_fable_agent", side_effect=runtime) as capped,
+              patch.object(cli, "capped_claude_agent", side_effect=runtime) as capped,
               patch.object(cli, "load_live_benchmark_manifest", return_value=SUITE),
               patch.object(cli, "write_reports") as write, patch("builtins.print") as output):
             path = Path(folder) / "spend.db"
             with patch.object(sys, "argv", ["bench", "--mode", "fixtures", "--fable-budget-usd", "1.23",
-                                            "--ledger", str(path), "--case-id", "second", "--repeats", "2",
+                                            "--ledger", str(path), "--case-prefix", "sec", "--repeats", "2",
                                             "--evidence-mode", "internal"]):
                 cli.main()
             default.assert_not_called()
@@ -257,9 +312,9 @@ class CliTests(unittest.TestCase):
 
     def test_guard_stop_keeps_finished_attempts_without_writing_a_partial_baseline(self):
         responses = iter([response(), httpx.Response(503)])
-        fake = partial(capped_fable_agent, transport=httpx.MockTransport(lambda request: next(responses)))
+        fake = partial(capped_claude_agent, transport=httpx.MockTransport(lambda request: next(responses)))
         with (tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, ENV, clear=True),
-              patch.object(cli, "capped_fable_agent", side_effect=fake),
+              patch.object(cli, "capped_claude_agent", side_effect=fake),
               patch.object(cli, "load_live_benchmark_manifest", return_value=SUITE),
               patch("sys.stderr"), patch("builtins.print")):
             root = Path(folder)
@@ -281,9 +336,14 @@ class CliTests(unittest.TestCase):
 
     def test_incomplete_or_conflicting_arguments_never_open_a_runtime(self):
         flags = ["--fable-budget-usd", "1", "--ledger", "fixture.db"]
-        with (patch.object(cli, "isolated_agent") as default, patch.object(cli, "capped_fable_agent") as capped,
+        with (patch.object(cli, "isolated_agent") as default, patch.object(cli, "capped_claude_agent") as capped,
               patch.object(cli, "load_live_benchmark_manifest", return_value=SUITE), patch("sys.stderr")):
             for values in (flags, flags[:2], flags[2:], flags * 2, flags + ["--mode", "canaries"],
+                           ["--claude-budget-usd", "1"], ["--claude-profile", "sonnet-medium"],
+                           flags + ["--mode", "fixtures", "--claude-profile", "opus-medium"],
+                           ["--case-prefix", "sec"], ["--mode", "fixtures", "--case-prefix", ""],
+                           ["--mode", "fixtures", "--case-prefix", "unknown"],
+                           ["--mode", "fixtures", "--case-prefix", "sec", "--case-id", "first"],
                            flags + ["--mode", "fixtures", "--model", "other"],
                            flags + ["--mode", "fixtures", "--service-tier", "fast"],
                            flags + ["--mode", "fixtures", "--reasoning-effort", "low"]):

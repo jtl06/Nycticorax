@@ -1,0 +1,143 @@
+{
+  "aggregate": {
+    "attempt_count": 30,
+    "check_max_score": 384,
+    "check_rate": 0.9896,
+    "check_score": 380,
+    "error_count": 0,
+    "fail_count": 4,
+    "latency_avg_ms": 2805,
+    "latency_max_ms": 7125,
+    "latency_p50_ms": 2263,
+    "latency_p90_ms": 5004,
+    "model_turns_avg": 1.53,
+    "pass_count": 26,
+    "pass_rate": 0.8667,
+    "reply_generation_avg_ms": 2804,
+    "skipped_count": 0,
+    "tokens_avg": 10713,
+    "tool_calls_avg": 0.77
+  },
+  "captured_at": "2026-12-17T07:56:31.952533+00:00",
+  "case_ids": [
+    "fixture-chat-cap-threshold",
+    "fixture-chat-correction-1",
+    "fixture-chat-correction-2",
+    "fixture-chat-correction-3",
+    "fixture-chat-downgrade",
+    "fixture-chat-intraday-1",
+    "fixture-chat-intraday-2",
+    "fixture-chat-revenue",
+    "fixture-transfer-above",
+    "fixture-transfer-venue"
+  ],
+  "cases": {
+    "fixture-chat-cap-threshold": {
+      "attempt_count": 3,
+      "latency_avg_ms": 3140,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-correction-1": {
+      "attempt_count": 3,
+      "latency_avg_ms": 2043,
+      "passed": false,
+      "statuses": [
+        "fail",
+        "fail",
+        "fail"
+      ]
+    },
+    "fixture-chat-correction-2": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1508,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-correction-3": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1328,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-downgrade": {
+      "attempt_count": 3,
+      "latency_avg_ms": 3566,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-intraday-1": {
+      "attempt_count": 3,
+      "latency_avg_ms": 6394,
+      "passed": false,
+      "statuses": [
+        "pass",
+        "pass",
+        "fail"
+      ]
+    },
+    "fixture-chat-intraday-2": {
+      "attempt_count": 3,
+      "latency_avg_ms": 4402,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-revenue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 2087,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-transfer-above": {
+      "attempt_count": 3,
+      "latency_avg_ms": 2529,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-transfer-venue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1048,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 39,
+  "mode": "fixtures",
+  "models": [
+    "claude-sonnet-5-5"
+  ],
+  "schema_version": 1
+}

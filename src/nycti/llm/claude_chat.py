@@ -20,6 +20,7 @@ LOGGER = logging.getLogger(__name__)
 # Model, effort, speed, microdollars per input/output token. No hosted tools or cache writes.
 PROFILES = {
     "opus-medium": ("claude-opus-5-5", "medium", "standard", 4, 20),
+    "sonnet-medium": ("claude-sonnet-5-5", "medium", "standard", 2, 10),
     "fable-low-fast": ("claude-fable-5-2", "low", "fast", 16, 80),
 }
 _REJECTED = (400, 401, 402, 403, 404, 413, 429)

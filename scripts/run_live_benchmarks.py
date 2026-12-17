@@ -6,7 +6,7 @@ from pathlib import Path
 
 from nycti.chat.contracts import EvidenceMode
 from nycti_benchmarks.artifacts import write_reports
-from nycti_benchmarks.budget import BudgetStop, capped_fable_agent, microdollars
+from nycti_benchmarks.budget import REVIEWED, BudgetStop, capped_claude_agent, microdollars
 from nycti_benchmarks.contracts import LiveBenchmarkAttempt, LiveBenchmarkMode, LiveBenchmarkSuiteResult
 from nycti_benchmarks.suite import load_live_benchmark_manifest
 from nycti_benchmarks.discord_context import run_agent_suite
@@ -23,13 +23,20 @@ def main() -> None:
     parser.add_argument("--mode", choices=list(LiveBenchmarkMode), default=LiveBenchmarkMode.ALL.value)
     parser.add_argument("--evidence-mode", choices=list(EvidenceMode), default=EvidenceMode.CITED,
                         help="Use internal for normal Discord answers, cited for citation-contract checks.")
-    parser.add_argument("--case-id", action="append", dest="case_ids", help="Repeat to run a focused group.")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--case-id", action="append", dest="case_ids", help="Repeat to run a focused group.")
+    selection.add_argument("--case-prefix", help="Select matching IDs in one explicit mode, e.g. fixture-chat-.")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--model", help="Foreground model override for A/B runs.")
     parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high"))
     parser.add_argument("--service-tier", choices=("default", "fast", "priority"))
-    parser.add_argument("--fable-budget-usd", type=microdollars, action="append", metavar="USD",
-                        help="Hard aggregate cap for text fixtures on fable-low-fast only. Requires --ledger.")
+    caps = parser.add_mutually_exclusive_group()
+    caps.add_argument("--fable-budget-usd", type=microdollars, action="append", metavar="USD",
+                      help="Legacy Fable-only approval. Requires --ledger.")
+    caps.add_argument("--claude-budget-usd", type=microdollars, action="append", metavar="USD",
+                      help="Aggregate text fixture cap shared by all reviewed Claude profiles.")
+    parser.add_argument("--claude-profile", choices=tuple(REVIEWED),
+                        help="Requires --claude-budget-usd and --ledger; never uses fallback.")
     parser.add_argument("--ledger", type=Path, action="append", metavar="PATH",
                         help="Dedicated SQLite budget file. Reuse the same path and cap after interruption.")
     latest = Path("benchmarks/results/latest")
@@ -41,6 +48,8 @@ def main() -> None:
     parser.add_argument("--latency-tolerance-percent", type=float, default=15.0,
                         help="Allowed avg/p90 latency increase (default: 15).")
     args = parser.parse_args()
+    if args.case_prefix is not None and (not args.case_prefix.strip() or args.mode == LiveBenchmarkMode.ALL):
+        parser.error("--case-prefix requires a nonempty prefix and --mode fixtures or canaries.")
     if not 0 <= args.latency_tolerance_percent <= 200:
         parser.error("--latency-tolerance-percent must be between 0 and 200")
     try:
@@ -52,20 +61,28 @@ def main() -> None:
 
 
 async def _run(args: argparse.Namespace) -> bool:
-    manifest = load_live_benchmark_manifest()
     paths = [p.resolve() for p in (args.results, args.traces, args.write_baseline, args.compare_baseline) if p]
     if len(paths) != len(set(paths)):
         raise ValueError("Use distinct files for results, traces and both baselines")
     baseline = load_live_benchmark_baseline(args.compare_baseline) if args.compare_baseline else None
-    if args.fable_budget_usd or args.ledger:
-        if len(args.fable_budget_usd or []) != 1 or len(args.ledger or []) != 1:
-            raise BudgetStop("Supply --fable-budget-usd and --ledger exactly once together.")
+    manifest = load_live_benchmark_manifest()
+    if args.case_prefix is not None:
+        args.case_ids = [case.case_id for case in manifest.cases
+                         if case.mode == args.mode and case.case_id.startswith(args.case_prefix)]
+        if not args.case_ids:
+            raise BudgetStop(f"No {args.mode} cases start with {args.case_prefix!r}; no calls made.")
+    if bool(args.claude_profile) != bool(args.claude_budget_usd):
+        raise BudgetStop("Supply --claude-budget-usd and --claude-profile together.")
+    cap = args.claude_budget_usd or args.fable_budget_usd
+    if cap or args.ledger:
+        if len(cap or []) != 1 or len(args.ledger or []) != 1:
+            raise BudgetStop("Supply the budget and --ledger exactly once together.")
         if args.mode != LiveBenchmarkMode.FIXTURES or any(
             option is not None for option in (args.model, args.reasoning_effort, args.service_tier)
         ):
-            raise BudgetStop("Capped Fable requires --mode fixtures and no model, effort or tier overrides.")
-        runtime = capped_fable_agent(
-            args.fable_budget_usd[0], args.ledger[0], manifest=manifest, case_ids=args.case_ids, outputs=paths,
+            raise BudgetStop("Capped Claude requires --mode fixtures and no model, effort or tier overrides.")
+        runtime = capped_claude_agent(
+            cap[0], args.ledger[0], manifest=manifest, case_ids=args.case_ids, outputs=paths, profile=args.claude_profile,
         )
     else:
         runtime = isolated_agent(
@@ -75,12 +92,19 @@ async def _run(args: argparse.Namespace) -> bool:
 
     async def retain(attempt: LiveBenchmarkAttempt) -> None:
         attempts.append(attempt)
+        # Leave room for other traffic and multi-call turns. Never delay a tool follow-up
+        # or include rate pacing in the measured latency of an individual Discord turn.
+        if attempt.execution:
+            inputs = int(attempt.execution.metrics.get("chat_prompt_tokens", 0))
+            delay = inputs / 3_000 - attempt.latency_ms / 1_000
+            if delay > 0:
+                await asyncio.sleep(delay)
 
     try:
         async with runtime as agent:
             result = await run_agent_suite(
                 agent, manifest, mode=args.mode, case_id=args.case_ids, repeats=args.repeats,
-                evidence_mode=EvidenceMode(args.evidence_mode), on_attempt=retain if args.fable_budget_usd else None,
+                evidence_mode=EvidenceMode(args.evidence_mode), on_attempt=retain if cap else None,
             )
     except BudgetStop:
         if attempts:

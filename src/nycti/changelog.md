@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-17 - More precise follow-ups
+- Keep plans tied to the referenced conversation without filling in missing details. State which side of a price threshold qualifies.
+- Keep casual replies to one line by default. Summarize changes across a date range unless daily values are requested.
+
+## 2026-12-16 - Discord replay coverage
+- Compare Fable, Opus and Sonnet on the same conversations under one shared test budget.
+- Test follow-up corrections, conflicting sources and watchlist comparisons using synthetic conversations.
+- Check delivered chart prices and recognize market-cap evidence on valuation reports.
+
 ## 2026-12-16 - Conversation history, watchlist refresh and shorter replies
 - Find older messages by speaker or topic without skipping posts at the edge of recent context.
 - Refresh a chart to share another one with working buttons and see changes since that check. Why? looks into the biggest movers privately.

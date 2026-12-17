@@ -1,0 +1,815 @@
+{
+  "base_revision": "c855287264eb8a345a32e4647ca22012d28b03e4",
+  "graded_manifest": 39,
+  "budget_usd": 25,
+  "mode": "fixtures",
+  "evidence": "internal",
+  "runs": {
+    "fable": {
+      "source": "fable-traces.md",
+      "batch": "3b7992eaa76149f6898477eabca2cb7b",
+      "model": "claude-fable-5-2",
+      "manifest": 37,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 33,
+        "passed": 32,
+        "passFlows": 3,
+        "flows": 3,
+        "turns": 45,
+        "tools": 18,
+        "toks": 303758,
+        "usd": 5.093152,
+        "avg": 904,
+        "median": 560,
+        "p90": 1668,
+        "peak": 1742
+      },
+      "rescored": 33,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-revenue",
+          "repeat": 1,
+          "trace_row": 16,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        }
+      ]
+    },
+    "fable-brief": {
+      "source": "fable-brief-traces.md",
+      "batch": "cbd00896bcb943bb837cd17bbdb3067c",
+      "model": "claude-fable-5-2",
+      "manifest": 39,
+      "prompt_sha256": "775da589cee0854bffe5c1420961ef4be7105fa711c165922a0cabae7e43d967",
+      "execution": {
+        "n": 6,
+        "passed": 6,
+        "passFlows": 3,
+        "flows": 3,
+        "turns": 6,
+        "tools": 0,
+        "toks": 38567,
+        "usd": 0.633136,
+        "avg": 634,
+        "median": 648.5,
+        "p90": 832,
+        "peak": 832
+      },
+      "rescored": 6,
+      "exceptions": []
+    },
+    "fable-rest": {
+      "source": "fable-rest-traces.md",
+      "batch": "ba8a6d06385c40dfbaf6b3b811bf2096",
+      "model": "claude-fable-5-2",
+      "manifest": 37,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 39,
+        "passed": 39,
+        "passFlows": 12,
+        "flows": 12,
+        "turns": 60,
+        "tools": 42,
+        "toks": 425156,
+        "usd": 7.328,
+        "avg": 1229,
+        "median": 1188,
+        "p90": 2138,
+        "peak": 2999
+      },
+      "rescored": 39,
+      "exceptions": []
+    },
+    "fable-retest": {
+      "source": "fable-retest-traces.md",
+      "batch": "464b1034c5c849d7ae14373bd65f2f83",
+      "model": "claude-fable-5-2",
+      "manifest": 39,
+      "prompt_sha256": "dd49a425a35bdfd4326ee2bedf3c12505f89aefe7ae1f065dc11d3dbf820dff0",
+      "execution": {
+        "n": 21,
+        "passed": 20,
+        "passFlows": 3,
+        "flows": 3,
+        "turns": 27,
+        "tools": 6,
+        "toks": 177494,
+        "usd": 2.914592,
+        "avg": 850,
+        "median": 716,
+        "p90": 1405,
+        "peak": 1496
+      },
+      "rescored": 20,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-revenue",
+          "repeat": 3,
+          "trace_row": 12,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        }
+      ]
+    },
+    "fable-transfer": {
+      "source": "fable-transfer-traces.md",
+      "batch": "3a2592b8bb8b4288afab266597860c7a",
+      "model": "claude-fable-5-2",
+      "manifest": 38,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 6,
+        "passed": 5,
+        "passFlows": 0,
+        "flows": 0,
+        "turns": 12,
+        "tools": 6,
+        "toks": 80501,
+        "usd": 1.375952,
+        "avg": 1671,
+        "median": 1705.5,
+        "p90": 2235,
+        "peak": 2235
+      },
+      "rescored": 6,
+      "exceptions": [
+        {
+          "case_id": "fixture-transfer-venue",
+          "repeat": 2,
+          "trace_row": 2,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        }
+      ]
+    },
+    "opus": {
+      "source": "opus-traces.md",
+      "batch": "c0bbf3afbe224224bc97ba845f18d1e6",
+      "model": "claude-opus-5-5",
+      "manifest": 37,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 72,
+        "passed": 68,
+        "passFlows": 14,
+        "flows": 15,
+        "turns": 105,
+        "tools": 59,
+        "toks": 734457,
+        "usd": 3.19594,
+        "avg": 2730,
+        "median": 2428.5,
+        "p90": 4862,
+        "peak": 6138
+      },
+      "rescored": 64,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 2,
+          "trace_row": 8,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:1"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-2",
+          "repeat": 1,
+          "trace_row": 10,
+          "original": "pass",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:2"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-2",
+          "repeat": 2,
+          "trace_row": 11,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:1",
+            "answer:forbidden:2"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-2",
+          "repeat": 3,
+          "trace_row": 12,
+          "original": "pass",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:2"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-3",
+          "repeat": 1,
+          "trace_row": 13,
+          "original": "pass",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:2"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-3",
+          "repeat": 2,
+          "trace_row": 14,
+          "original": "pass",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:2"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-3",
+          "repeat": 3,
+          "trace_row": 15,
+          "original": "pass",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:2"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-revenue",
+          "repeat": 2,
+          "trace_row": 17,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        },
+        {
+          "case_id": "fixture-chat-cap-threshold",
+          "repeat": 3,
+          "trace_row": 66,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:matches:1"
+          ]
+        }
+      ]
+    },
+    "opus-brief": {
+      "source": "opus-brief-traces.md",
+      "batch": "d584fbdcea2f40f8872aad879dd3c1f2",
+      "model": "claude-opus-5-5",
+      "manifest": 39,
+      "prompt_sha256": "775da589cee0854bffe5c1420961ef4be7105fa711c165922a0cabae7e43d967",
+      "execution": {
+        "n": 12,
+        "passed": 11,
+        "passFlows": 2,
+        "flows": 3,
+        "turns": 12,
+        "tools": 0,
+        "toks": 79209,
+        "usd": 0.338756,
+        "avg": 1732,
+        "median": 1873.5,
+        "p90": 2316,
+        "peak": 2630
+      },
+      "rescored": 11,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 3,
+          "trace_row": 3,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:1"
+          ]
+        }
+      ]
+    },
+    "opus-retest": {
+      "source": "opus-retest-traces.md",
+      "batch": "eaf85c1a337a461ebe39098976d43318",
+      "model": "claude-opus-5-5",
+      "manifest": 39,
+      "prompt_sha256": "dd49a425a35bdfd4326ee2bedf3c12505f89aefe7ae1f065dc11d3dbf820dff0",
+      "execution": {
+        "n": 21,
+        "passed": 21,
+        "passFlows": 3,
+        "flows": 3,
+        "turns": 28,
+        "tools": 7,
+        "toks": 186659,
+        "usd": 0.796188,
+        "avg": 2464,
+        "median": 2430,
+        "p90": 3272,
+        "peak": 4950
+      },
+      "rescored": 21,
+      "exceptions": []
+    },
+    "opus-transfer": {
+      "source": "opus-transfer-traces.md",
+      "batch": "7d871979bb8f44f3affdd67682d04a3d",
+      "model": "claude-opus-5-5",
+      "manifest": 38,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 6,
+        "passed": 5,
+        "passFlows": 0,
+        "flows": 0,
+        "turns": 10,
+        "tools": 4,
+        "toks": 66592,
+        "usd": 0.287648,
+        "avg": 2826,
+        "median": 2499.5,
+        "p90": 4779,
+        "peak": 4779
+      },
+      "rescored": 6,
+      "exceptions": [
+        {
+          "case_id": "fixture-transfer-venue",
+          "repeat": 1,
+          "trace_row": 1,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        }
+      ]
+    },
+    "sonnet": {
+      "source": "sonnet-traces.md",
+      "batch": "07c63ac807dd4e9eb819c1b5d4e4ded3",
+      "model": "claude-sonnet-5-5",
+      "manifest": 37,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 72,
+        "passed": 65,
+        "passFlows": 10,
+        "flows": 15,
+        "turns": 105,
+        "tools": 58,
+        "toks": 728449,
+        "usd": 1.57557,
+        "avg": 2257,
+        "median": 2156.5,
+        "p90": 3965,
+        "peak": 5364
+      },
+      "rescored": 68,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 1,
+          "trace_row": 7,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 3,
+          "trace_row": 9,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-3",
+          "repeat": 3,
+          "trace_row": 15,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-revenue",
+          "repeat": 3,
+          "trace_row": 18,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-intraday-1",
+          "repeat": 1,
+          "trace_row": 55,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        },
+        {
+          "case_id": "fixture-chat-intraday-1",
+          "repeat": 2,
+          "trace_row": 56,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        },
+        {
+          "case_id": "fixture-chat-intraday-1",
+          "repeat": 3,
+          "trace_row": 57,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        }
+      ]
+    },
+    "sonnet-brief": {
+      "source": "sonnet-brief-traces.md",
+      "batch": "d1cf76a41aca447ca52be01308017982",
+      "model": "claude-sonnet-5-5",
+      "manifest": 39,
+      "prompt_sha256": "775da589cee0854bffe5c1420961ef4be7105fa711c165922a0cabae7e43d967",
+      "execution": {
+        "n": 12,
+        "passed": 10,
+        "passFlows": 2,
+        "flows": 3,
+        "turns": 13,
+        "tools": 1,
+        "toks": 86416,
+        "usd": 0.183512,
+        "avg": 1749,
+        "median": 1815,
+        "p90": 2788,
+        "peak": 3461
+      },
+      "rescored": 10,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 3,
+          "trace_row": 3,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars",
+            "tool:max_calls"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-revenue",
+          "repeat": 3,
+          "trace_row": 12,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        }
+      ]
+    },
+    "sonnet-depth-smoke": {
+      "source": "sonnet-depth-smoke-traces.md",
+      "batch": "d8fcbd3a20eb4847b3b44f8c38ae85ab",
+      "model": "claude-sonnet-5-5",
+      "manifest": 39,
+      "prompt_sha256": "775da589cee0854bffe5c1420961ef4be7105fa711c165922a0cabae7e43d967",
+      "execution": {
+        "n": 2,
+        "passed": 1,
+        "passFlows": 0,
+        "flows": 1,
+        "turns": 2,
+        "tools": 0,
+        "toks": 13012,
+        "usd": 0.027272,
+        "avg": 1461,
+        "median": 1461,
+        "p90": 1637,
+        "peak": 1637
+      },
+      "rescored": 1,
+      "exceptions": [
+        {
+          "case_id": "fixture-banter-depth-1",
+          "repeat": 1,
+          "trace_row": 1,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        }
+      ]
+    },
+    "sonnet-retest": {
+      "source": "sonnet-retest-traces.md",
+      "batch": "a8a15748fa0e42399a631e5a951edb5d",
+      "model": "claude-sonnet-5-5",
+      "manifest": 39,
+      "prompt_sha256": "dd49a425a35bdfd4326ee2bedf3c12505f89aefe7ae1f065dc11d3dbf820dff0",
+      "execution": {
+        "n": 30,
+        "passed": 26,
+        "passFlows": 2,
+        "flows": 6,
+        "turns": 46,
+        "tools": 23,
+        "toks": 321397,
+        "usd": 0.697378,
+        "avg": 2805,
+        "median": 2268.5,
+        "p90": 5004,
+        "peak": 7125
+      },
+      "rescored": 26,
+      "exceptions": [
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 1,
+          "trace_row": 1,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 2,
+          "trace_row": 2,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:forbidden:1"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-correction-1",
+          "repeat": 3,
+          "trace_row": 3,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "answer:max_chars"
+          ]
+        },
+        {
+          "case_id": "fixture-chat-intraday-1",
+          "repeat": 3,
+          "trace_row": 18,
+          "original": "fail",
+          "rescored": "fail",
+          "fails": [
+            "metric:max:agent_total_tokens"
+          ]
+        }
+      ]
+    },
+    "sonnet-transfer": {
+      "source": "sonnet-transfer-traces.md",
+      "batch": "b259d3723711479b84027279cc54f670",
+      "model": "claude-sonnet-5-5",
+      "manifest": 38,
+      "prompt_sha256": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+      "execution": {
+        "n": 6,
+        "passed": 3,
+        "passFlows": 0,
+        "flows": 0,
+        "turns": 9,
+        "tools": 3,
+        "toks": 58790,
+        "usd": 0.122348,
+        "avg": 2190,
+        "median": 2036,
+        "p90": 3221,
+        "peak": 3221
+      },
+      "rescored": 6,
+      "exceptions": [
+        {
+          "case_id": "fixture-transfer-above",
+          "repeat": 1,
+          "trace_row": 4,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        },
+        {
+          "case_id": "fixture-transfer-above",
+          "repeat": 2,
+          "trace_row": 5,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        },
+        {
+          "case_id": "fixture-transfer-above",
+          "repeat": 3,
+          "trace_row": 6,
+          "original": "fail",
+          "rescored": "pass",
+          "fails": []
+        }
+      ]
+    }
+  },
+  "completed_calls": 480,
+  "completed_usage_micro_usd": 24569444,
+  "additional_holds_micro_usd": [
+    377968
+  ],
+  "total_including_holds_micro_usd": 24947412,
+  "common": {
+    "fable": {
+      "before": {
+        "passed": 21,
+        "attempts": 21,
+        "median_chars": 103,
+        "by_case": {
+          "correction-1": 3,
+          "correction-2": 3,
+          "correction-3": 3,
+          "revenue": 3,
+          "cap-threshold": 3,
+          "fixture-transfer-venue": 3,
+          "fixture-transfer-above": 3
+        }
+      },
+      "candidate": {
+        "passed": 20,
+        "attempts": 21,
+        "median_chars": 119,
+        "by_case": {
+          "correction-1": 3,
+          "correction-2": 3,
+          "correction-3": 3,
+          "revenue": 2,
+          "cap-threshold": 3,
+          "fixture-transfer-venue": 3,
+          "fixture-transfer-above": 3
+        }
+      }
+    },
+    "opus": {
+      "before": {
+        "passed": 13,
+        "attempts": 21,
+        "median_chars": 127,
+        "by_case": {
+          "correction-1": 2,
+          "correction-2": 0,
+          "correction-3": 0,
+          "revenue": 3,
+          "cap-threshold": 2,
+          "fixture-transfer-venue": 3,
+          "fixture-transfer-above": 3
+        }
+      },
+      "candidate": {
+        "passed": 21,
+        "attempts": 21,
+        "median_chars": 143,
+        "by_case": {
+          "correction-1": 3,
+          "correction-2": 3,
+          "correction-3": 3,
+          "revenue": 3,
+          "cap-threshold": 3,
+          "fixture-transfer-venue": 3,
+          "fixture-transfer-above": 3
+        }
+      }
+    },
+    "sonnet": {
+      "before": {
+        "passed": 17,
+        "attempts": 21,
+        "median_chars": 177,
+        "by_case": {
+          "correction-1": 1,
+          "correction-2": 3,
+          "correction-3": 2,
+          "revenue": 2,
+          "cap-threshold": 3,
+          "fixture-transfer-venue": 3,
+          "fixture-transfer-above": 3
+        }
+      },
+      "candidate": {
+        "passed": 18,
+        "attempts": 21,
+        "median_chars": 140,
+        "by_case": {
+          "correction-1": 0,
+          "correction-2": 3,
+          "correction-3": 3,
+          "revenue": 3,
+          "cap-threshold": 3,
+          "fixture-transfer-venue": 3,
+          "fixture-transfer-above": 3
+        }
+      }
+    }
+  },
+  "matched_baseline": {
+    "fable": {
+      "original": {
+        "n": 72,
+        "passed": 71,
+        "passFlows": 15,
+        "flows": 15,
+        "turns": 105,
+        "tools": 60,
+        "toks": 728914,
+        "usd": 12.421152,
+        "avg": 1080,
+        "median": 915,
+        "p90": 1729,
+        "peak": 2999
+      },
+      "rescored": 72,
+      "input_tokens": 717062,
+      "output_tokens": 11852
+    },
+    "opus": {
+      "original": {
+        "n": 72,
+        "passed": 68,
+        "passFlows": 14,
+        "flows": 15,
+        "turns": 105,
+        "tools": 59,
+        "toks": 734457,
+        "usd": 3.19594,
+        "avg": 2730,
+        "median": 2428.5,
+        "p90": 4862,
+        "peak": 6138
+      },
+      "rescored": 64,
+      "input_tokens": 718325,
+      "output_tokens": 16132
+    },
+    "sonnet": {
+      "original": {
+        "n": 72,
+        "passed": 65,
+        "passFlows": 10,
+        "flows": 15,
+        "turns": 105,
+        "tools": 58,
+        "toks": 728449,
+        "usd": 1.57557,
+        "avg": 2257,
+        "median": 2156.5,
+        "p90": 3965,
+        "peak": 5364
+      },
+      "rescored": 68,
+      "input_tokens": 713615,
+      "output_tokens": 14834
+    }
+  },
+  "prompts": {
+    "original": "e097005947ba49a0c94c10bc5cf2cb68fab3dfcb86d02717e2d93e2063f17419",
+    "scope_and_thresholds": "dd49a425a35bdfd4326ee2bedf3c12505f89aefe7ae1f065dc11d3dbf820dff0",
+    "final": "775da589cee0854bffe5c1420961ef4be7105fa711c165922a0cabae7e43d967"
+  },
+  "notes": [
+    "USD exact billing estimate from per-step input/output usage at the pinned rates, not invoices. One unmatched HTTP 429 hold remains in the private ledger.",
+    "Each run's execution is original. rescored applies manifest 39 to unchanged answers; common compares the same 21 turns per model. The final brief and depth batches cover subsets only.",
+    "Latency in milliseconds per turn including local fixtures, not service delays from production Discord. No paired latency claim."
+  ],
+  "rates_per_million_usd": {
+    "fable": [
+      16,
+      80
+    ],
+    "opus": [
+      4,
+      20
+    ],
+    "sonnet": [
+      2,
+      10
+    ]
+  }
+}

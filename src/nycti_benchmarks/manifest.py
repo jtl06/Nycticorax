@@ -8,6 +8,8 @@ from typing import Any, Mapping
 
 from nycti.chat.tool_io import ToolStatus
 from nycti.chat.tools.registry import TOOL_SPECS
+from nycti.chat.tools.stock_workflows import normalized_symbols
+from nycti.market_models import finite_number
 from nycti.yahoo.models import YahooMarketSnapshot
 from nycti_benchmarks.contracts import (
     LIVE_BENCHMARK_IMAGE_MIME_TYPES,
@@ -43,7 +45,7 @@ _REGEX_CHECK_KEYS = ("answer_regex", "forbidden_answer_regex")
 _BOOL_CHECK_KEYS = ("grounding_required", "image_delivery_required")
 _CHECK_KEYS = {
     *_TOOL_CHECK_KEYS, *_REGEX_CHECK_KEYS, *_BOOL_CHECK_KEYS, "answer_regex_groups",
-    "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls",
+    "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls", "report_prices",
 }
 _MODE_DEFAULT_KEYS = {"fixtures", "canaries"}
 # Mode defaults may set only SLO metric maps, merged key-wise beneath each case's own values.
@@ -316,6 +318,12 @@ def _parse_checks(value: object, *, case_id: str) -> LiveBenchmarkChecks:
     if overlap:
         raise ValueError(f"{label} both requires and forbids tools: {sorted(overlap)}")
     values.update({key: optional_bool(raw, key, label) for key in _BOOL_CHECK_KEYS})
+    if "report_prices" in raw:
+        prices = raw["report_prices"]
+        if (not isinstance(prices, dict) or not prices or normalized_symbols(list(prices)) != tuple(prices)
+                or any(p is not None and (not finite_number(p) or p <= 0) for p in prices.values())):
+            raise ValueError(f"{label} report_prices must map uppercase symbols to positive prices or null")
+        values["report_prices"] = prices
     values.update({key: parse_regex_list(raw, key, case_id=case_id) for key in _REGEX_CHECK_KEYS})
     values.update(
         answer_regex_groups=parse_regex_groups(raw, case_id=case_id),

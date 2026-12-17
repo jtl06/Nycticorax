@@ -1,0 +1,55 @@
+{
+  "aggregate": {
+    "attempt_count": 6,
+    "check_max_score": 75,
+    "check_rate": 0.9867,
+    "check_score": 74,
+    "error_count": 0,
+    "fail_count": 1,
+    "latency_avg_ms": 2826,
+    "latency_max_ms": 4779,
+    "latency_p50_ms": 2433,
+    "latency_p90_ms": 4779,
+    "model_turns_avg": 1.67,
+    "pass_count": 5,
+    "pass_rate": 0.8333,
+    "reply_generation_avg_ms": 2826,
+    "skipped_count": 0,
+    "tokens_avg": 11099,
+    "tool_calls_avg": 0.67
+  },
+  "captured_at": "2026-12-17T07:48:20.727837+00:00",
+  "case_ids": [
+    "fixture-transfer-above",
+    "fixture-transfer-venue"
+  ],
+  "cases": {
+    "fixture-transfer-above": {
+      "attempt_count": 3,
+      "latency_avg_ms": 2318,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-transfer-venue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 3335,
+      "passed": false,
+      "statuses": [
+        "fail",
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 38,
+  "mode": "fixtures",
+  "models": [
+    "claude-opus-5-5"
+  ],
+  "schema_version": 1
+}

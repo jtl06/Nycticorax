@@ -58,6 +58,9 @@ class LiveBenchmarkFixtureExecutor:
         self._frozen = bool(fixtures)
         self._fixtures = list(fixtures)
         self.market_snapshots = tuple(f.market_snapshot for f in fixtures if f.market_snapshot is not None)
+        self._snapshot_feed = bool(fixtures) and all(
+            f.tool == MARKET_REPORT_TOOL_NAME and f.market_snapshot is not None for f in fixtures
+        )
 
     def available_tool_names(self, scope: RequestScope) -> frozenset[str]:
         return LIVE_BENCHMARK_FIXTURE_TOOL_NAMES
@@ -102,6 +105,9 @@ class LiveBenchmarkFixtureExecutor:
 
     def _replay(self, tool_name: str, arguments: str) -> ToolExecutionResult | None:
         if not self._frozen or (tool_name == MARKET_REPORT_TOOL_NAME and self.market_snapshots):
+            return None
+        # A report-only feed can serve research too. Explicit replays stay exact and single-use.
+        if tool_name == STOCK_QUOTE_TOOL_NAME and self._snapshot_feed:
             return None
         parsed = parse_json_object_payload(arguments, strict=True)
         for index, fixture in enumerate(self._fixtures):

@@ -1,0 +1,77 @@
+{
+  "aggregate": {
+    "attempt_count": 12,
+    "check_max_score": 141,
+    "check_rate": 0.9929,
+    "check_score": 140,
+    "error_count": 0,
+    "fail_count": 1,
+    "latency_avg_ms": 1732,
+    "latency_max_ms": 2630,
+    "latency_p50_ms": 1851,
+    "latency_p90_ms": 2316,
+    "model_turns_avg": 1.0,
+    "pass_count": 11,
+    "pass_rate": 0.9167,
+    "reply_generation_avg_ms": 1732,
+    "skipped_count": 0,
+    "tokens_avg": 6601,
+    "tool_calls_avg": 0.0
+  },
+  "captured_at": "2026-12-17T07:58:06.715597+00:00",
+  "case_ids": [
+    "fixture-chat-correction-1",
+    "fixture-chat-correction-2",
+    "fixture-chat-correction-3",
+    "fixture-chat-revenue"
+  ],
+  "cases": {
+    "fixture-chat-correction-1": {
+      "attempt_count": 3,
+      "latency_avg_ms": 2333,
+      "passed": false,
+      "statuses": [
+        "pass",
+        "pass",
+        "fail"
+      ]
+    },
+    "fixture-chat-correction-2": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1304,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-correction-3": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1497,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    },
+    "fixture-chat-revenue": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1796,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 39,
+  "mode": "fixtures",
+  "models": [
+    "claude-opus-5-5"
+  ],
+  "schema_version": 1
+}

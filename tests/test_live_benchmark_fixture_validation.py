@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 import re
+import tempfile
 import unittest
 
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
+from nycti.market_receipts import RECEIPTS_KEY
 from nycti_benchmarks.contracts import LiveBenchmarkExecution, LiveBenchmarkStatus
 from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
+from nycti_benchmarks.review import review_cards
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest
 
 _NVIDIA_URL = (
@@ -28,6 +32,57 @@ def run(
 
 
 class LiveBenchmarkFixtureValidationTests(unittest.TestCase):
+    def test_review_keeps_the_evidence_without_leaking_case_or_score_labels(self):
+        row = dict(prompt="what changed?", answer="Down 4%.", fixture_context={}, synthetic_discord={},
+                   metrics={"_diagnostic_tool_fixtures_json": [{"tool": "quote", "content": "96"}],
+                            "active_chat_model": "hidden"}, status="hidden", checks=["hidden"],
+                   description="hidden", case_id="hidden")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "traces.md"
+            body = json.dumps([row | {"attempt_index": index} for index in (1, 2, 1, 2)])
+            path.write_text(f"# Results\n\n```json\n{body}\n```\n")
+            cards = review_cards(path)
+            self.assertEqual([1, 3, 2, 4], [card["trace_row"] for card in cards])
+            self.assertNotIn("hidden", str(cards))
+            self.assertEqual("96", cards[0]["tool_evidence"][0]["content"])
+            path.write_text(f"```json\n{body}")
+            with self.assertRaises(ValueError):
+                review_cards(path)
+
+    def test_report_grading_requires_matching_receipt_not_answer_text(self):
+        case = load_live_benchmark_manifest().get_case("fixture-chat-gaps")
+        rows = [{"symbol": "MU", "price": 132.5}, {"symbol": "QQQ", "price": None, "unavailable": "missing"},
+                {"symbol": "AMD", "price": 185.75}]
+        correct = "AMD $185.75, QQQ unavailable, MU $132.50"
+        metrics = {"agent_stop_reason": "final_text", "agent_model_turn_count": 1, "agent_total_tokens": 1,
+                   "reply_generation_ms": 1, "market_report_unavailable_count": 1, "market_report_success_count": 2,
+                   "server_rendered_reply_count": 1}
+
+        def grade(records):
+            execution = LiveBenchmarkExecution(correct, metrics | {RECEIPTS_KEY: json.dumps(records)},
+                                               ("market_report",), ("market_report",))
+            return evaluate_live_benchmark(case, execution).status
+
+        receipt = {"view": "quotes", "rows": rows}
+        self.assertEqual("pass", grade([receipt]))
+        for bad in (rows[:1] + rows[2:], rows + [rows[0]], rows + [{"symbol": "MSFT", "price": 42}],
+                    [rows[0] | {"price": 185.75}, rows[1], rows[2] | {"price": 132.5}],
+                    [rows[0], {"symbol": "QQQ", "price": 3}, rows[2]]):
+            with self.subTest(rows=bad):
+                self.assertEqual("fail", grade([receipt | {"rows": bad}]))
+        self.assertEqual("fail", grade([receipt, receipt]))
+        self.assertEqual("fail", grade([]))
+
+    def test_frozen_closes_and_quotes_imply_the_scored_weekly_net_change(self):
+        symbols = ["VRLN", "QLNX"]
+        history = run("price_hist", {"symbols": symbols, "start_date": "2026-07-02", "end_date": "2026-07-02"})
+        self.assertEqual(2, history.metrics["price_history_candle_count"])
+        for price in ("100.0000", "60.0000"):
+            self.assertIn(f"close {price}", history.content)
+        quotes = run("quote", {"symbols": symbols})
+        for value in ("126.0000B", "1.5000B", "36.0000B", "500.0000M"):
+            self.assertIn(value, quotes.content)
+
     def test_history_batch_does_not_silently_ignore_unknown_symbols(self):
         result = run("price_hist", {"symbols": ["ACME", "UNKNOWN"]})
         self.assertEqual(ToolStatus.OK, result.status)
