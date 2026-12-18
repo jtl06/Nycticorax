@@ -169,6 +169,7 @@ it cannot measure a change to the model, data feeds, prompt or tool code.
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 18: live Fable Standard quality check, 38 mock Discord turns](results/2026-12-18-fable-discord/results.md)
 - [December 17: timed mock Discord, live Standard earnings and state replays](results/2026-12-17-mock-discord/results.md)
 - [December 17: Fable 5.2 Low Standard vs Fast, 72 matched turns](results/2026-12-17-fable-speed/results.md)
 - [December 17: Fable, Opus and Sonnet Discord replays and raw traces](results/2026-12-17-discord-quality/results.md)

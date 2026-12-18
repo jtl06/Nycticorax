@@ -1,0 +1,375 @@
+{
+  "aggregate": {
+    "attempt_count": 38,
+    "check_max_score": 326,
+    "check_rate": 1.0,
+    "check_score": 326,
+    "error_count": 0,
+    "fail_count": 0,
+    "latency_avg_ms": 2519,
+    "latency_max_ms": 8283,
+    "latency_p50_ms": 1354,
+    "latency_p90_ms": 5602,
+    "model_turns_avg": 1.5,
+    "pass_count": 38,
+    "pass_rate": 1.0,
+    "reply_generation_avg_ms": 2496,
+    "skipped_count": 0,
+    "tokens_avg": 11045,
+    "tool_calls_avg": 0.82
+  },
+  "captured_at": "2026-12-18T02:52:47.652314+00:00",
+  "case_ids": [
+    "mock-banter-1",
+    "mock-banter-2",
+    "mock-banter-3",
+    "mock-broken-1",
+    "mock-charts-1",
+    "mock-charts-2",
+    "mock-charts-3",
+    "mock-charts-4",
+    "mock-choices-1",
+    "mock-choices-2",
+    "mock-choices-3",
+    "mock-choices-4",
+    "mock-disabled-1",
+    "mock-disabled-2",
+    "mock-earnings-1",
+    "mock-earnings-2",
+    "mock-earnings-3",
+    "mock-earnings-4",
+    "mock-missing-1",
+    "mock-missing-2",
+    "mock-privacy-1",
+    "mock-privacy-2",
+    "mock-privacy-3",
+    "mock-privacy-4",
+    "mock-source-1",
+    "mock-source-2",
+    "mock-transfer-1",
+    "mock-transfer-2",
+    "mock-watch-1",
+    "mock-watch-2",
+    "mock-watch-3",
+    "mock-watch-4",
+    "mock-watch-5",
+    "mock-watch-6",
+    "mock-watch-7",
+    "mock-watch-8",
+    "mock-withheld-1",
+    "mock-withheld-2"
+  ],
+  "cases": {
+    "mock-banter-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1354,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-banter-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1311,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-banter-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 859,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-broken-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 5242,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-charts-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2173,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-charts-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1805,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-charts-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 4713,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-charts-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 3479,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-choices-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1045,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-choices-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 842,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-choices-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 848,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-choices-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 859,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-disabled-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2097,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-disabled-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2176,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-earnings-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 4351,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-earnings-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 8283,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-earnings-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1014,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-earnings-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1245,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-missing-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 3489,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-missing-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 4895,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 863,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 5602,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 681,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 939,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-source-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2903,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-source-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 6340,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-transfer-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 6182,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-transfer-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1172,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1318,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1271,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1990,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 2160,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-5": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1329,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-6": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1253,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-7": {
+      "attempt_count": 1,
+      "latency_avg_ms": 791,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-8": {
+      "attempt_count": 1,
+      "latency_avg_ms": 684,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-withheld-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 3337,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-withheld-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 4814,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 3,
+  "mode": "fixtures",
+  "models": [
+    "claude-fable-5-2"
+  ],
+  "schema_version": 1
+}
