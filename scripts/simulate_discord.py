@@ -1,0 +1,141 @@
+"""Replay public synthetic traces against today's harness. No credentials or model calls."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+import socket
+from typing import Any
+from unittest.mock import patch
+
+from nycti.agent import Agent
+from nycti.chat.contracts import EvidenceMode
+from nycti.chat.orchestrator import ChatOrchestrator
+from nycti.llm.tool_calls import LLMToolCall
+from nycti_benchmarks.discord_context import run_agent_suite
+from nycti_benchmarks.review import _read, rescore
+from nycti_benchmarks.simulation import compare_runs, offline_settings, timed_probes, turn
+from nycti_benchmarks.suite import load_live_benchmark_manifest
+
+
+ROOT = Path(__file__).resolve().parents[1] / "benchmarks"
+MANIFEST = ROOT / "mock_discord.json"
+ARCHIVE = ROOT / "results/2026-12-17-mock-discord"
+
+
+def comparable(call: dict) -> dict:
+    """Archived saves and quote rows predate ticker sorting. Keep every other field exact."""
+    text = call["content"]
+    if call["tool"] == "market_report" and text.startswith("Quotes ("):
+        header, *rows = text.splitlines()
+        text = "\n".join([header, *sorted(rows)])
+    elif call["tool"] == "watchlist" and text.startswith("Saved your watchlist: ") and text.endswith("."):
+        header, _, symbols = text[:-1].partition(": ")
+        text = header + ": " + ", ".join(sorted(symbols.split(", "))) + "."
+    return {**call, "content": text}
+
+
+class RecordedDecisions:
+    """Never let a missing/extra call consume the next request's decisions."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+        self.index = self.step = self.tool = 0
+        self.errors: list[str] = []
+
+    async def complete_chat_turn(self, **kwargs):
+        row = self.rows[self.index]
+        metrics = row["metrics"]
+        steps = [s for s in metrics["_diagnostic_agent_steps_json"] if s.get("prompt_tokens")]
+        if self.step >= len(steps) or steps[self.step]["feature"] != kwargs["feature"]:
+            self.errors.append(row["case_id"])
+            raise ValueError("Unexpected model turn in replay")
+        count = steps[self.step]["details"]["tool_calls"]
+        calls = metrics["_diagnostic_tool_fixtures_json"][self.tool:self.tool + count]
+        self.step += 1
+        self.tool += count
+        # Intermediate drafts are not recorded. A repair uses the recorded final text as its stand-in.
+        return turn(kwargs["feature"], "" if count else row["answer"], [
+            LLMToolCall(f"replay-{i}", call["tool"], json.dumps(call["arguments"]))
+            for i, call in enumerate(calls, self.tool - count)
+        ])
+
+    async def advance(self, attempt) -> None:
+        row = self.rows[self.index]
+        expected_calls = row["metrics"]["_diagnostic_tool_fixtures_json"]
+        actual_calls = json.loads(attempt.execution.metrics.get("_diagnostic_tool_fixtures_json", "[]"))
+        if (attempt.case.case_id != row["case_id"] or self.step != row["metrics"]["agent_model_turn_count"]
+                or self.tool != len(expected_calls)
+                or list(map(comparable, actual_calls)) != list(map(comparable, expected_calls))):
+            self.errors.append(row["case_id"])
+        self.index += 1
+        self.tool = self.step = 0
+
+
+async def replay(path: Path) -> list[dict]:
+    expected = rescore(path, MANIFEST)["rows"]
+    model = RecordedDecisions(_read(path))
+    settings = offline_settings()
+    # ReplayRequest supplies the actual mock guild's context and isolated tool runner.
+    unused: Any = None
+    agent = Agent(settings=settings, database=unused, context_builder=unused, vision=unused,
+                  orchestrator=ChatOrchestrator(settings=settings, llm_client=model, tool_runner=unused))
+    batch = await run_agent_suite(
+        agent, load_live_benchmark_manifest(MANIFEST), mode="fixtures",
+        case_id=[r["id"] for r in expected], repeats=1, evidence_mode=EvidenceMode.INTERNAL, on_attempt=model.advance,
+    )
+    if batch.observer_errors or len(batch.attempts) != len(expected):
+        raise ValueError(f"Replay incomplete: {batch.observer_errors}")
+    return [
+        {"case": a.case.case_id, "expected": old["status"], "status": a.status,
+         "matched_tools": a.case.case_id not in model.errors, "failures": a.evaluation.failed_checks,
+         "answer": a.execution.answer if a.execution else ""}
+        for a, old in zip(batch.attempts, expected, strict=True)
+    ]
+
+
+async def simulate(repeats: int) -> dict:
+    checks = {name: await replay(ARCHIVE / f"{name}-traces.md") for name in ("suite", "state-retest")}
+    probes = []
+    for sample in range(repeats):
+        probes.extend(await timed_probes(sample))
+    return {"mode": "scripted offline replay; no new model judgments", "replay": checks, "timed": probes}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timed", type=int, default=0, choices=range(1, 10), metavar="REPEATS",
+                        help="Also exercise real deadlines with controlled delays (1-9 repeats).")
+    parser.add_argument("--output", type=Path, help="New JSON result file. Existing files are never overwritten.")
+    parser.add_argument("--compare", type=Path, nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="Compare two saved timing runs without replaying anything.")
+    args = parser.parse_args()
+    if args.compare:
+        if args.timed or args.output:
+            parser.error("--compare only reads existing files")
+        before, after = (json.loads(path.read_text(encoding="utf-8")) for path in args.compare)
+        medians, failures = compare_runs(before, after)
+        for case, (start, end) in medians.items():
+            print(f"{case}: {start:g} -> {end:g} ms")
+        if failures:
+            raise SystemExit("\n".join(failures))
+        return
+    with patch.object(socket.socket, "connect", side_effect=AssertionError("offline simulation")):
+        report = asyncio.run(simulate(args.timed))
+    if args.output:
+        with args.output.open("x", encoding="utf-8") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+    changes: list[str] = []
+    for name, rows in report["replay"].items():
+        print(f"{name}: {sum(r['status'] == 'pass' for r in rows)}/{len(rows)}")
+        changes.extend(r["case"] for r in rows if r["status"] != r["expected"] or not r["matched_tools"])
+    for row in report["timed"]:
+        print(row["case"], row["elapsed_ms"], "ms", "ok" if row["passed"] else "FAIL")
+    if changes or any(not r["passed"] for r in report["timed"]):
+        raise SystemExit(f"Check changed outcomes: {changes}")
+
+
+if __name__ == "__main__":
+    main()

@@ -7,6 +7,7 @@
 ```sh
 python scripts/check_ci.py
 python -m nycti_benchmarks.routing
+python scripts/simulate_discord.py
 ```
 
 The [routing corpus](routing_cases.json) checks tool exposure and hints, not model
@@ -14,6 +15,32 @@ choices. The [conversation tests](../tests/test_market_conversation_regressions.
 use scripted model turns with real tool handlers and the Discord receipt path.
 They cover changing prices, provider failures, different members and references
 to older reports. They cannot establish live model quality.
+
+### Mock performance (offline)
+
+The simulator replays the [archived Standard decisions](results/2026-12-17-mock-discord/results.md)
+with synthetic conversations and disposable SQLite. The CLI blocks socket connections.
+CI checks the 38 original turns and 12 targeted retest turns against archived
+tool results and rescored outcomes, ignoring only the order of saved tickers and
+quote rows. A changed result exits nonzero. The one unrecorded intermediate draft
+uses its final answer as a stand-in. These checks catch harness regressions, not
+changes in a live model's judgment.
+
+For an on-demand stress run, choose a **new** JSON file:
+
+```sh
+python scripts/simulate_discord.py --timed 3 --output benchmarks/results/experiment.json
+python scripts/simulate_discord.py --compare benchmarks/results/2026-12-18-discord-performance/candidate.json benchmarks/results/experiment.json
+```
+
+The timed probes run the real tool handlers with delayed fake providers. They
+cycle through fixed low, typical and high latency samples, and exercise outages
+and timeouts. Compare like cases and sample numbers, not production p90. No
+token usage, live market data, Discord traffic or additional API budget.
+The [December 18 comparison](results/2026-12-18-discord-performance/results.md)
+includes both raw files. The comparison checks matching samples (at least three
+per baseline case), changes in answers, grades or tool checks, more model turns,
+and median increases above both 15% and 250 ms.
 
 ## Live (paid)
 

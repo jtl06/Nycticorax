@@ -11,6 +11,7 @@ def main() -> int:
         ("mypy", "src", "scripts"),
         ("compileall", "-q", "src", "tests", "scripts"),
         ("pytest", "tests/", "-q"),
+        ("scripts.simulate_discord",),
     )
     for command in commands:
         print("Checking: " + " ".join(command), flush=True)

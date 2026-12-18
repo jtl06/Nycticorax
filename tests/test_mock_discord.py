@@ -14,6 +14,7 @@ from nycti_benchmarks.manifest import parse_live_benchmark_manifest
 from nycti_benchmarks.mock_discord import MockGuild, MockGuildRequest
 from nycti_benchmarks.review import rescore
 from nycti_benchmarks.scenarios import case_with_scenario_history
+from nycti_benchmarks.simulation import compare_runs
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest, run_live_benchmark_suite
 from nycti.tavily.models import TavilyHTTPError
 
@@ -26,6 +27,17 @@ def case(name):
 
 
 class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
+    def test_simulation_compares_matching_samples_and_rejects_quality_or_timing_changes(self):
+        rows = [{"case": "quotes", "sample": i, "elapsed_ms": ms, "model_calls": 1,
+                 "answer": "quote", "passed": True} for i, ms in enumerate((1000, 2000, 5000))]
+        old = {"replay": {}, "timed": rows}
+        new = {**old, "timed": [rows[2], rows[0], {**rows[1], "elapsed_ms": 2100}]}
+        self.assertEqual(({"quotes": (2000, 2100)}, []), compare_runs(old, new))
+        for changed in ({"elapsed_ms": 2400}, {"answer": "wrong"}, {"model_calls": 2}, {"sample": 7}):
+            new["timed"][-1] = {**rows[1], **changed}
+            self.assertTrue(compare_runs(old, new)[1], changed)
+        self.assertTrue(compare_runs(old, {**old, "replay": {"missing": []}})[1])
+
     def test_invalid_clocks_fail_before_a_call(self):
         for first, second in ((5, 4), (0, None), (None, 1), (0, 999999), (0, True)):
             cases = [

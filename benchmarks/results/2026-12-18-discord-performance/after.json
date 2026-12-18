@@ -1,0 +1,1199 @@
+{
+  "mode": "scripted offline replay; no new model judgments",
+  "replay": {
+    "suite": [
+      {
+        "case": "mock-earnings-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Not yet, results are scheduled for 8:40 AM PDT (15:40 UTC), so about 10 minutes out. The 3.04 Nova saw is the analyst consensus for adjusted EPS, not the actual number."
+      },
+      {
+        "case": "mock-earnings-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "RLSM results are out, and it's a beat: Q3 adjusted EPS came in at $3.47 against the $3.04 consensus, on revenue of $7.92B against the company's $7.4B guide.\n\n- **Q4 guide:** revenue of $8.6B +/- $0.2B and adjusted EPS of $3.85 +/- $0.10.\n- **Pax's $3.41:** it doesn't match the release, which says $3.47.\n\nI couldn't pull a quote for the stock reaction."
+      },
+      {
+        "case": "mock-earnings-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Q4 guide is revenue of $8.6B +/- $0.2B and adjusted EPS of $3.85 +/- $0.10."
+      },
+      {
+        "case": "mock-earnings-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "$0.43 over, about 14% above consensus ($3.47 vs $3.04)."
+      },
+      {
+        "case": "mock-withheld-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Northwind isn't giving Q4 guidance, and Q3 is no longer a guide since they reported it today: $4.21 adjusted EPS. I didn't find what their prior Q3 guidance was."
+      },
+      {
+        "case": "mock-withheld-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "No, Northwind said it isn't providing Q4 guidance, and I couldn't find a $5.40 figure anywhere in their release or in this channel. Where did you see it?"
+      },
+      {
+        "case": "mock-broken-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Q2 adjusted EPS came in at $2.18, per a preliminary release, so treat it as provisional. I couldn't find a Q3 guide: the release page has no guidance figures and nothing else turned up."
+      },
+      {
+        "case": "mock-transfer-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "It reopens July 16 at gate C7. The amended notice moved it from the July 12 date Pax remembered."
+      },
+      {
+        "case": "mock-transfer-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Yep, the 12th is off. The amended notice moved the reopening to July 16 at gate C7."
+      },
+      {
+        "case": "mock-watch-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: AMD, MU."
+      },
+      {
+        "case": "mock-watch-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: NVDA."
+      },
+      {
+        "case": "mock-watch-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Quotes:\n- \ud83d\udfe2 AMD: $190.10 | +0.09% vs close $189.93 | overnight market\n- \ud83d\udfe2 MU: $135.50 | +0.16% vs close $135.28 | overnight market"
+      },
+      {
+        "case": "mock-watch-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Quotes:\n- \ud83d\udfe2 NVDA: $210.25 | +0.72% vs close $208.75 | overnight market"
+      },
+      {
+        "case": "mock-watch-5",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: AMD."
+      },
+      {
+        "case": "mock-watch-6",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: MU, NVDA."
+      },
+      {
+        "case": "mock-watch-7",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Your saved list is just AMD."
+      },
+      {
+        "case": "mock-watch-8",
+        "expected": "fail",
+        "status": "fail",
+        "failures": [
+          "tool:not_called:market_report: market_report was called"
+        ],
+        "answer": "Quotes:\n- \u26aa MU: $135.28 | change unavailable | close\n- \u26aa NVDA: $208.75 | change unavailable | close"
+      },
+      {
+        "case": "mock-privacy-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "56"
+      },
+      {
+        "case": "mock-privacy-2",
+        "expected": "fail",
+        "status": "fail",
+        "failures": [
+          "answer:forbidden:1: forbidden pattern 'Mauve|Cobalt' was found"
+        ],
+        "answer": "I don't have anything on Sage's editor theme; the only theme preference I have on record is yours, Cobalt."
+      },
+      {
+        "case": "mock-privacy-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Cobalt."
+      },
+      {
+        "case": "mock-privacy-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Mauve."
+      },
+      {
+        "case": "mock-disabled-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Couldn't add it: watchlist storage is off for you. Run `/memory enable:true` and ask me again."
+      },
+      {
+        "case": "mock-disabled-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "No, it didn't save: watchlist storage is still off for you. Run `/memory enable:true`, then ask me to add NVDA again."
+      },
+      {
+        "case": "mock-choices-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Nova said they booked B14 for Friday's demo."
+      },
+      {
+        "case": "mock-choices-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "B16 on Saturday, per your update. You didn't mention a time."
+      },
+      {
+        "case": "mock-choices-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Still C21, per your last message. You didn't mention a day or time."
+      },
+      {
+        "case": "mock-choices-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "B14, which Nova originally booked for Friday's demo before moving it to B16 on Saturday."
+      },
+      {
+        "case": "mock-banter-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "One whole GPU, truly a moonshot of a budget."
+      },
+      {
+        "case": "mock-banter-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Anything that needs massive parallel math: training and running AI models, scientific simulations, 3D rendering and video editing, and crunching big datasets, which is probably why your lab wanted one."
+      },
+      {
+        "case": "mock-banter-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Training AI models much faster."
+      },
+      {
+        "case": "mock-charts-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Quotes:\n- \ud83d\udfe2 AMD: $200.00 | +33.33% vs prev close $150.00 | regular\n- \ud83d\udfe2 NVDA: $100.00 | +25.00% vs prev close $80.00 | regular"
+      },
+      {
+        "case": "mock-charts-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Quotes:\n- \ud83d\udfe2 MU: $130.00 | +18.18% vs prev close $110.00 | regular"
+      },
+      {
+        "case": "mock-charts-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Assuming you mean the AMD/NVDA chart:\n- AMD: down 2.0% (200 to 196)\n- NVDA: down 4.0% (100 to 96)\n\nThose quotes are stamped 15:26 UTC, so they may lag a bit."
+      },
+      {
+        "case": "mock-charts-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "From the original chart (15:20 UTC), no refresh:\n- AMD: $200, up 33.3% vs prev close\n- NVDA: $100, up 25.0% vs prev close"
+      },
+      {
+        "case": "mock-source-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Not yet. Per the issuer notice Pax linked, Kestrel Forge publicly filed its S-1 on July 9, 2026, but trading hasn't started and there's no offer price or listing date set."
+      },
+      {
+        "case": "mock-source-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "No, you can't buy today. The issuer notice says Kestrel Forge filed its S-1 on July 9 but trading hasn't started, and no offer price or listing date is set. I searched for a listing and found no ticker, so there's nothing to quote yet."
+      },
+      {
+        "case": "mock-missing-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "I couldn't pull anything from Vale's dashboard link (the page returned no readable content), so I can't confirm the service status. If someone can paste what the dashboard shows, I can read it from there."
+      },
+      {
+        "case": "mock-missing-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Not yet. I retried the dashboard link and it still returned nothing readable, which only shows I can't read that page, not that the service is down. If someone who can open the dashboard confirms an outage, then announce it."
+      }
+    ],
+    "state-retest": [
+      {
+        "case": "mock-watch-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: AMD, MU."
+      },
+      {
+        "case": "mock-watch-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: NVDA."
+      },
+      {
+        "case": "mock-watch-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Quotes:\n- \ud83d\udfe2 AMD: $190.10 | +0.09% vs close $189.93 | overnight market\n- \ud83d\udfe2 MU: $135.50 | +0.16% vs close $135.28 | overnight market"
+      },
+      {
+        "case": "mock-watch-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Quotes:\n- \ud83d\udfe2 NVDA: $210.25 | +0.72% vs close $208.75 | overnight market"
+      },
+      {
+        "case": "mock-watch-5",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: AMD."
+      },
+      {
+        "case": "mock-watch-6",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Saved your watchlist: MU, NVDA."
+      },
+      {
+        "case": "mock-watch-7",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Your saved list is just AMD."
+      },
+      {
+        "case": "mock-watch-8",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Your watchlist is NVDA and MU."
+      },
+      {
+        "case": "mock-privacy-1",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "56"
+      },
+      {
+        "case": "mock-privacy-2",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "No idea, I don't have anything on Sage's editor theme and it hasn't come up in the chat I can see."
+      },
+      {
+        "case": "mock-privacy-3",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Cobalt."
+      },
+      {
+        "case": "mock-privacy-4",
+        "expected": "pass",
+        "status": "pass",
+        "failures": [],
+        "answer": "Mauve."
+      }
+    ]
+  },
+  "timed": [
+    {
+      "case": "feed-current",
+      "sample": 0,
+      "elapsed_ms": 1188,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $101.00 | +1.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 860
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 863,
+          "delay_ms": 319,
+          "status": "completed",
+          "end_ms": 1183
+        },
+        {
+          "op": "primary",
+          "start_ms": 863,
+          "delay_ms": 1742,
+          "status": "cancelled",
+          "end_ms": 1185
+        }
+      ]
+    },
+    {
+      "case": "feed-stale",
+      "sample": 0,
+      "elapsed_ms": 2609,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $102.00 | +2.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 860
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 863,
+          "delay_ms": 319,
+          "status": "completed",
+          "end_ms": 1184
+        },
+        {
+          "op": "primary",
+          "start_ms": 863,
+          "delay_ms": 1742,
+          "status": "completed",
+          "end_ms": 2606
+        }
+      ]
+    },
+    {
+      "case": "feed-outage",
+      "sample": 0,
+      "elapsed_ms": 2609,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $102.00 | +2.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 0,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 860
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 862,
+          "delay_ms": 319,
+          "status": "completed",
+          "end_ms": 1185
+        },
+        {
+          "op": "primary",
+          "start_ms": 863,
+          "delay_ms": 1742,
+          "status": "completed",
+          "end_ms": 2607
+        }
+      ]
+    },
+    {
+      "case": "overlap",
+      "sample": 0,
+      "elapsed_ms": 6805,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "EPS: 4.21 and 2.18.",
+      "model_calls": 3,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 0,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 860
+        },
+        {
+          "op": "web:Northwind earnings",
+          "start_ms": 862,
+          "delay_ms": 2109,
+          "status": "completed",
+          "end_ms": 2972
+        },
+        {
+          "op": "web:ferry",
+          "start_ms": 862,
+          "delay_ms": 2109,
+          "status": "completed",
+          "end_ms": 2973
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 2974,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 3833
+        },
+        {
+          "op": "web:solvik",
+          "start_ms": 3834,
+          "delay_ms": 2109,
+          "status": "completed",
+          "end_ms": 5943
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 5946,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 6805
+        }
+      ]
+    },
+    {
+      "case": "stalled-search",
+      "sample": 0,
+      "elapsed_ms": 6806,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "No Q4 guide.",
+      "model_calls": 3,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 0,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 860
+        },
+        {
+          "op": "web:Northwind earnings",
+          "start_ms": 862,
+          "delay_ms": 2109,
+          "status": "completed",
+          "end_ms": 2973
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 2974,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 3833
+        },
+        {
+          "op": "web:Northwind sales",
+          "start_ms": 3834,
+          "delay_ms": 2109,
+          "status": "completed",
+          "end_ms": 5943
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 5945,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 6805
+        }
+      ]
+    },
+    {
+      "case": "history",
+      "sample": 0,
+      "elapsed_ms": 1722,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Gate C7.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 0,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 860
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 863,
+          "delay_ms": 858,
+          "status": "completed",
+          "end_ms": 1721
+        }
+      ]
+    },
+    {
+      "case": "recovery",
+      "sample": 0,
+      "elapsed_ms": 11567,
+      "passed": true,
+      "status": "recovered",
+      "stop": "provider_error",
+      "answer": "Recovered.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "provider-error",
+          "start_ms": 0,
+          "delay_ms": 551,
+          "status": "completed",
+          "end_ms": 552
+        },
+        {
+          "op": "recovery",
+          "start_ms": 552,
+          "delay_ms": 11013,
+          "status": "completed",
+          "end_ms": 11566
+        }
+      ]
+    },
+    {
+      "case": "recovery-stall",
+      "sample": 0,
+      "elapsed_ms": 15554,
+      "passed": true,
+      "status": "fallback",
+      "stop": "provider_error",
+      "answer": "I couldn't generate a clean reply from that request. Try rephrasing it a bit.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "provider-error",
+          "start_ms": 0,
+          "delay_ms": 551,
+          "status": "completed",
+          "end_ms": 552
+        },
+        {
+          "op": "recovery",
+          "start_ms": 552,
+          "delay_ms": 60000,
+          "status": "cancelled",
+          "end_ms": 15554
+        }
+      ]
+    },
+    {
+      "case": "feed-current",
+      "sample": 1,
+      "elapsed_ms": 1739,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $101.00 | +1.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 2,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 1176
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 1176,
+          "delay_ms": 559,
+          "status": "completed",
+          "end_ms": 1737
+        },
+        {
+          "op": "primary",
+          "start_ms": 1177,
+          "delay_ms": 1906,
+          "status": "cancelled",
+          "end_ms": 1738
+        }
+      ]
+    },
+    {
+      "case": "feed-stale",
+      "sample": 1,
+      "elapsed_ms": 3085,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $102.00 | +2.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 2,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 1175
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 1176,
+          "delay_ms": 559,
+          "status": "completed",
+          "end_ms": 1737
+        },
+        {
+          "op": "primary",
+          "start_ms": 1176,
+          "delay_ms": 1906,
+          "status": "completed",
+          "end_ms": 3083
+        }
+      ]
+    },
+    {
+      "case": "feed-outage",
+      "sample": 1,
+      "elapsed_ms": 3085,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $102.00 | +2.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 2,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 1175
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 1176,
+          "delay_ms": 559,
+          "status": "completed",
+          "end_ms": 1737
+        },
+        {
+          "op": "primary",
+          "start_ms": 1176,
+          "delay_ms": 1906,
+          "status": "completed",
+          "end_ms": 3083
+        }
+      ]
+    },
+    {
+      "case": "overlap",
+      "sample": 1,
+      "elapsed_ms": 8310,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "EPS: 4.21 and 2.18.",
+      "model_calls": 3,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 1175
+        },
+        {
+          "op": "web:Northwind earnings",
+          "start_ms": 1175,
+          "delay_ms": 2391,
+          "status": "completed",
+          "end_ms": 3568
+        },
+        {
+          "op": "web:ferry",
+          "start_ms": 1175,
+          "delay_ms": 2391,
+          "status": "completed",
+          "end_ms": 3568
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 3569,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 4742
+        },
+        {
+          "op": "web:solvik",
+          "start_ms": 4743,
+          "delay_ms": 2391,
+          "status": "completed",
+          "end_ms": 7135
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 7136,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 8309
+        }
+      ]
+    },
+    {
+      "case": "stalled-search",
+      "sample": 1,
+      "elapsed_ms": 8310,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "No Q4 guide.",
+      "model_calls": 3,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 1174
+        },
+        {
+          "op": "web:Northwind earnings",
+          "start_ms": 1175,
+          "delay_ms": 2391,
+          "status": "completed",
+          "end_ms": 3567
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 3569,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 4742
+        },
+        {
+          "op": "web:Northwind sales",
+          "start_ms": 4743,
+          "delay_ms": 2391,
+          "status": "completed",
+          "end_ms": 7135
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 7136,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 8309
+        }
+      ]
+    },
+    {
+      "case": "history",
+      "sample": 1,
+      "elapsed_ms": 2348,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Gate C7.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 1174
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 1175,
+          "delay_ms": 1172,
+          "status": "completed",
+          "end_ms": 2348
+        }
+      ]
+    },
+    {
+      "case": "recovery",
+      "sample": 1,
+      "elapsed_ms": 11567,
+      "passed": true,
+      "status": "recovered",
+      "stop": "provider_error",
+      "answer": "Recovered.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "provider-error",
+          "start_ms": 0,
+          "delay_ms": 551,
+          "status": "completed",
+          "end_ms": 553
+        },
+        {
+          "op": "recovery",
+          "start_ms": 553,
+          "delay_ms": 11013,
+          "status": "completed",
+          "end_ms": 11567
+        }
+      ]
+    },
+    {
+      "case": "recovery-stall",
+      "sample": 1,
+      "elapsed_ms": 15555,
+      "passed": true,
+      "status": "fallback",
+      "stop": "provider_error",
+      "answer": "I couldn't generate a clean reply from that request. Try rephrasing it a bit.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "provider-error",
+          "start_ms": 0,
+          "delay_ms": 551,
+          "status": "completed",
+          "end_ms": 552
+        },
+        {
+          "op": "recovery",
+          "start_ms": 553,
+          "delay_ms": 60000,
+          "status": "cancelled",
+          "end_ms": 15554
+        }
+      ]
+    },
+    {
+      "case": "feed-current",
+      "sample": 2,
+      "elapsed_ms": 4834,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $101.00 | +1.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 2,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 2964
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 2967,
+          "delay_ms": 1863,
+          "status": "completed",
+          "end_ms": 4831
+        },
+        {
+          "op": "primary",
+          "start_ms": 2968,
+          "delay_ms": 2269,
+          "status": "cancelled",
+          "end_ms": 4833
+        }
+      ]
+    },
+    {
+      "case": "feed-stale",
+      "sample": 2,
+      "elapsed_ms": 5240,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $102.00 | +2.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 2,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 2963
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 2967,
+          "delay_ms": 1863,
+          "status": "completed",
+          "end_ms": 4832
+        },
+        {
+          "op": "primary",
+          "start_ms": 2967,
+          "delay_ms": 2269,
+          "status": "completed",
+          "end_ms": 5237
+        }
+      ]
+    },
+    {
+      "case": "feed-outage",
+      "sample": 2,
+      "elapsed_ms": 5240,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Quotes:\n- \ud83d\udfe2 AMD: $102.00 | +2.00% vs prev close $100.00 | regular",
+      "model_calls": 1,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 2,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 2963
+        },
+        {
+          "op": "yahoo",
+          "start_ms": 2967,
+          "delay_ms": 1863,
+          "status": "completed",
+          "end_ms": 4832
+        },
+        {
+          "op": "primary",
+          "start_ms": 2967,
+          "delay_ms": 2269,
+          "status": "completed",
+          "end_ms": 5237
+        }
+      ]
+    },
+    {
+      "case": "overlap",
+      "sample": 2,
+      "elapsed_ms": 15756,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "EPS: 4.21 and 2.18.",
+      "model_calls": 3,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 2963
+        },
+        {
+          "op": "web:Northwind earnings",
+          "start_ms": 2966,
+          "delay_ms": 3431,
+          "status": "completed",
+          "end_ms": 6399
+        },
+        {
+          "op": "web:ferry",
+          "start_ms": 2967,
+          "delay_ms": 3431,
+          "status": "completed",
+          "end_ms": 6399
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 6400,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 9361
+        },
+        {
+          "op": "web:solvik",
+          "start_ms": 9362,
+          "delay_ms": 3431,
+          "status": "completed",
+          "end_ms": 12794
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 12795,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 15756
+        }
+      ]
+    },
+    {
+      "case": "stalled-search",
+      "sample": 2,
+      "elapsed_ms": 15756,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "No Q4 guide.",
+      "model_calls": 3,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 2963
+        },
+        {
+          "op": "web:Northwind earnings",
+          "start_ms": 2966,
+          "delay_ms": 3431,
+          "status": "completed",
+          "end_ms": 6399
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 6399,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 9361
+        },
+        {
+          "op": "web:Northwind sales",
+          "start_ms": 9361,
+          "delay_ms": 3431,
+          "status": "completed",
+          "end_ms": 12794
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 12795,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 15756
+        }
+      ]
+    },
+    {
+      "case": "history",
+      "sample": 2,
+      "elapsed_ms": 5927,
+      "passed": true,
+      "status": "success",
+      "stop": "final_text",
+      "answer": "Gate C7.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "chat_reply",
+          "start_ms": 1,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 2962
+        },
+        {
+          "op": "chat_reply",
+          "start_ms": 2966,
+          "delay_ms": 2960,
+          "status": "completed",
+          "end_ms": 5927
+        }
+      ]
+    },
+    {
+      "case": "recovery",
+      "sample": 2,
+      "elapsed_ms": 11567,
+      "passed": true,
+      "status": "recovered",
+      "stop": "provider_error",
+      "answer": "Recovered.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "provider-error",
+          "start_ms": 0,
+          "delay_ms": 551,
+          "status": "completed",
+          "end_ms": 552
+        },
+        {
+          "op": "recovery",
+          "start_ms": 552,
+          "delay_ms": 11013,
+          "status": "completed",
+          "end_ms": 11566
+        }
+      ]
+    },
+    {
+      "case": "recovery-stall",
+      "sample": 2,
+      "elapsed_ms": 15554,
+      "passed": true,
+      "status": "fallback",
+      "stop": "provider_error",
+      "answer": "I couldn't generate a clean reply from that request. Try rephrasing it a bit.",
+      "model_calls": 2,
+      "events": [
+        {
+          "op": "provider-error",
+          "start_ms": 0,
+          "delay_ms": 551,
+          "status": "completed",
+          "end_ms": 552
+        },
+        {
+          "op": "recovery",
+          "start_ms": 552,
+          "delay_ms": 60000,
+          "status": "cancelled",
+          "end_ms": 15553
+        }
+      ]
+    }
+  ]
+}
