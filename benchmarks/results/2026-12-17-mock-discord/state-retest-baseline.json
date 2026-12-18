@@ -1,0 +1,141 @@
+{
+  "aggregate": {
+    "attempt_count": 12,
+    "check_max_score": 109,
+    "check_rate": 1.0,
+    "check_score": 109,
+    "error_count": 0,
+    "fail_count": 0,
+    "latency_avg_ms": 1469,
+    "latency_max_ms": 4716,
+    "latency_p50_ms": 1311,
+    "latency_p90_ms": 1773,
+    "model_turns_avg": 1.08,
+    "pass_count": 12,
+    "pass_rate": 1.0,
+    "reply_generation_avg_ms": 1443,
+    "skipped_count": 0,
+    "tokens_avg": 7871,
+    "tool_calls_avg": 0.67
+  },
+  "captured_at": "2026-12-17T22:27:03.747127+00:00",
+  "case_ids": [
+    "mock-privacy-1",
+    "mock-privacy-2",
+    "mock-privacy-3",
+    "mock-privacy-4",
+    "mock-watch-1",
+    "mock-watch-2",
+    "mock-watch-3",
+    "mock-watch-4",
+    "mock-watch-5",
+    "mock-watch-6",
+    "mock-watch-7",
+    "mock-watch-8"
+  ],
+  "cases": {
+    "mock-privacy-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 699,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 4716,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 810,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-privacy-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 752,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-1": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1633,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-2": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1311,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-3": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1773,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-4": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1686,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-5": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1534,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-6": {
+      "attempt_count": 1,
+      "latency_avg_ms": 1345,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-7": {
+      "attempt_count": 1,
+      "latency_avg_ms": 707,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    },
+    "mock-watch-8": {
+      "attempt_count": 1,
+      "latency_avg_ms": 665,
+      "passed": true,
+      "statuses": [
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 3,
+  "mode": "fixtures",
+  "models": [
+    "claude-fable-5-2"
+  ],
+  "schema_version": 1
+}

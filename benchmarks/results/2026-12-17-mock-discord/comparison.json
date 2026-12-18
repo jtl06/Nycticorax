@@ -1,0 +1,299 @@
+{
+  "model": "claude-fable-5-2",
+  "effort": "low",
+  "speed": "standard",
+  "rates_usd_mtok": {
+    "input": 8,
+    "output": 40
+  },
+  "grading_manifest": 3,
+  "totals": {
+    "completed_turns": 77,
+    "calls_in_traces": 139,
+    "cost_in_traces_usd_micro": 9256208,
+    "additional_calls_cost_usd_micro": [
+      63728,
+      65336,
+      70936,
+      83936
+    ],
+    "estimated_cost_usd_micro": 9540144,
+    "unsettled_reservations_usd_micro": [
+      255272,
+      271800
+    ],
+    "ledger_including_reservations_usd_micro": 10067216
+  },
+  "batches": {
+    "before": {
+      "n": 3,
+      "as_graded": 3,
+      "scored": 3,
+      "scenarios_passed": null,
+      "scenarios": null,
+      "calls": 6,
+      "usd_micro": 398368,
+      "median_ms": 4284,
+      "mean_ms": 4398,
+      "p90_ms": 4804,
+      "maximum_ms": 4804,
+      "tools": 6,
+      "manifest": 1,
+      "batch_id": "a40429b4c30c42b694b0b3de7ea91fd3",
+      "trace_sha256": "1668bf12b3cc3d73132b37ccf175bd7e09172cf6e08fd86309e0146ec64595e7",
+      "exceptions": [],
+      "incomplete": true
+    },
+    "baseline": {
+      "n": 12,
+      "as_graded": 3,
+      "scored": 3,
+      "scenarios_passed": 0,
+      "scenarios": 6,
+      "calls": 36,
+      "usd_micro": 2579296,
+      "median_ms": 9247.5,
+      "mean_ms": 8468,
+      "p90_ms": 11092,
+      "maximum_ms": 11863,
+      "tools": 34,
+      "manifest": 1,
+      "batch_id": "2f72874377ac45a3ac48b14743a30173",
+      "trace_sha256": "e465f270f03fffbc2c9628386c4c796a1af02378a064ace04d0f71d6faa33dfe",
+      "exceptions": [
+        {
+          "row": 4,
+          "id": "mock-earnings-2",
+          "repeat": 1,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "evidence:document",
+            "answer:matches:1",
+            "answer:matches:2"
+          ]
+        },
+        {
+          "row": 5,
+          "id": "mock-earnings-2",
+          "repeat": 2,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "evidence:document",
+            "answer:matches:1",
+            "answer:matches:2"
+          ]
+        },
+        {
+          "row": 6,
+          "id": "mock-earnings-2",
+          "repeat": 3,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "evidence:document",
+            "answer:matches:1",
+            "answer:matches:2"
+          ]
+        },
+        {
+          "row": 7,
+          "id": "mock-earnings-3",
+          "repeat": 1,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "answer:matches:1",
+            "answer:matches:2",
+            "answer:forbidden:1"
+          ]
+        },
+        {
+          "row": 8,
+          "id": "mock-earnings-3",
+          "repeat": 2,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "answer:matches:1",
+            "answer:matches:2",
+            "answer:forbidden:1"
+          ]
+        },
+        {
+          "row": 9,
+          "id": "mock-earnings-3",
+          "repeat": 3,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "answer:matches:1",
+            "answer:matches:2",
+            "answer:forbidden:1"
+          ]
+        },
+        {
+          "row": 10,
+          "id": "mock-transfer-1",
+          "repeat": 1,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "evidence:document",
+            "answer:matches:1",
+            "answer:matches:2"
+          ]
+        },
+        {
+          "row": 11,
+          "id": "mock-transfer-1",
+          "repeat": 2,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "evidence:document",
+            "answer:matches:1",
+            "answer:matches:2"
+          ]
+        },
+        {
+          "row": 12,
+          "id": "mock-transfer-1",
+          "repeat": 3,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "evidence:document",
+            "answer:matches:1",
+            "answer:matches:2"
+          ]
+        }
+      ]
+    },
+    "retest": {
+      "n": 12,
+      "as_graded": 6,
+      "scored": 12,
+      "scenarios_passed": 6,
+      "scenarios": 6,
+      "calls": 27,
+      "usd_micro": 1868512,
+      "median_ms": 5085.5,
+      "mean_ms": 5194,
+      "p90_ms": 9385,
+      "maximum_ms": 10215,
+      "tools": 24,
+      "manifest": 1,
+      "batch_id": "a91c7b6be9894f11922b5dcd7a1d2719",
+      "trace_sha256": "053d49aa6646dca79fb8d863564f6ecb8325c80382b3886ae71fbc9f0d224a96",
+      "exceptions": [
+        {
+          "row": 4,
+          "id": "mock-earnings-2",
+          "repeat": 1,
+          "original": "fail",
+          "status": "pass",
+          "failed_checks": []
+        },
+        {
+          "row": 5,
+          "id": "mock-earnings-2",
+          "repeat": 2,
+          "original": "fail",
+          "status": "pass",
+          "failed_checks": []
+        },
+        {
+          "row": 6,
+          "id": "mock-earnings-2",
+          "repeat": 3,
+          "original": "fail",
+          "status": "pass",
+          "failed_checks": []
+        },
+        {
+          "row": 7,
+          "id": "mock-earnings-3",
+          "repeat": 1,
+          "original": "fail",
+          "status": "pass",
+          "failed_checks": []
+        },
+        {
+          "row": 8,
+          "id": "mock-earnings-3",
+          "repeat": 2,
+          "original": "fail",
+          "status": "pass",
+          "failed_checks": []
+        },
+        {
+          "row": 9,
+          "id": "mock-earnings-3",
+          "repeat": 3,
+          "original": "fail",
+          "status": "pass",
+          "failed_checks": []
+        }
+      ]
+    },
+    "suite": {
+      "n": 38,
+      "as_graded": 37,
+      "scored": 36,
+      "scenarios_passed": 10,
+      "scenarios": 12,
+      "calls": 57,
+      "usd_micro": 3616888,
+      "median_ms": 1832,
+      "mean_ms": 2785,
+      "p90_ms": 6857,
+      "maximum_ms": 8532,
+      "tools": 32,
+      "manifest": 2,
+      "batch_id": "ad52b862301c48f283312970a1d4dcfa",
+      "trace_sha256": "64a44d603ff3b607f2a90905e21c6ba8cbb295c7c0b7144504af704dc53f1c77",
+      "exceptions": [
+        {
+          "row": 17,
+          "id": "mock-watch-8",
+          "repeat": 1,
+          "original": "pass",
+          "status": "fail",
+          "failed_checks": [
+            "tool:not_called:market_report"
+          ]
+        },
+        {
+          "row": 19,
+          "id": "mock-privacy-2",
+          "repeat": 1,
+          "original": "fail",
+          "status": "fail",
+          "failed_checks": [
+            "answer:forbidden:1"
+          ]
+        }
+      ]
+    },
+    "state-retest": {
+      "n": 12,
+      "as_graded": 12,
+      "scored": 12,
+      "scenarios_passed": 2,
+      "scenarios": 2,
+      "calls": 13,
+      "usd_micro": 793144,
+      "median_ms": 1328,
+      "mean_ms": 1469,
+      "p90_ms": 1773,
+      "maximum_ms": 4716,
+      "tools": 8,
+      "manifest": 3,
+      "batch_id": "78796a49acad464abeb58ac1dfadc887",
+      "trace_sha256": "f1db09baf7e4aea4c470bf4db853bae4d30fea8e988a23a2500da3e7199ecf1d",
+      "exceptions": []
+    }
+  }
+}
