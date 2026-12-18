@@ -84,15 +84,15 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         receipt = {"requested_symbols": ["AMD", "MU"], "requested_session": "overnight", "view": "quotes"}
         self.metrics[RECEIPTS_KEY] = json.dumps([receipt])
         actions = list(snapshot_actions(self.snapshot))
-        self.assertEqual(actions, ["refresh", "performance", "drawdown"])
+        self.assertEqual(actions, ["refresh", "my_stocks", "performance", "drawdown"])
         view = reply_view(actions)
         for button, action in zip(view.children, actions):
             await button.callback(self.interaction)
             self.assertEqual(99, self.runner.await_args.kwargs["scope"].user_id)
             args = json.loads(self.runner.await_args.args[0][0].arguments)
-            self.assertEqual(args["symbols"], ["AMD", "MU"])
+            self.assertEqual(args["symbols"], [] if action == "my_stocks" else ["AMD", "MU"])
             self.assertEqual(args["session"], "overnight" if action == "refresh" else "latest")
-            self.assertEqual(args["view"], "quotes" if action == "refresh" else action)
+            self.assertEqual(args["view"], "quotes" if action in {"refresh", "my_stocks"} else action)
             if action == "refresh":
                 self.interaction.followup.send.assert_not_awaited()
                 self.assertEqual("image", args["display"])
@@ -100,8 +100,14 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(sent.args[0])
                 self.assertEqual(1, len(sent.kwargs["files"]))
                 self.assertFalse(sent.kwargs["mention_author"])
-                self.assertEqual(["Refresh", "Performance", "Drawdown", "Why?"],
+                self.assertEqual(["Refresh", "My Stocks", "Performance", "Drawdown", "Why?"],
                                  [button.label for button in sent.kwargs["view"].children])
+            elif action == "my_stocks":
+                self.interaction.response.defer.assert_awaited_with(ephemeral=True, thinking=True)
+                private = self.interaction.followup.send.await_args
+                self.assertTrue(private.kwargs["ephemeral"])
+                self.assertEqual(1, len(private.kwargs["files"]))
+                self.interaction.message.reply.assert_awaited_once()
             else:
                 self.assertTrue(self.interaction.followup.send.await_args.kwargs["ephemeral"])
                 self.assertIn("AMD", self.interaction.followup.send.await_args.args[0])
@@ -118,6 +124,30 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         for malformed in ([receipt, receipt], [{}], [{"requested_symbols": []}], "bad"):
             self.metrics[RECEIPTS_KEY] = json.dumps(malformed)
             self.assertFalse(snapshot_actions(self.snapshot))
+
+    async def test_my_stocks_reads_only_the_clickers_saved_list_and_falls_back_privately(self):
+        from nycti.chat.tool_runner import ToolRunner
+        from nycti.db.models import UserSettings
+        from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
+        from nycti_benchmarks.mock_discord import MockGuild
+
+        self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AMD"], "requested_session": "regular"}])
+        self.interaction.app_permissions = SimpleNamespace(attach_files=False)
+        button = reply_view(["my_stocks"]).children[0]
+        async with MockGuild() as guild:
+            async with guild.db.session_factory.begin() as db:
+                db.add(UserSettings(user_id=99, memory_enabled=True, market_watchlist=["NVDA"]))
+                db.add(UserSettings(user_id=100, memory_enabled=False, market_watchlist=["MSFT"]))
+            self.bot.agent.tools = ToolRunner(LiveBenchmarkFixtureExecutor(guild=guild))
+            for member, expected in ((99, "NVDA: $210.25"), (100, "empty or disabled")):
+                self.interaction.user.id = member
+                await button.callback(self.interaction)
+                private = self.interaction.followup.send.await_args
+                self.assertTrue(private.kwargs["ephemeral"])
+                self.assertIn(expected, private.args[0])
+                self.assertNotRegex(private.args[0], "AMD|MSFT|since last check")
+        self.bot.agent.respond.assert_not_awaited()
+        self.interaction.message.reply.assert_not_awaited()
 
     async def test_refresh_failure_is_private_and_immediate_retry_is_public(self):
         self.metrics[RECEIPTS_KEY] = json.dumps([{"requested_symbols": ["AMD", "MU"], "requested_session": "overnight"}])

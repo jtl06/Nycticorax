@@ -1,7 +1,7 @@
 """The single quote retrieval path: bounded provider reads, recovery and session-aware price selection.
 
-Reports, valuation analysis and research quotes all read both feeds through `fetch_quote_inputs` and fan
-out through `market_batch`. No Discord formatting.
+Reports, valuation analysis and research read through `fetch_quote_inputs` and fan out through
+`market_batch`. Only a price report can finish early on a complete Yahoo snapshot.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from nycti.yahoo import (
 
 FEED_TIMEOUT_SECONDS = 8.0
 REPORT_TIMEOUT_SECONDS = 20.0
+FAST_QUOTE_MAX_AGE_SECONDS = 15 * 60
 _PRIMARY_FAILURES = (TwelveDataAPIKeyMissingError, TwelveDataHTTPError, TwelveDataDataError, TimeoutError)
 _YAHOO_FAILURES = (YahooFinanceHTTPError, YahooFinanceDataError, TimeoutError)
 # Symbol search spends a primary credit, so only lookup-style errors that are not outages trigger it.
@@ -172,12 +173,36 @@ async def build_market_report(
     now = now or datetime.now(timezone.utc)
 
     async def fetch(symbol: str, feed_timeout: float) -> QuoteRow:
-        inputs = await fetch_quote_inputs(symbol, primary=primary, yahoo=yahoo, timeout=feed_timeout)
+        inputs = await fetch_quote_inputs(
+            symbol, primary=primary, yahoo=yahoo, timeout=feed_timeout,
+            sufficient=lambda snapshot: _complete_report_snapshot(symbol, snapshot, requested_session, now),
+        )
         return select_quote_row(symbol, inputs.primary, inputs.yahoo, requested_session=requested_session, now=now)
 
     rows = await market_batch(symbols, fetch, concurrency=10, timeout=REPORT_TIMEOUT_SECONDS,
                               unavailable=lambda symbol, reason: QuoteRow(symbol, unavailable=reason))
     return MarketReport(rows, requested_session)
+
+
+def _complete_report_snapshot(symbol: str, snapshot: YahooMarketSnapshot, session: str, now: datetime) -> bool:
+    """Only skip the other feed when both the requested print and its comparison are usable."""
+    if snapshot.symbol.upper() != symbol.upper() or _currency(snapshot.currency) == "currency unknown":
+        return False
+    if not all(finite_number(n) and n > 0 for n in (snapshot.regular_price, snapshot.regular_previous_close)):
+        return False
+    regular = snapshot.regular_timestamp
+    if not regular or not _stamp(regular, now):
+        return False
+    extended = extended_row(symbol, snapshot, now)
+    if extended and session in ("latest", snapshot.extended_session):
+        stamp = snapshot.extended_timestamp
+        if not stamp or stamp - regular > 24 * 3600 or extended.percent is None:
+            return False
+    elif session in ("latest", "regular") and snapshot.market_state == "REGULAR":
+        stamp = regular
+    else:
+        return False
+    return 0 <= now.timestamp() - stamp <= FAST_QUOTE_MAX_AGE_SECONDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +215,7 @@ class QuoteInputs:
 
 async def fetch_quote_inputs(
     symbol: str, *, primary, yahoo, timeout: float | None = FEED_TIMEOUT_SECONDS,
+    sufficient: Callable[[YahooMarketSnapshot], bool] | None = None,
 ) -> QuoteInputs:
     """Fetch both feeds once, each under its own timeout. Reports tolerate failures; research needs causes."""
     async def call(client, method):
@@ -202,7 +228,14 @@ async def fetch_quote_inputs(
         except Exception as exc:
             return exc
 
-    quote, snapshot = await asyncio.gather(call(primary, "get_market_quote"), call(yahoo, "get_market_snapshot"))
+    async with asyncio.TaskGroup() as group:
+        pending = group.create_task(call(primary, "get_market_quote"))
+        snapshot = await call(yahoo, "get_market_snapshot")
+        if (sufficient is not None and not pending.done() and isinstance(snapshot, YahooMarketSnapshot)
+                and sufficient(snapshot)):
+            pending.cancel()
+            return QuoteInputs(primary=None, yahoo=snapshot)
+    quote = pending.result()
     if isinstance(quote, TwelveDataQuote) and (
         quote.symbol.upper() != symbol.upper() or not finite_number(quote.close) or quote.close <= 0
     ):

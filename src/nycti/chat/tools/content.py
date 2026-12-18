@@ -6,7 +6,7 @@ import logging
 
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
-from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, SearchRead, ToolExecutionResult, ToolStatus
 from nycti.chat.search_policy import web_search_options_for_query
 from nycti.chat.tools.market_pages import market_page_info, market_page_url
 from nycti.chat.tools.market_page_client import render_market_observation
@@ -172,35 +172,55 @@ async def python(runtime, payload: PythonArguments, context) -> ToolExecutionRes
     return ToolExecutionResult(f"Python result ({result.elapsed_ms} ms):\n{block}", ToolStatus.OK, fallback_reply=block)
 
 
-async def web_search(runtime, payload: WebSearchToolArguments, context) -> ToolExecutionResult:
+async def web_search(runtime, payload: WebSearchToolArguments, context: RequestScope) -> ToolExecutionResult:
     queries = payload.queries
     topic, time_range, country = payload.topic, payload.time_range, payload.country
     overrides = {key: value for key, value in {
         "topic": topic, "time_range": time_range, "country": country,
     }.items() if value is not None}
 
+    reused = 0
+    repeated = 0
+
     async def search_one(query: str) -> ToolExecutionResult:
+        nonlocal reused, repeated
         options = web_search_options_for_query(query, configured_depth=getattr(runtime.tavily_client, "search_depth", ""))
         options.update(overrides)
         if overrides and options.get("search_depth") is None:
             options["search_depth"] = "basic"
-        try:
-            response = await runtime.tavily_client.search(query=query, max_results=5, **options)
-        except _TAVILY_ERRORS as exc:
-            return _tavily_failure("Web search", query, exc)
-        return ToolExecutionResult(
-            format_tavily_search_message(response, max_items=3),
-            ToolStatus.OK if response.results else ToolStatus.EMPTY,
-            provenance=tuple(item.url for item in response.results[:3]),
-            fallback_reply=format_search_fallback(response),
-        )
+        key = (query.casefold(), tuple(sorted(options.items())))
+        read = context.web_reads.setdefault(key, SearchRead())
+        async with read.lock:
+            if read.result is not None:
+                reused += 1
+                repeated += 1
+                return read.result
+            try:
+                response = await runtime.tavily_client.search(query=query, max_results=5, **options)
+            except _TAVILY_ERRORS as exc:
+                return _tavily_failure("Web search", query, exc)
+            result = ToolExecutionResult(
+                format_tavily_search_message(response, max_items=3),
+                ToolStatus.OK if response.results else ToolStatus.EMPTY,
+                provenance=tuple(item.url for item in response.results[:3]),
+                fallback_reply=format_search_fallback(response),
+            )
+            if response.results:
+                # A shared URL alone is not a duplicate: its snippet or date may have changed.
+                hits = frozenset((r.url, r.title, r.published_date, r.content) for r in response.results[:3])
+                if any(previous.hits == hits for previous in context.web_reads.values()):
+                    repeated += 1
+                read.hits, read.result = hits, result
+            return result
 
     results = await asyncio.gather(*(search_one(query) for query in queries))
     statuses = {r.status for r in results}
     status = next(status for status in (ToolStatus.OK, ToolStatus.EMPTY, ToolStatus.ERROR) if status in statuses)
     return ToolExecutionResult(
         "\n\n".join(r.content for r in results), status,
-        {"web_search_query_count": len(queries), **{f"web_search_{key}": value for key, value in overrides.items()}},
+        {"web_search_query_count": len(queries) - reused, "web_search_reused_count": reused,
+         "web_search_all_repeated": int(repeated == len(queries)),
+         **{f"web_search_{key}": value for key, value in overrides.items()}},
         provenance=tuple(dict.fromkeys(url for r in results for url in r.provenance)),
         fallback_reply=next((r.fallback_reply for r in results if r.fallback_reply), ""),
     )

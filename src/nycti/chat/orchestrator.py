@@ -97,6 +97,10 @@ class Turn(StrEnum):
     CONTINUE = "chat_reply_continuation"
 
 
+# Protect slow but useful recoveries without giving a second outage the whole remaining window.
+PROVIDER_RECOVERY_SECONDS = 15.0
+
+
 _RECOVER = (
     "Stop using tools. Give the best concise final answer from the context and tool results already "
     "available. Prefer current dated provider evidence over prior model knowledge or older speculative "
@@ -160,6 +164,8 @@ class TurnEngine:
         working = phase == Turn.WORK
         run.step = AgentStep.MODEL if working else AgentStep.FINALIZE
         remaining = run.work_seconds_remaining() if working else run.final_seconds_remaining()
+        if phase == Turn.RECOVER and run.stop_reason == StopReason.PROVIDER_ERROR:
+            remaining = min(remaining, PROVIDER_RECOVERY_SECONDS)
         if remaining <= 0:
             raise TimeoutError
         promoted = run.answer_plan and run.answer_plan.promoted_tool_names

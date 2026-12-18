@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-18 - Faster watchlists and research
+- My Stocks privately shows the clicker's own saved list. Refresh still updates the public basket for everyone.
+- Price reports can finish on complete, fresh Yahoo data without waiting for a slower secondary quote.
+- Reuse overlapping web searches within a reply. When a whole search batch repeats the same evidence, try a different tool or answer.
+- Use short chat history directly, keep a bounded excerpt if summarization stalls and limit recovery after a provider error.
+- Replay synthetic Discord conversations offline in CI and simulate slow or failing providers on demand.
+
 ## 2026-12-17 - Custom emoji in replies
 - Resolve server emoji even when a reply uses Discord brackets but leaves out the ID. Use the server's actual name and animation setting.
 

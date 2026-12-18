@@ -680,6 +680,7 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Recovered without tools.", result.text)
         self.assertEqual(["chat_reply", "chat_reply_final"], result.model.features)
         self.assertIsNone(result.model.calls[-1]["tools"])
+        self.assertEqual(15, result.model.calls[-1]["request_timeout_seconds"])
         self.assertEqual(1, result.metrics["agent_provider_error_count"])
         records = result.telemetry.runs[0].steps
         self.assertEqual("error", records[0].status)

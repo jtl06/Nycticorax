@@ -1,4 +1,6 @@
+import asyncio
 from io import BytesIO
+import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -204,6 +206,35 @@ class TwelveDataProcessingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TwelveDataClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_early_yahoo_finish_does_not_drop_a_late_credit_limit(self):
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        requests = []
+
+        def fetch(url):
+            requests.append(url)
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2)
+            return {"status": "error", "code": 429, "message": "busy"}
+
+        client = TwelveDataClient("test-key", fetch_json=fetch)
+        first = asyncio.create_task(client.get_market_quote("AMD"))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(first, 0.5)
+            queued = asyncio.create_task(client.get_market_quote("MSFT"))
+            await asyncio.sleep(0)
+            queued.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await queued
+        finally:
+            release.set()
+        with self.assertRaisesRegex(TwelveDataRateLimitError, "cooldown"):
+            await asyncio.wait_for(client.get_price_history("NVDA"), 1)
+        self.assertEqual(1, len(requests))
+
     async def test_http_429_stops_followup_history_requests(self) -> None:
         client = TwelveDataClient("twelve-key")
         error = HTTPError("https://example.com", 429, "Too Many Requests", {}, BytesIO(b"busy"))

@@ -10,7 +10,7 @@ from nycti.chat.tool_runner import ToolBatchTimeout, ToolRunner
 from nycti.chat.evidence_enforcement import append_evidence_guidance
 from nycti.chat.loop_messages import append_assistant_tool_call_message, append_skipped_tool_result, append_tool_outcomes
 from nycti.chat.orchestrator_support import increment_metric
-from nycti.chat.contracts import AgentStep, StopReason
+from nycti.chat.contracts import AgentStep, AnswerProfile, StopReason
 from nycti.chat.run_state import AgentRun, CorrectionKind
 from nycti.chat.tool_io import RequestScope, ToolOutcome, ToolStatus
 from nycti.chat.tools.registry import Schedule, build_chat_tools, get_tool_spec, tool_schedule
@@ -32,6 +32,7 @@ class ToolSession:
     progress: ResponseProgressReporter | None
     names: set[str] = field(init=False)
     schemas: list[dict[str, object]] = field(init=False)
+    _search_paused: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         assert self.run.answer_plan is not None
@@ -58,6 +59,10 @@ class ToolSession:
             return self._request_correction("No tools ran. Retry with a unique, non-empty call ID for each tool.")
 
         batch = plan_tool_batch(run, turn.tool_calls, self.names)
+        if self._search_paused:
+            # This batch was checked against the restricted schemas. Restore for later turns.
+            self._set_names(self.names | {"web"})
+            self._search_paused = False
         append_assistant_tool_call_message(run.messages, turn)
         for call, reason, metric in batch.rejected:
             append_skipped_tool_result(run, call, reason=reason)
@@ -96,6 +101,14 @@ class ToolSession:
             return True
         if not run.remaining_tool_cost_units():
             run.stop_reason = StopReason.TOOL_CALL_BUDGET
+        elif (len(outcomes) == len(turn.tool_calls) and run.answer_plan
+              and run.answer_plan.profile != AnswerProfile.DEEP
+              and all(o.call.name == "web" and o.result.status == ToolStatus.OK
+                      and o.result.metrics.get("web_search_all_repeated") for o in outcomes)):
+            # Don't force finalization: the model can still open a source or use a narrower tool.
+            self._set_names(self.names - {"web"})
+            self._search_paused = True
+            increment_metric(run.metrics, "web_search_pause_count")
         return False
 
     async def _execute(self, batch: ToolBatch) -> list[ToolOutcome]:

@@ -12,6 +12,24 @@ from nycti.llm.tool_calls import LLMToolCall
 
 
 class ToolSessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_repeated_evidence_pauses_only_web_for_one_turn_and_not_deep_mode(self):
+        from nycti.chat.tool_runner import ToolRunner
+        from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
+
+        for profile in (AnswerProfile.GROUNDED, AnswerProfile.DEEP):
+            plan = AnswerPlan(profile, frozenset({"web", "url_extract"}), AgentBudget())
+            run = AgentRun(messages=[], answer_plan=plan, metrics={})
+            session = ToolSession(run=run, runner=ToolRunner(LiveBenchmarkFixtureExecutor()),
+                                  scope=RequestScope(user_id=1), progress=None)
+            for i, query in enumerate(("Kestrel Forge", "Kestrel Forge listing")):
+                await session.handle(chat_turn("", LLMToolCall(str(i), "web", '{"query":"%s"}' % query)))
+            self.assertEqual(profile == AnswerProfile.DEEP, "web" in session.names)
+            self.assertIn("url_extract", session.names)
+            await session.handle(chat_turn("", LLMToolCall("doc", "url_extract",
+                                                         '{"url":"https://bench.nycti.invalid/filings/kf"}')))
+            self.assertEqual(plan.eligible_tool_names, session.names)
+            self.assertEqual("ok", run.outcomes[-1].result.status)
+
     async def test_budget_exhaustion_only_restricts_the_request_that_spent_it(self):
         plan = AnswerPlan(AnswerProfile.GROUNDED, frozenset({"web"}), AgentBudget(max_tool_calls=1))
         runner = AsyncMock()

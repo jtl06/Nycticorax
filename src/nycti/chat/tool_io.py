@@ -100,6 +100,14 @@ class IsolatedUserData:
     watchlist: tuple[str, ...] = ()
 
 
+@dataclass(slots=True, repr=False)
+class SearchRead:
+    """Scoped to one request. Failed reads leave the lock available for a retry."""
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    result: ToolExecutionResult | None = None
+    hits: frozenset[tuple[str, ...]] = frozenset()
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RequestScope:
     """Trusted caller identity, separate from model arguments and permissions."""
@@ -112,6 +120,7 @@ class RequestScope:
     isolated: IsolatedUserData | None = None
     as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
     writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)
+    web_reads: dict[tuple, SearchRead] = field(default_factory=dict, repr=False, compare=False)
     # Nested calls must be accounted even if the outer tool is cancelled before returning a receipt.
     usage_records: list[LLMUsage] = field(default_factory=list, repr=False, compare=False)
     work_deadline: float | None = field(default=None, repr=False, compare=False)

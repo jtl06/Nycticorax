@@ -385,6 +385,51 @@ class ChatToolExecutorStockQuoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bounded", miss.content)
         llm.complete_chat.assert_not_called()
 
+    async def test_summary_skips_short_samples_and_keeps_authorized_lines_on_timeout(self):
+        model = SimpleNamespace(complete_chat=AsyncMock())
+        executor = offline_executor(
+            settings=SimpleNamespace(channel_context_limit=12, openai_memory_model="synthetic"),
+            bot=SimpleNamespace(get_channel=lambda _: _FakeHistoryChannel([], SimpleNamespace(id=99))),
+            llm_client=model,
+        )
+        scope = RequestScope(user_id=1, guild_id=1, channel_id=2, source_message_id=99)
+
+        async def summary(lines):
+            with patch("nycti.chat.tools.handlers.fetch_older_context_lines", AsyncMock(return_value=lines)):
+                return await executor.execute(tool_name="channel_ctx", arguments='{"mode":"summary"}', scope=scope)
+
+        latest = "Nova: gate C7"
+        short = await summary([latest])
+        self.assertIn(latest, short.content)
+        self.assertEqual("direct", short.metrics["channel_context_summary"])
+        model.complete_chat.assert_not_awaited()
+
+        lines = ["Early: introductory notes", *["Pax: " + "x" * 200 for _ in range(40)], latest]
+        with patch("nycti.chat.tools.handlers.HISTORY_TIMEOUT_SECONDS", 0.05):
+            late = await summary(lines)
+        self.assertEqual("timeout", late.metrics["channel_context_summary"])
+        self.assertIn(latest, late.content)
+        model.complete_chat.assert_not_awaited()
+
+        async def slow(**kwargs):
+            await asyncio.Event().wait()
+        model.complete_chat.side_effect = slow
+        with patch("nycti.chat.tools.handlers.SUMMARY_TIMEOUT_SECONDS", 0.01):
+            partial = await summary(lines)
+        self.assertEqual("ok", partial.status)
+        self.assertEqual("timeout", partial.metrics["channel_context_summary"])
+        self.assertIn("Partial sample", partial.content)
+        self.assertIn(latest, partial.content)
+        self.assertNotIn("Early:", partial.content)
+        self.assertLess(len(partial.content), 3800)
+
+        model.complete_chat.side_effect = None
+        model.complete_chat.return_value = SimpleNamespace(text="They chose C7.", usage=SimpleNamespace(total_tokens=37))
+        success = await summary(lines)
+        self.assertIn("They chose C7.", success.content)
+        self.assertEqual(37, success.metrics["channel_context_summary_tokens"])
+        self.assertEqual(1, len(scope.usage_records))
+
     async def test_url_extract_reports_tavily_failure_without_secondary_fallback(self) -> None:
         from nycti.tavily.models import TavilyHTTPError
 

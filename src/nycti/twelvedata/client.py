@@ -54,6 +54,7 @@ class TwelveDataClient:
         self._clock = clock
         self._cooldown_until = 0.0
         self._request_lock = asyncio.Lock()
+        self._inflight: asyncio.Task[object] | None = None
 
     async def get_market_quote(self, symbol: str) -> TwelveDataQuote:
         normalized_symbol = _normalize_symbol(symbol)
@@ -130,18 +131,29 @@ class TwelveDataClient:
             )
         query = urlencode({**params, "apikey": self.api_key})
         url = f"{self.base_url}{path}?{query}"
-        # Serialize credit-bearing requests so queued symbols see a quota failure
-        # before making their own calls. Quotes and history share this bucket.
-        async with self._request_lock:
-            if self._clock() < self._cooldown_until:
-                raise TwelveDataRateLimitError("Twelve Data credit cooldown active; use the alternate provider.")
-            try:
-                return _raise_status(await asyncio.to_thread(self._fetch_json, url))
-            except TwelveDataHTTPError as exc:
-                if isinstance(exc, TwelveDataRateLimitError) or _is_credit_limit(str(exc)):
-                    self._cooldown_until = self._clock() + 60
-                    raise TwelveDataRateLimitError(str(exc)) from exc
-                raise
+        # Queued reads can be cancelled. Once sent, the HTTP thread outlives its
+        # caller: keep the slot until any quota failure has reached the next read.
+        await self._request_lock.acquire()
+        self._inflight = asyncio.create_task(self._read(url))
+        self._inflight.add_done_callback(self._release_slot)
+        return await asyncio.shield(self._inflight)
+
+    def _release_slot(self, task: asyncio.Task[object]) -> None:
+        self._inflight = None
+        self._request_lock.release()
+        if not task.cancelled():
+            task.exception()  # A report may already have finished on Yahoo.
+
+    async def _read(self, url: str) -> object:
+        if self._clock() < self._cooldown_until:
+            raise TwelveDataRateLimitError("Twelve Data credit cooldown active; use the alternate provider.")
+        try:
+            return _raise_status(await asyncio.to_thread(self._fetch_json, url))
+        except TwelveDataHTTPError as exc:
+            if isinstance(exc, TwelveDataRateLimitError) or _is_credit_limit(str(exc)):
+                self._cooldown_until = self._clock() + 60
+                raise TwelveDataRateLimitError(str(exc)) from exc
+            raise
 
     def _fetch_json_sync(self, url: str) -> object:
         headers = {"Accept": "application/json, text/plain, */*", "Accept-Language": "en-US,en;q=0.9",

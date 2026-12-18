@@ -31,7 +31,7 @@ from nycti.chat.tools.schemas import (
     STOCK_QUOTE_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
 )
-from nycti.tavily.models import TavilySearchResponse, TavilySearchResult
+from nycti.tavily.models import TavilyHTTPError, TavilySearchResponse, TavilySearchResult
 from nycti.reminders.service import ReminderService
 
 
@@ -734,6 +734,42 @@ WEB_SEARCH_ROUTING_CASES = (
 
 
 class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overlapping_reads_share_only_successful_queries_within_the_same_request(self):
+        client = _FakeTavilyClient(delay_seconds=0.001)
+        executor = offline_executor(tavily_client=client)
+        scope = RequestScope(user_id=1)
+
+        async def search(args):
+            return await executor.execute(tool_name="web", arguments=args, scope=replace(scope))
+
+        results = await asyncio.gather(search('{"queries":["One","two"]}'), search('{"queries":[" one ","three"]}'))
+        self.assertEqual(3, len(client.calls))
+        self.assertEqual(3, sum(r.metrics["web_search_query_count"] for r in results))
+        self.assertEqual(1, sum(r.metrics["web_search_reused_count"] for r in results))
+        self.assertTrue(all("Evidence about One" in r.content for r in results))
+        await search('{"query":"One","time_range":"month"}')
+        await self._search(client, '{"query":"One"}')
+        self.assertEqual(5, len(client.calls))
+        query = '{"query":"unreliable"}'
+        with patch.object(client, "search", AsyncMock(side_effect=[
+            TavilyHTTPError("busy"), TavilySearchResponse("unreliable", []),
+        ])):
+            self.assertEqual("error", (await search(query)).status)
+            self.assertEqual("empty", (await search(query)).status)
+        self.assertEqual("ok", (await search(query)).status)
+
+    async def test_same_link_with_updated_date_or_content_is_new_evidence(self):
+        hit = TavilySearchResult("News", "https://example.com/latest", "Preview", published_date="Monday")
+        hits = [hit, replace(hit, published_date="Tuesday"), replace(hit, content="Results"), hit]
+        client = SimpleNamespace(search=AsyncMock(side_effect=[
+            TavilySearchResponse(str(i), [h]) for i, h in enumerate(hits)
+        ]))
+        executor = offline_executor(tavily_client=client)
+        scope = RequestScope(user_id=1)
+        for index, repeated in enumerate((0, 0, 0, 1)):
+            result = await executor.execute(tool_name="web", arguments='{"query":"news %d"}' % index, scope=scope)
+            self.assertEqual(repeated, result.metrics["web_search_all_repeated"])
+
     async def _search(self, tavily_client, arguments):
         return await offline_executor(tavily_client=tavily_client).execute(
             tool_name=WEB_SEARCH_TOOL_NAME, arguments=arguments,

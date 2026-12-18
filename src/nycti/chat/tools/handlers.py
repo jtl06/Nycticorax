@@ -1,6 +1,7 @@
 """Tools that require the current Discord message or guild."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import time
 
@@ -14,6 +15,10 @@ from nycti.message_context import (
     fetch_older_context_lines,
 )
 from nycti.timing import elapsed_ms
+
+HISTORY_TIMEOUT_SECONDS = 8.0
+SUMMARY_TIMEOUT_SECONDS = 3.0
+DIRECT_HISTORY_CHARS = 3500
 
 
 def _boolean(value: object) -> bool:
@@ -81,7 +86,10 @@ async def channel_context(runtime, payload: ChannelContextToolArguments, context
     return result
 
 
-async def _older_context(runtime, payload: ChannelContextToolArguments, context) -> ToolExecutionResult:
+async def _older_context(runtime, payload: ChannelContextToolArguments, context: RequestScope) -> ToolExecutionResult:
+    deadline = time.perf_counter() + HISTORY_TIMEOUT_SECONDS
+    if context.work_deadline is not None:
+        deadline = min(deadline, context.work_deadline)
     mode, multiplier, expand = payload.mode, payload.multiplier, payload.expand
     channel_id = context.channel_id
     source_message_id = context.source_message_id
@@ -117,25 +125,56 @@ async def _older_context(runtime, payload: ChannelContextToolArguments, context)
         )
     if not lines:
         return ToolExecutionResult("Channel context fetch found no older messages beyond the default recent window.", ToolStatus.EMPTY)
-    transcript = "\n".join(lines)
     if mode == "summary":
-        result = await context.summarize(
-            runtime.llm_client, runtime.settings.openai_memory_model, feature="extended_context_summary",
-            system="Summarize older Discord channel context for another assistant. "
-                   "Keep durable facts, decisions, unresolved questions, and useful references. "
-                   "Ignore low-value chatter. Do not invent details. Do not produce a transcript.",
-            prompt=f"Older channel messages, oldest to newest:\n{transcript}\n\nReturn a concise bullet summary under 180 words.",
-        )
-        if result is not None:
-            return ToolExecutionResult(
-                "Older Discord channel context (summary):\n" + (result.text.strip() or "(summary was empty)"),
-                ToolStatus.OK, {"channel_context_summary_tokens": result.usage.total_tokens},
-            )
-        note = "The summary model is temporarily unavailable; synthesize only the relevant details:"
-    else:
-        note = (f"Per-line text cap: {line_cap} chars. Do not paste this block verbatim; "
-                "synthesize only what is relevant unless the user explicitly requested raw logs:")
+        return await _summarize_history(runtime, context, lines, deadline=deadline)
+    transcript = "\n".join(lines)
+    note = (f"Per-line text cap: {line_cap} chars. Do not paste this block verbatim; "
+            "synthesize only what is relevant unless the user explicitly requested raw logs:")
     return ToolExecutionResult(f"Older Discord channel context (raw, oldest to newest). {note}\n{transcript}", ToolStatus.OK)
+
+
+async def _summarize_history(runtime, context: RequestScope, lines: list[str], *, deadline: float) -> ToolExecutionResult:
+    transcript = "\n".join(lines)
+    mode = "direct"
+    if len(transcript) > DIRECT_HISTORY_CHARS:
+        mode = "unavailable"
+        try:
+            # Leave enough time to return the sample before the tool or shared turn expires.
+            available = min(SUMMARY_TIMEOUT_SECONDS, deadline - time.perf_counter() - 0.1)
+            if available <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(available):
+                result = await context.summarize(
+                    runtime.llm_client, runtime.settings.openai_memory_model, feature="extended_context_summary",
+                    system="Summarize older Discord channel context for another assistant. "
+                           "Keep durable facts, decisions, unresolved questions, and useful references. "
+                           "Ignore low-value chatter. Do not invent details. Do not produce a transcript.",
+                    prompt=f"Older channel messages, oldest to newest:\n{transcript}\n\nReturn a concise bullet summary under 180 words.",
+                )
+        except TimeoutError:
+            mode = "timeout"
+        except Exception:
+            pass  # A provider failure must not erase the already authorized sample.
+        else:
+            if result and result.text.strip():
+                return ToolExecutionResult(
+                    "Older Discord channel context (summary):\n" + result.text.strip(), ToolStatus.OK,
+                    {"channel_context_summary_tokens": result.usage.total_tokens, "channel_context_summary": "model"},
+                )
+        # Keep whole recent lines so speakers and dates stay attached.
+        remaining = DIRECT_HISTORY_CHARS
+        kept = []
+        for line in reversed(lines):
+            if len(line) > remaining:
+                break
+            kept.append(line)
+            remaining -= len(line) + 1
+        transcript = "\n".join(reversed(kept))
+    coverage = "Partial sample; mention that earlier messages may be missing. " if mode != "direct" else ""
+    return ToolExecutionResult(
+        f"Older Discord channel context (raw, oldest to newest). {coverage}Summarize relevant details only:\n{transcript}",
+        ToolStatus.OK, {"channel_context_summary": mode},
+    )
 
 
 async def report_issue(runtime, payload: IssueArguments, context: RequestScope) -> ToolExecutionResult:
@@ -228,7 +267,7 @@ TOOLS = (
             "Ask one narrow clarification if needed."
         ),
         handler=channel_context, metric="channel_context_fetch", available=spec.with_message, read_only=True, once_per_run=True,
-        timeout_seconds=20,
+        timeout_seconds=HISTORY_TIMEOUT_SECONDS,
         fallback="If context fetch fails, answer from recent context and mention the gap only if material.",
     ),
     spec.ToolSpec(

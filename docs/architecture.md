@@ -41,11 +41,26 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    projection groups rows by columns. Refresh compares the selected price with
    the clicked receipt for the same symbol, currency and session, then binds a new
    snapshot without copying the previous member's prompt. Why and Expand run
-   privately, without memories or writes.
+   privately, without memories or writes. My Stocks is a separate private read:
+   it uses only the clicker's active watchlist, never a saved original prompt or
+   the chart's comparison data. The button does not call a model.
 6. A [run record](../src/nycti/agent_trace.py) freezes counters, steps and model
    usage before background logging. The writer never queues prompts or tool results.
    [Usage reports](../src/nycti/usage.py) serve both Discord and diagnostics.
    Never use diagnostics as permission to act.
+
+## Latency safeguards
+
+- Only price reports can finish early on a current, complete Yahoo print. Both
+  feeds still participate in quote research. Cancelling an async wait does not
+  undo an HTTP request. Twelve Data keeps its slot until the in-flight thread
+  finishes so a late quota error still pauses subsequent quotes and history.
+- Web reads share matching queries and filters for one request. A fully repeated
+  batch pauses web for one model turn outside deep mode. Other tools remain eligible.
+- Older chat reads have an eight-second limit. Short summaries go to the caller
+  directly; longer ones allow three seconds for reduction before falling back to
+  a labeled excerpt. Only recovery after provider error has a 15-second ceiling,
+  always inside the existing request deadline.
 
 ## Add a tool
 

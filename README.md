@@ -15,7 +15,8 @@ Mention Nycti or reply to it. For example:
 
 Nycti renders prices from market data and keeps the symbols attached to the
 delivered report. **Refresh** posts a new public report and compares matching
-quotes with the one you clicked. **Why?** looks into the largest moves privately.
+quotes with the one you clicked. **My Stocks** privately quotes your own saved
+watchlist without a model call. **Why?** looks into the largest moves privately.
 **Expand** adds detail to a short answer without making another public post.
 
 - `/depth` selects a quick, grounded, or deeper answer. `/cancel` stops a request.

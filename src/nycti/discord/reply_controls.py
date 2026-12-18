@@ -18,7 +18,7 @@ from nycti.chat.tools.registry import PUBLIC_SOURCE_TOOL_NAMES
 from nycti.chat.tool_eligibility import READ_ONLY_TOOL_NAMES
 from nycti.chat.tools.stock_workflows import MarketReportArguments
 from nycti.discord.common import is_configured_guild
-from nycti.discord.reply_delivery import send_interaction_reply_chunks, send_message_reply_chunks
+from nycti.discord.reply_delivery import send_interaction_reply_chunks, send_message_reply_chunks, send_private_report
 from nycti.feedback import report_message
 from nycti.feedback_store import ResponseDiagnosticSnapshot
 from nycti.llm.tool_calls import LLMToolCall
@@ -31,11 +31,12 @@ if TYPE_CHECKING:
     from nycti.bot import NyctiBot
 
 LOGGER = logging.getLogger(__name__)
-LABELS = {"refresh": "Refresh", "performance": "Performance", "drawdown": "Drawdown",
+LABELS = {"refresh": "Refresh", "my_stocks": "My Stocks", "performance": "Performance", "drawdown": "Drawdown",
           "sources": "Sources", "research": "Dig deeper", "summary": "Summarize",
           "retry": "Retry", "report": "Report", "expand": "Expand", "why": "Why?"}
 _READS = READ_ONLY_TOOL_NAMES - {"channel_ctx", "memory_search"}
-_MARKET_ACTIONS = ("refresh", "performance", "drawdown")
+_BASKET_ACTIONS = ("refresh", "performance", "drawdown")
+_MARKET_ACTIONS = {*_BASKET_ACTIONS, "my_stocks"}
 
 
 def _movers(report: dict, symbols: tuple[str, ...]) -> str:
@@ -78,7 +79,7 @@ def _actions(
         return {}
     report = reports[0]
     movers = ""
-    for action in _MARKET_ACTIONS:
+    for action in _BASKET_ACTIONS:
         payload = {
             "symbols": report.get("requested_symbols"),
             "session": report.get("requested_session") if action == "refresh" else "latest",
@@ -90,6 +91,8 @@ def _actions(
         if parsed and parsed.symbols:
             actions[action] = json.dumps(payload)
             if action == "refresh":
+                actions["my_stocks"] = json.dumps({"symbols": [], "session": "latest", "view": "quotes",
+                                                  "display": "image", "finish": True})
                 movers = _movers(report, parsed.symbols)
     if "refresh" in actions and movers:
         actions["why"] = movers
@@ -155,7 +158,10 @@ async def handle_click(action: str, interaction: discord.Interaction) -> None:
     try:
         result = await _dispatch(bot, interaction, action)
         if isinstance(result, MarketReceipt):
-            await _share_refresh(bot, interaction, message, result)
+            if action == "refresh":
+                await _share_refresh(bot, interaction, message, result)
+            else:
+                await send_private_report(interaction, result)
             return
     except Exception:
         LOGGER.exception("Reply action %s failed for message %s", action, message.id)
@@ -198,7 +204,8 @@ async def _dispatch(bot, interaction, action: str) -> str | MarketReceipt:
     if bot._active_requests.has_active(key):
         return "You already have a request running in this channel."
     # Market tabs are independent. Keep one shared cooldown for paid model work.
-    cooldown = (*key, interaction.message.id, action) if action in _MARKET_ACTIONS else (*key, 0, "model")
+    cooldown = (*key, interaction.message.id if action in _BASKET_ACTIONS else 0,
+                action if action in _MARKET_ACTIONS else "model")
     now = time.monotonic()
     if bot._reply_cooldowns.get(cooldown, 0) > now:
         return "Give it a few seconds before trying again."
@@ -208,6 +215,8 @@ async def _dispatch(bot, interaction, action: str) -> str | MarketReceipt:
         result = await bot._active_requests.run(key, _follow_up(bot, interaction, snapshot, action, actions[action]))
         if result is None:
             bot._reply_cooldowns.pop(cooldown, None)
+            if action == "my_stocks":
+                return "I couldn't get fresh prices for your watchlist."
             if action == "refresh":
                 return "No prices were available for that basket and session."
             return f"{LABELS[action]} needs more price history than I could retrieve for this basket."
@@ -232,10 +241,14 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
             guild_id=interaction.guild_id, channel_id=interaction.channel_id, user_id=user.id,
         )
         receipt = outcome.result.receipt
+        if action == "my_stocks" and outcome.result.status == ToolStatus.EMPTY:
+            return "Your watchlist is empty or disabled. Enable memory and save some tickers first."
         if outcome.result.status != ToolStatus.OK or not isinstance(receipt, MarketReceipt):
             LOGGER.warning("Market follow-up unavailable action=%s status=%s latency_ms=%s",
                            action, outcome.result.status, outcome.latency_ms)
             return None
+        if action == "my_stocks":
+            return receipt
         if action == "refresh":
             previous, = _reports(snapshot.metrics) or [{}]
             return receipt.compared_to(previous)

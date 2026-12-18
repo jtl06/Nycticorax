@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -71,7 +72,10 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
         now = datetime.now(timezone.utc)
         unavailable = {"FAIL"}
+        snapshots = []
+
         async def snapshot(symbol):
+            snapshots.append(symbol)
             if symbol in unavailable:
                 raise ValueError("offline fixture")
             return YahooMarketSnapshot(symbol=symbol, currency="USD", regular_price=100,
@@ -107,6 +111,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
             llm = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decide))
             orchestrator = ChatOrchestrator(settings=self.settings, llm_client=llm, tool_runner=ToolRunner(self.executor))
+            snapshots.clear()
             before = len(self.quotes.calls)
             metrics = {}
             reply, _ = await orchestrator.run(
@@ -117,7 +122,10 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 ), metrics=metrics,
             )
             answer = reply.text
-            self.assertEqual(sorted(expected), self.quotes.calls[before:])
+            self.assertEqual(sorted(expected), snapshots)
+            # The instant overnight snapshot needs no second feed; failed reads still do.
+            required = expected if session == "regular" else unavailable.intersection(expected)
+            self.assertEqual(sorted(required), self.quotes.calls[before:])
             self.assertEqual(1, llm.complete_chat_turn.await_count)
             self.assertEqual(1, metrics["server_rendered_reply_count"])
             self.assertNotIn("GOOG", answer)
@@ -502,7 +510,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.reports[0].symbols, ("AAA", "BBB"))
         self.assertEqual(len(render_receipt_images(reply.answer, reply.receipts).images), 1)
         actions = reply_actions(reply)
-        self.assertEqual(list(actions), ["refresh", "performance", "drawdown", "why"])
+        self.assertEqual(list(actions), ["refresh", "my_stocks", "performance", "drawdown", "why"])
         snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: serialize_receipts(reply.reports)})
         self.assertEqual(actions, snapshot_actions(snapshot))
 
@@ -539,6 +547,52 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_complete_fresh_reports_cancel_the_slower_feed(self):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def pending(symbol):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        stamp = int(NOW.timestamp())
+        regular = YahooMarketSnapshot(symbol="AMD", currency="USD", market_state="REGULAR",
+                                      regular_timestamp=stamp - 5, regular_price=103, regular_previous_close=100)
+        extended = replace(regular, market_state="POST", regular_timestamp=stamp - 3600,
+                           extended_session="post", extended_timestamp=stamp - 5, extended_price=109)
+        for data, session, price in ((regular, "latest", 103), (extended, "post", 109)):
+            started.clear()
+            cancelled.clear()
+
+            async def snapshot(symbol):
+                await started.wait()
+                return data
+
+            report = await asyncio.wait_for(build_market_report(
+                ("AMD",), primary=SimpleNamespace(get_market_quote=pending),
+                yahoo=SimpleNamespace(get_market_snapshot=snapshot), requested_session=session, now=NOW,
+            ), timeout=1)
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual(price, report.rows[0].price)
+            self.assertEqual(103, report.rows[0].regular_price)
+
+        primary = Quotes()
+        for data, session in ((replace(regular, regular_previous_close=None), "regular"),
+                              (replace(regular, regular_timestamp=stamp-901), "latest"),
+                              (replace(regular, regular_timestamp=stamp+30), "latest"),
+                              (replace(regular, currency=None), "latest"),
+                              (replace(regular, symbol="GOOG"), "latest"),
+                              (extended, "overnight"), (replace(extended, extended_timestamp=stamp-901), "latest")):
+            primary.calls.clear()
+            await build_market_report(("AMD",), primary=primary, now=NOW, requested_session=session,
+                                      yahoo=SimpleNamespace(get_market_snapshot=AsyncMock(return_value=data)))
+            self.assertEqual(["AMD"], primary.calls)
+        inputs = await fetch_quote_inputs("AMD", primary=primary,
+                                          yahoo=SimpleNamespace(get_market_snapshot=AsyncMock(return_value=regular)))
+        self.assertEqual((101, 103), (inputs.primary.close, inputs.yahoo.regular_price))
+
     def test_yahoo_session_boundary_reproduces_incident_without_relabeling(self):
         before = datetime(2026, 10, 12, 7, 59, tzinfo=timezone.utc)
         after = datetime(2026, 10, 12, 8, 22, tzinfo=timezone.utc)

@@ -77,6 +77,26 @@ async def _render_reply(
     return normalize_discord_tables(text), images
 
 
+def _files(images: list[TableImage]) -> list[discord.File]:
+    # A failed edit can consume or close its files before the fallback send.
+    return [discord.File(BytesIO(image.data), filename=image.filename) for image in images]
+
+
+async def send_private_report(interaction: discord.Interaction, receipt: MarketReceipt) -> None:
+    """Never attach a clicker's personal basket to the message they clicked."""
+    can_attach = getattr(getattr(interaction, "app_permissions", None), "attach_files", True)
+    text, images = await _render_reply("", (receipt,), can_attach=can_attach)
+    if images:
+        try:
+            await try_discord_request(lambda: interaction.followup.send(
+                files=_files(images), ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            ))
+            return
+        except discord.Forbidden:
+            text = receipt.text
+    await send_interaction_reply_chunks(interaction, text, ephemeral=True)
+
+
 async def send_message_reply_chunks(
     bot: object,
     message: discord.Message,
@@ -115,10 +135,6 @@ async def send_message_reply_chunks(
         else discord.AllowedMentions.none()
     )
 
-    def files() -> list[discord.File]:
-        # A failed edit can consume or close its files before the fallback send.
-        return [discord.File(BytesIO(image.data), filename=image.filename) for image in images]
-
     controls: _ViewKwargs = {"view": view} if view is not None else {}
     first = (chunks[0] if chunks else text) or None
     sent_messages: list[discord.Message] = []
@@ -127,14 +143,14 @@ async def send_message_reply_chunks(
         if user_mention_ids:
             await _replace_progress(progress, progress_message.delete)
         else:
-            attachments: _AttachmentKwargs = {"attachments": files()} if images else {}
+            attachments: _AttachmentKwargs = {"attachments": _files(images)} if images else {}
             edit = partial(progress_message.edit, content=first, allowed_mentions=allowed_mentions, **attachments, **controls)
             edited = await _replace_progress(progress, edit)
             if edited is not None:
                 sent_messages.append(edited)
     if not sent_messages:
         _, sent = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: message.reply(
-            first, mention_author=False, files=files(), allowed_mentions=allowed_mentions, **controls,
+            first, mention_author=False, files=_files(images), allowed_mentions=allowed_mentions, **controls,
         ))
         if sent is None:
             return DiscordReplyDelivery((), complete=False)
