@@ -23,6 +23,23 @@ _TANK_IMAGES = ["https://example.com/cartier-tank-1.jpg", "https://example.com/c
 
 
 class TavilyFormattingTests(unittest.TestCase):
+    def test_search_preserves_the_complete_discovery_link_only(self):
+        def snippet(content):
+            hit = TavilySearchResult("Archive", _ARTICLE, content)
+            return format_tavily_search_message(TavilySearchResponse("release", [hit])).splitlines()[-1]
+
+        url = "https://example.com/news/" + "long-title-" * 13 + "current-report?id=312"
+        linked = f"[New quarterly release]({url})"
+        self.assertEqual(linked, snippet(linked))
+        self.assertEqual(linked + " ...", snippet(linked + " unrelated stale text" * 200))
+        self.assertIn(url, snippet("Notice: " + url + " more"))
+        boundary = "https://example.com/filing".ljust(177, "a")
+        self.assertEqual(boundary + " ...", snippet(boundary + " stale excerpt"))
+        self.assertEqual("x" * 177 + "...", snippet("x" * 400))
+        for target in ("https://example.com/broken-...", "https://example.com/" + "x" * 500):
+            self.assertNotIn("https://", snippet("[New notice](" + target + ")"))
+        self.assertNotIn("https://", snippet("[New notice](https://example.com/broken"))
+
     def test_format_messages(self) -> None:
         cases = (
             (

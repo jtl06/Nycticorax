@@ -1,6 +1,7 @@
 """First-party Messages API route scoped to one foreground conversation."""
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import logging
 import time
@@ -22,8 +23,15 @@ PROFILES = {
     "opus-medium": ("claude-opus-5-5", "medium", "standard", 4, 20),
     "sonnet-medium": ("claude-sonnet-5-5", "medium", "standard", 2, 10),
     "fable-low-fast": ("claude-fable-5-2", "low", "fast", 16, 80),
+    "fable-low-standard": ("claude-fable-5-2", "low", "standard", 8, 40),
 }
 _REJECTED = (400, 401, 402, 403, 404, 413, 429)
+
+
+def _prefix(payload: dict[str, Any]) -> bytes:
+    """Thinking signatures bind to the exact system, tools and preceding message blocks."""
+    fields = (payload.get("system"), payload.get("tools"), payload["messages"])
+    return sha256(json.dumps(fields, ensure_ascii=False).encode()).digest()
 
 
 class ClaudeChat(ChatProvider):
@@ -38,7 +46,7 @@ class ClaudeChat(ChatProvider):
         ]
         self.disabled = False
         # Keep signed reasoning out of Discord, diagnostics and fallback requests.
-        self.tool_turns: dict[str, list[dict[str, Any]]] = {}
+        self.tool_turns: dict[str, tuple[bytes, list[dict[str, Any]]]] = {}
 
     async def _turn(self, **options: Unpack[TurnOptions]) -> LLMChatTurn:
         if not self.disabled and all(isinstance(m.get("content"), str) for m in options["messages"]):
@@ -53,25 +61,9 @@ class ClaudeChat(ChatProvider):
 
     def _payload(self, messages, tools, max_tokens):
         history: list[dict[str, Any]] = []
-        system: list[str] = []
-        for message in messages:
-            role, content = message["role"], message["content"]
-            if role == "system":
-                system.append(content)
-                continue
-            if role == "tool":
-                role, blocks = "user", [{"type": "tool_result", "tool_use_id": message["tool_call_id"],
-                                         "content": content}]
-            elif message.get("tool_calls"):
-                blocks = self.tool_turns[message["tool_calls"][0]["id"]]
-            else:
-                blocks = [{"type": "text", "text": content}]
-            if history and history[-1]["role"] == role:
-                history[-1]["content"].extend(blocks)
-            else:
-                history.append({"role": role, "content": list(blocks)})
         payload = {"model": self.model, "messages": history, "max_tokens": max_tokens,
                    "output_config": {"effort": self.effort}}
+        system = [m["content"] for m in messages if m["role"] == "system"]
         if system:
             payload["system"] = "\n\n".join(system)
         if self.speed == "fast":
@@ -79,6 +71,25 @@ class ClaudeChat(ChatProvider):
         if tools:
             payload["tools"] = [{"name": f["name"], "description": f.get("description", ""),
                                  "input_schema": f["parameters"]} for f in (tool["function"] for tool in tools)]
+        for message in messages:
+            role, content = message["role"], message["content"]
+            if role == "system":
+                continue
+            if role == "tool":
+                role, blocks = "user", [{"type": "tool_result", "tool_use_id": message["tool_call_id"],
+                                         "content": content}]
+            elif message.get("tool_calls"):
+                prefix, blocks = self.tool_turns[message["tool_calls"][0]["id"]]
+                if prefix != _prefix(payload):
+                    # A refreshed evidence ledger or changed tool set invalidates this signature.
+                    # Keep text, tool_use IDs and their results intact, not the stale reasoning.
+                    blocks = [b for b in blocks if b["type"] not in {"thinking", "redacted_thinking"}]
+            else:
+                blocks = [{"type": "text", "text": content}]
+            if history and history[-1]["role"] == role:
+                history[-1]["content"].extend(blocks)
+            else:
+                history.append({"role": role, "content": list(blocks)})
         return payload
 
     async def _attempt(self, kwargs):
@@ -121,7 +132,7 @@ class ClaudeChat(ChatProvider):
         if calls:
             if reason != "tool_use":
                 return None
-            self.tool_turns[calls[0].id] = blocks
+            self.tool_turns[calls[0].id] = (_prefix(payload), blocks)
         attempt = LLMProviderAttempt(1, "anthropic", self.model, "ok", round((time.perf_counter() - started) * 1000),
                                      bool(tools))
         return ParsedTurn(

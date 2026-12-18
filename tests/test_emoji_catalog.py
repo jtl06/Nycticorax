@@ -32,6 +32,13 @@ class Emoji:
 
 
 class EmojiRenderingTests(unittest.TestCase):
+    def test_idless_wrappers_resolve_once_with_the_guild_name_and_animation(self):
+        aliases = {"heh": "<:heh:123>", "pepeww": "<a:PepeWW:456>", "kekw": "<:kekw:789>"}
+        answer = "ok <:heh:> <:pepeww:><a:KEKW:> <:kekw:>"
+        rendered = render_custom_emoji_aliases(answer, aliases)
+        self.assertEqual("ok <:heh:123> <a:PepeWW:456><:kekw:789> <:kekw:789>", rendered)
+        self.assertEqual(rendered, render_custom_emoji_aliases(rendered, aliases))
+
     def test_last_bad_bot_missing_colon(self):
         self.assertEqual(
             "No DIY dynamite, unfortunately.<:javsigh:123>",
@@ -44,7 +51,8 @@ class EmojiRenderingTests(unittest.TestCase):
         ))
 
     def test_preserves_code_urls_unknown_and_nonemoji_colons(self):
-        text = "`:javsigh` ```text\n:javsigh:\n``` https://x.com/:javsigh: key:javsigh :unknown :javsigh_extra"
+        text = ("`:javsigh` ```text\n:javsigh:\n``` https://x.com/:javsigh: key:javsigh :unknown :javsigh_extra "
+                "`<:javsigh:>` ```text\n<a:javsigh:>\n``` https://example.invalid/<:javsigh:> <:unknown:> <a:unknown:>")
         self.assertEqual(text, render_custom_emoji_aliases(text, {"javsigh": "<:javsigh:123>"}))
 
     def test_id_identity_wins_over_conflicting_name(self):

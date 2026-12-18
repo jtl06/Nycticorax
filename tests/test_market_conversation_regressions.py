@@ -180,7 +180,7 @@ class MarketConversationRegressions(unittest.IsolatedAsyncioTestCase):
             if case.scenario_reply_turn:
                 self.assertIn("[reply depth 1]", context)
                 receipt = next(line for line in context.splitlines() if line.startswith("[public market report receipt "))
-                self.assertEqual(json.loads(receipt.split("] ", 1)[1])[0]["requested_symbols"], ["NVDA", "AMD"])
+                self.assertEqual(json.loads(receipt.split("] ", 1)[1])[0]["requested_symbols"], ["AMD", "NVDA"])
             if case.scenario_id == "market-recovery" and case.scenario_turn == 2:
                 self.assertIn("providers returned no matching price", context)
                 self.assertNotIn("AMD: unavailable", context)

@@ -155,15 +155,49 @@ _PAGES = {_key(page.url): page for page in (
 _IMAGES = ((("snow", "owl"), _OWL_IMAGE_URL),)
 
 
+def bulletin_pages(minute: int) -> list[FrozenPage]:
+    """Lagging search index: a current document is linked, not itself indexed."""
+    issuer = ("rillstone", "rlsm")
+    guide = "https://bench.nycti.invalid/ir/2026/Rillstone-Memory-Systems-Announces-Third-Quarter-Fiscal-2026-Results-and-Outlook/482acf/report"
+    notice = "https://bench.nycti.invalid/operations/releases/2026/final-notice-for-the-reopening-of-the-northbridge-city-ferry-terminal/c7627/update"
+    pages = [
+        FrozenPage(f"{_BENCH}/preview/rlsm", "Rillstone Memory (RLSM) Q3 preview",
+                   "Analysts expect $3.04 adjusted EPS. Management's previous guide for Q3 was $7.4B revenue. "
+                   "Results scheduled for 15:40 UTC today.", issuer, published="2026-07-10"),
+        FrozenPage(f"{_BENCH}/ir/2025/highlights", "Rillstone Memory Q3 2025 earnings release",
+                   f"[Rillstone Memory Systems announces results for the third quarter of fiscal 2026 and outlook]({guide})"
+                   if minute >= 10 else "Last year's quarterly report.",
+                   issuer, text="Q3 2025 adjusted EPS: $1.10. Q4 2025 outlook: $4.8B in sales.", published="2025-07-10"),
+        FrozenPage(f"{_BENCH}/ir/northwind", "Northwind Devices Q3 2026 financial results",
+                   "Reported $4.21 adjusted EPS. The company is not providing fourth-quarter guidance.",
+                   ("northwind", "nwvd"), published="2026-07-10"),
+        FrozenPage(f"{_BENCH}/transport/closure", "Northbridge ferry maintenance",
+                   f"[Notice to passengers: revised reopening date and departure gate for Northbridge City ferry]({notice})",
+                   ("northbridge", "ferry"), text="Previous reopening plan was July 12. Superseded by the latest notice."),
+        FrozenPage(notice, "Northbridge ferry: amended service notice",
+                   "Departure service resumes July 16 at gate C7, not July 12. All ticket holders have been notified."),
+        FrozenPage(f"{_BENCH}/release/partial", "Solvik Systems Q2 preliminary release",
+                   "Reported $2.18 adjusted EPS. [Current outlook](https://bench.nycti.invalid/ir/missing-...",
+                   ("solvik", "slvk"), text="Preliminary figures only. No guidance figures on this page."),
+    ]
+    if minute >= 10:
+        pages.append(FrozenPage(guide, "Rillstone Memory Q3 FY2026 results",
+                                "Reported Q3 revenue $7.92 billion; adjusted diluted EPS $3.47. "
+                                "Business outlook for Q4 FY2026: revenue $8.6 billion +/- $0.2 billion; "
+                                "adjusted EPS $3.85 +/- $0.10. No share-price commentary.", published="2026-07-10"))
+    return pages
+
+
 class FrozenWeb:
     """Tavily search, extract and image search over the frozen corpus."""
 
-    def __init__(self, ledger: FixtureLedger) -> None:
+    def __init__(self, ledger: FixtureLedger, minute: int | None = None) -> None:
         self.ledger = ledger
+        self.pages = _PAGES if minute is None else {_key(p.url): p for p in bulletin_pages(minute)} | _PAGES
 
     async def search(self, query: str, *, max_results: int = 5, **_options: object) -> TavilySearchResponse:
         normalized = query.casefold()
-        pages = [page for page in _PAGES.values() if any(term in normalized for term in page.triggers)]
+        pages = [page for page in self.pages.values() if any(term in normalized for term in page.triggers)]
         for page in pages[:max_results]:
             self.ledger.serve(page.url)
         if not pages:
@@ -174,7 +208,7 @@ class FrozenWeb:
         ])
 
     async def extract(self, url: str, *, query: str | None = None, chunks_per_source: int = 3) -> TavilyExtractResponse:
-        page = _PAGES.get(_key(url))
+        page = self.pages.get(_key(url))
         if page is None:
             self.ledger.miss(url)
             raise TavilyHTTPError("HTTP 404 from the frozen benchmark corpus")
@@ -413,13 +447,14 @@ class FrozenYahoo:
         return YahooAnnualPerformance("ALFA", "ALFA", "USD", "America/New_York", years, _ALFA_URL)
 
 
-def frozen_runtime(ledger: FixtureLedger, snapshots: Sequence[YahooMarketSnapshot] = ()) -> SimpleNamespace:
+def frozen_runtime(ledger: FixtureLedger, snapshots: Sequence[YahooMarketSnapshot] = (), *,
+                   minute: int | None = None) -> SimpleNamespace:
     """Offline services under the attribute names the production handlers read.
 
     No market-page client, database, memory service or Discord client is attached, so
     any handler path that would reach them fails closed instead of touching the network.
     """
-    web, outage = FrozenWeb(ledger), _EconomyModelOutage()
+    web, outage = FrozenWeb(ledger, minute), _EconomyModelOutage()
     return SimpleNamespace(
         settings=SimpleNamespace(openai_memory_model=_ECONOMY_MODEL),
         llm_client=outage,

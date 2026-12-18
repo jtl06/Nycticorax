@@ -57,6 +57,7 @@ def _write_raw_traces(path: Path, result: LiveBenchmarkSuiteResult, revision: st
                 "scenario_id": attempt.case.scenario_id,
                 "scenario_turn": attempt.case.scenario_turn,
                 "scenario_reply_turn": attempt.case.scenario_reply_turn,
+                "scenario_minute": attempt.case.scenario_minute,
                 "fixture_context": asdict(attempt.case.context),
                 "synthetic_discord": asdict(attempt.case.discord),
                 "image_fixture": attempt.case.image_fixture,

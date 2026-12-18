@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import timedelta
 import typing
 
 from nycti.llm.payloads import parse_json_object_payload
@@ -14,7 +15,7 @@ from nycti.chat.tools.schemas import (
     ANNUAL_PERFORMANCE_TOOL_NAME, DEEP_RESEARCH_TOOL_NAME, EXTRACT_URL_TOOL_NAME,
     GET_CHANNEL_CONTEXT_TOOL_NAME, IMAGE_SEARCH_TOOL_NAME, MARKET_REPORT_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME,
     PRICE_HISTORY_TOOL_NAME, PYTHON_EXEC_TOOL_NAME, STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
-    YOUTUBE_TRANSCRIPT_TOOL_NAME,
+    WATCHLIST_TOOL_NAME, YOUTUBE_TRANSCRIPT_TOOL_NAME,
 )
 from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkToolFixture
 from nycti_benchmarks.fixture_tools import (
@@ -24,6 +25,7 @@ from nycti_benchmarks.fixture_tools import (
 if typing.TYPE_CHECKING:
     from nycti.chat.tools.executor import ChatToolExecutor
     from nycti_benchmarks.discord_context import _SyntheticBot
+    from nycti_benchmarks.mock_discord import MockGuild
 
 # Production handlers fed by frozen provider data.
 _PRODUCTION_TOOLS = frozenset({
@@ -37,6 +39,7 @@ _CANNED_TOOLS: dict[str, Callable[..., ToolExecutionResult]] = {
     MEMORY_SEARCH_TOOL_NAME: frozen_memory_search,
 }
 LIVE_BENCHMARK_FIXTURE_TOOL_NAMES = _PRODUCTION_TOOLS | frozenset(_CANNED_TOOLS)
+MOCK_TOOL_NAMES = LIVE_BENCHMARK_FIXTURE_TOOL_NAMES | {WATCHLIST_TOOL_NAME}
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +55,11 @@ class LiveBenchmarkFixtureExecutor:
     def __init__(
         self, fixtures: Sequence[LiveBenchmarkToolFixture] = (), *, market_watchlist_symbols: Sequence[str] = (),
         history: FixtureHistory | None = None,
+        guild: MockGuild | None = None, minute: int = 0,
     ) -> None:
         self.history = history
+        self.guild = guild
+        self.minute = minute
         self.market_watchlist_symbols = market_watchlist_symbols
         self._frozen = bool(fixtures)
         self._fixtures = list(fixtures)
@@ -63,7 +69,7 @@ class LiveBenchmarkFixtureExecutor:
         )
 
     def available_tool_names(self, scope: RequestScope) -> frozenset[str]:
-        return LIVE_BENCHMARK_FIXTURE_TOOL_NAMES
+        return MOCK_TOOL_NAMES if self.guild is not None else LIVE_BENCHMARK_FIXTURE_TOOL_NAMES
 
     async def execute(
         self, *, tool_name: str, arguments: str, scope: RequestScope,
@@ -71,17 +77,23 @@ class LiveBenchmarkFixtureExecutor:
         replay = self._replay(tool_name, arguments)
         if replay is not None:
             return replay
-        spec = TOOL_SPECS.get(tool_name) if tool_name in LIVE_BENCHMARK_FIXTURE_TOOL_NAMES else None
+        spec = TOOL_SPECS.get(tool_name) if tool_name in self.available_tool_names(scope) else None
         if spec is None:
             return ToolExecutionResult(
                 content=f"{tool_name} is unavailable in the live benchmark fixture.",
                 status=ToolStatus.ERROR,
                 metrics={"live_benchmark_unexpected_tool_count": 1},
             )
-        # Fixtures never read stored user data: the case's watchlist is the only one.
-        scope = replace(scope, isolated=IsolatedUserData(tuple(self.market_watchlist_symbols)), as_of=LIVE_BENCHMARK_FIXTURE_NOW)
+        now = LIVE_BENCHMARK_FIXTURE_NOW + timedelta(minutes=self.minute)
+        scope = replace(scope, isolated=IsolatedUserData(tuple(self.market_watchlist_symbols)), as_of=now)
         ledger = FixtureLedger()  # Per call: concurrent tool calls must not share accounting.
-        if canned := _CANNED_TOOLS.get(tool_name):
+        if self.guild is not None and tool_name in {WATCHLIST_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MARKET_REPORT_TOOL_NAME}:
+            # Only these handlers see the mock DB. Preserve the caller's write tracker for committed receipts.
+            runtime = frozen_runtime(ledger, self.market_snapshots)
+            runtime.database, runtime.memory_service = self.guild.db, self.guild.memory
+            scope = replace(scope, guild_id=9_001, channel_id=9_002, isolated=None)
+            result = await spec.invoke(typing.cast("ChatToolExecutor", runtime), arguments, scope)
+        elif canned := _CANNED_TOOLS.get(tool_name):
             payload = spec.parse_arguments(arguments)
             if payload is None:
                 return ToolExecutionResult(
@@ -90,7 +102,7 @@ class LiveBenchmarkFixtureExecutor:
                 )
             result = canned(payload, scope, ledger)
         else:
-            runtime = frozen_runtime(ledger, self.market_snapshots)
+            runtime = frozen_runtime(ledger, self.market_snapshots, minute=self.minute if self.guild else None)
             if tool_name == GET_CHANNEL_CONTEXT_TOOL_NAME:
                 if self.history is None:
                     return ToolExecutionResult("No earlier messages in the synthetic channel.", ToolStatus.EMPTY)
@@ -132,7 +144,8 @@ class LiveBenchmarkFixtureExecutor:
 def build_live_benchmark_fixture_tool_runner(
     fixtures: Sequence[LiveBenchmarkToolFixture] = (),
     *, market_watchlist_symbols: tuple[str, ...] = (), history: FixtureHistory | None = None,
+    guild: MockGuild | None = None, minute: int = 0,
 ) -> ToolRunner:
     return ToolRunner(LiveBenchmarkFixtureExecutor(
-        fixtures, market_watchlist_symbols=market_watchlist_symbols, history=history,
+        fixtures, market_watchlist_symbols=market_watchlist_symbols, history=history, guild=guild, minute=minute,
     ))

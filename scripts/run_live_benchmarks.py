@@ -27,6 +27,7 @@ def main() -> None:
     selection.add_argument("--case-id", action="append", dest="case_ids", help="Repeat to run a focused group.")
     selection.add_argument("--case-prefix", help="Select matching IDs in one explicit mode, e.g. fixture-chat-.")
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--mock-discord", action="store_true", help="Timed synthetic guilds with disposable memory. Requires capped Claude fixtures and internal evidence.")
     parser.add_argument("--model", help="Foreground model override for A/B runs.")
     parser.add_argument("--reasoning-effort", choices=("minimal", "low", "medium", "high"))
     parser.add_argument("--service-tier", choices=("default", "fast", "priority"))
@@ -65,7 +66,12 @@ async def _run(args: argparse.Namespace) -> bool:
     if len(paths) != len(set(paths)):
         raise ValueError("Use distinct files for results, traces and both baselines")
     baseline = load_live_benchmark_baseline(args.compare_baseline) if args.compare_baseline else None
-    manifest = load_live_benchmark_manifest()
+    if args.mock_discord:
+        if not args.claude_budget_usd or args.mode != LiveBenchmarkMode.FIXTURES or args.evidence_mode != EvidenceMode.INTERNAL:
+            raise BudgetStop("--mock-discord requires --mode fixtures --evidence-mode internal --claude-budget-usd")
+        manifest = load_live_benchmark_manifest(Path(__file__).resolve().parents[1] / "benchmarks/mock_discord.json")
+    else:
+        manifest = load_live_benchmark_manifest()
     if args.case_prefix is not None:
         args.case_ids = [case.case_id for case in manifest.cases
                          if case.mode == args.mode and case.case_id.startswith(args.case_prefix)]

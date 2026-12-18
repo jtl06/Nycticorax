@@ -41,6 +41,7 @@ MODEL = "claude-fable-5-2"
 # Independent pricing pins: changing application profiles must not expand an existing approval.
 REVIEWED = {
     PROFILE: (MODEL, "low", "fast", 16, 80),
+    "fable-low-standard": (MODEL, "low", "standard", 8, 40),
     "opus-medium": ("claude-opus-5-5", "medium", "standard", 4, 20),
     "sonnet-medium": ("claude-sonnet-5-5", "medium", "standard", 2, 10),
 }

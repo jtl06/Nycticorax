@@ -34,7 +34,7 @@ from nycti_benchmarks.regex import json_object, optional_bool, parse_regex_group
 _ROOT_KEYS = {"version", "description", "mode_defaults", "cases"}
 _CASE_KEYS = {
     "id", "mode", "prompt", "description", "context", "discord", "image_fixture",
-    "tool_fixtures", "scenario_id", "scenario_turn", "scenario_reply_turn", "checks",
+    "tool_fixtures", "scenario_id", "scenario_turn", "scenario_reply_turn", "scenario_minute", "checks",
 }
 _CONTEXT_KEYS = ("personal_profile", "memories", "memory_snapshot", "market_watchlist")
 _DISCORD_CONTEXT_KEYS = {"recent_messages", "reply_chain", "requester"}
@@ -44,7 +44,7 @@ _TOOL_CHECK_KEYS = ("required_tools", "required_attempted_tools", "required_any_
 _REGEX_CHECK_KEYS = ("answer_regex", "forbidden_answer_regex")
 _BOOL_CHECK_KEYS = ("grounding_required", "image_delivery_required")
 _CHECK_KEYS = {
-    *_TOOL_CHECK_KEYS, *_REGEX_CHECK_KEYS, *_BOOL_CHECK_KEYS, "answer_regex_groups",
+    *_TOOL_CHECK_KEYS, *_REGEX_CHECK_KEYS, *_BOOL_CHECK_KEYS, "answer_regex_groups", "required_document",
     "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls", "report_prices",
 }
 _MODE_DEFAULT_KEYS = {"fixtures", "canaries"}
@@ -146,6 +146,7 @@ def _parse_case(
         scenario_id=_optional_string(raw, "scenario_id"),
         scenario_turn=_optional_int(raw, "scenario_turn", label=label, minimum=0) or 0,
         scenario_reply_turn=_optional_int(raw, "scenario_reply_turn", label=label, minimum=0) or 0,
+        scenario_minute=_optional_int(raw, "scenario_minute", label=label, minimum=0),
     )
 
 
@@ -204,8 +205,21 @@ def _parse_tool_fixtures(value: object | None, *, label: str) -> tuple[LiveBench
 
 
 def _validate_scenario_order(cases: tuple[LiveBenchmarkCase, ...]) -> None:
+    clocks: dict[str, int | None] = {}
     expected: dict[str, int] = {}
     for case in cases:
+        minute = case.scenario_minute
+        previous = clocks.get(case.scenario_id)
+        if minute is not None and case.context.memory_snapshot:
+            raise ValueError("Timed scenarios read snapshots from synthetic SQLite; seed memories instead")
+        if minute is not None and (
+            not case.scenario_id or minute > MAX_LIVE_BENCHMARK_DISCORD_AGE_MINUTES
+            or (previous is not None and minute < previous)
+        ):
+            raise ValueError(f"Invalid scenario_minute for {case.case_id}")
+        if case.scenario_id in clocks and (previous is None) != (minute is None):
+            raise ValueError("All turns of a timed scenario must specify scenario_minute")
+        clocks[case.scenario_id] = minute
         if case.scenario_reply_turn and (
             not case.scenario_id or case.scenario_reply_turn >= case.scenario_turn
         ):
@@ -324,6 +338,8 @@ def _parse_checks(value: object, *, case_id: str) -> LiveBenchmarkChecks:
                 or any(p is not None and (not finite_number(p) or p <= 0) for p in prices.values())):
             raise ValueError(f"{label} report_prices must map uppercase symbols to positive prices or null")
         values["report_prices"] = prices
+    if "required_document" in raw:
+        values["required_document"] = _required_string(raw, "required_document", label)
     values.update({key: parse_regex_list(raw, key, case_id=case_id) for key in _REGEX_CHECK_KEYS})
     values.update(
         answer_regex_groups=parse_regex_groups(raw, case_id=case_id),

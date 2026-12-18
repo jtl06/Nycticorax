@@ -6,7 +6,7 @@ import re
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
-from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS, WatchlistError, apply_watchlist_action
+from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS, WatchlistError, apply_watchlist_action, watchlist_order
 from nycti.market_data import build_market_report
 from nycti.market_reports import MarketReceipt, render_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
@@ -131,10 +131,12 @@ async def watchlist(runtime, payload: WatchlistArguments, context: RequestScope)
 
 
 async def market_report(runtime, payload: MarketReportArguments, context: RequestScope) -> ToolExecutionResult:
-    symbols = payload.symbols
-    if not symbols and context.isolated is not None:
-        symbols = context.isolated.watchlist
-    elif not symbols:
+    if payload.symbols:
+        # Explicit baskets include refreshes from older, insertion-ordered receipts.
+        symbols = watchlist_order(payload.symbols)
+    elif context.isolated is not None:
+        symbols = watchlist_order(context.isolated.watchlist)
+    else:
         async with runtime.database.session() as session:
             watchlist = await runtime.memory_service.get_active_market_watchlist(
                 session, user_id=context.user_id, guild_id=context.guild_id,

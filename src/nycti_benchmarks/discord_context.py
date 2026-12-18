@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Collection
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from functools import partial
 from datetime import datetime, timedelta, timezone
 import time
 from types import SimpleNamespace
@@ -29,8 +29,9 @@ from nycti_benchmarks.contracts import (
     LiveBenchmarkSuiteResult,
 )
 from nycti_benchmarks.fixtures import (
-    FixtureHistory, LIVE_BENCHMARK_FIXTURE_TOOL_NAMES, build_live_benchmark_fixture_tool_runner,
+    FixtureHistory, LIVE_BENCHMARK_FIXTURE_TOOL_NAMES, MOCK_TOOL_NAMES, build_live_benchmark_fixture_tool_runner,
 )
+from nycti_benchmarks.mock_discord import MockGuild, MockGuildRequest
 from nycti_benchmarks.suite import load_live_benchmark_image_data_uri, run_live_benchmark_suite
 from nycti.timing import elapsed_ms
 from nycti.message_context import MessageContextCollector
@@ -92,23 +93,32 @@ async def run_agent_suite(
     """Discord and the CLI use the same capability check before paying for a turn."""
     def available(case: LiveBenchmarkCase) -> frozenset[str]:
         if case.mode == LiveBenchmarkMode.FIXTURES:
-            return LIVE_BENCHMARK_FIXTURE_TOOL_NAMES
+            return MOCK_TOOL_NAMES if case.scenario_minute is not None else LIVE_BENCHMARK_FIXTURE_TOOL_NAMES
         scope = RequestScope(user_id=benchmark_actor_id(case.discord.requester), isolated=IsolatedUserData())
         return agent.tools.available_tool_names(scope)
 
-    return await run_live_benchmark_suite(
-        execute_case=partial(execute_benchmark_case, agent, manifest, evidence_mode=evidence_mode),
-        manifest=manifest, mode=mode, case_id=case_id, repeats=repeats,
-        on_attempt=on_attempt, available_tools=available,
-    )
+    async with AsyncExitStack() as stack:
+        guilds: dict[tuple[str, int], MockGuild] = {}
+
+        async def execute(case: LiveBenchmarkCase) -> LiveBenchmarkExecution:
+            key = (case.scenario_id, case.scenario_repeat)
+            if case.scenario_minute is not None and key not in guilds:
+                guilds[key] = await stack.enter_async_context(MockGuild())
+            return await execute_benchmark_case(agent, manifest, case, evidence_mode=evidence_mode, guild=guilds.get(key))
+
+        return await run_live_benchmark_suite(
+            execute_case=execute, manifest=manifest, mode=mode, case_id=case_id, repeats=repeats,
+            on_attempt=on_attempt, available_tools=available,
+        )
 
 
 async def execute_benchmark_case(
     agent: Agent, manifest: LiveBenchmarkManifest, case: LiveBenchmarkCase, *, evidence_mode: EvidenceMode = EvidenceMode.CITED,
+    guild: MockGuild | None = None,
 ) -> LiveBenchmarkExecution:
     case_started_at = time.perf_counter()
     fixture_now = (
-        LIVE_BENCHMARK_FIXTURE_NOW
+        LIVE_BENCHMARK_FIXTURE_NOW + timedelta(minutes=case.scenario_minute or 0)
         if case.mode == LiveBenchmarkMode.FIXTURES
         else None
     )
@@ -125,17 +135,22 @@ async def execute_benchmark_case(
         image_context_lines.append(
             "- attached benchmark image: packaged vision fixture"
         )
-    prepared = build_isolated_benchmark_context(
-        now=fixture_now, personal_profile_block=case.context.personal_profile,
-        memories_block=case.context.memories, memory_snapshot_block=case.context.memory_snapshot,
-        market_watchlist_block=case.context.market_watchlist,
-    )
+    if guild is not None and fixture_now is not None:
+        prepared = await guild.prepare(case, message_context.context_lines, fixture_now)
+    else:
+        prepared = build_isolated_benchmark_context(
+            now=fixture_now, personal_profile_block=case.context.personal_profile,
+            memories_block=case.context.memories, memory_snapshot_block=case.context.memory_snapshot,
+            market_watchlist_block=case.context.market_watchlist,
+        )
     runner = None
     if case.mode == LiveBenchmarkMode.FIXTURES:
         runner = build_live_benchmark_fixture_tool_runner(
             case.tool_fixtures, market_watchlist_symbols=prepared.market_watchlist_symbols, history=message_context.history,
+            guild=guild, minute=case.scenario_minute or 0,
         )
-    reply = await agent.respond(ReplayRequest(
+    request = MockGuildRequest if guild else ReplayRequest
+    reply = await agent.respond(request(
         prompt=case.prompt, actor=case.discord.requester, prepared=prepared, tools=runner,
         lines=message_context.context_lines, image_attachment_urls=tuple(image_attachment_urls),
         image_context_lines=tuple(image_context_lines), evidence_mode=evidence_mode, request_started_at=case_started_at,
@@ -143,6 +158,9 @@ async def execute_benchmark_case(
     timings = message_context.timing_metrics or {}
     combined_metrics = {**timings, **(reply.metrics or {})}
     combined_metrics["benchmark_evidence_mode"] = evidence_mode.value
+    if guild:
+        symbols = await guild.watchlist(benchmark_actor_id(case.discord.requester))
+        combined_metrics["mock_watchlist"] = ",".join(symbols)
     combined_metrics["context_fetch_ms"] = timings.get("ctx_discord_ms", 0)
     channel_content = None
     if case.scenario_id and any(receipt.display == "image" for receipt in reply.reports):

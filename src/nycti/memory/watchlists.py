@@ -1,5 +1,5 @@
 """Resolve market preferences and apply caller-only edits in the caller's transaction."""
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -15,6 +15,11 @@ MAX_WATCHLIST_SYMBOLS = 40
 MAX_ACTIVE_MARKET_WATCHLIST_SYMBOLS = 24
 
 
+def watchlist_order(symbols: Iterable[str]) -> tuple[str, ...]:
+    """Order normalized tickers independently of membership, edit history or owner."""
+    return tuple(sorted(set(symbols)))
+
+
 @dataclass(frozen=True, slots=True)
 class ActiveMarketWatchlist:
     """Typed market preferences that must not compete with prose snapshots."""
@@ -24,7 +29,7 @@ class ActiveMarketWatchlist:
 
     @property
     def symbols(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys((*self.personal, *self.shared)))
+        return watchlist_order((*self.personal, *self.shared))
 
 
 async def resolve_watchlist(

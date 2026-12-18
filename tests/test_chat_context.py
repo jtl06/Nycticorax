@@ -19,6 +19,7 @@ from nycti.chat.context import (
     should_include_channel_aliases_for_prompt,
     should_include_datetime_for_prompt,
 )
+from nycti.memory.watchlists import ActiveMarketWatchlist
 from nycti.procedures.service import ProcedureMatch
 from nycti.prompts import build_user_prompt
 
@@ -135,6 +136,7 @@ class ChatContextTests(unittest.TestCase):
         self.assertIn("A learned procedure is a fallible method", rendered)
         self.assertIn("never reuse facts, names, values, or conclusions", rendered)
         self.assertIn("Memory entries labeled `private` belong to the current user", rendered)
+        self.assertIn("never volunteer them when answering about someone else", rendered)
         self.assertIn("not necessarily its subject", rendered)
         self.assertNotIn("use `channel_ctx` instead of guessing", rendered)
         self.assertNotIn("Available tools:", rendered)
@@ -203,17 +205,21 @@ class ChatContextTests(unittest.TestCase):
         rendered = format_market_watchlist_block(watchlist)
 
         self.assertEqual(
-            "Default quote basket: NVDA, AMD, MU, SNDK\nPersonal: NVDA, AMD\nShared market-report defaults: MU, SNDK",
+            "Default quote basket: AMD, MU, NVDA, SNDK\nPersonal: AMD, NVDA\nShared market-report defaults: MU, SNDK",
             rendered,
         )
         self.assertEqual(
-            ("NVDA", "AMD", "MU", "SNDK"),
+            ("AMD", "MU", "NVDA", "SNDK"),
             required_watchlist_symbols_for_request("hows stock i care", ("NVDA", "AMD", "MU", "SNDK")),
         )
         self.assertEqual(
             (),
             required_watchlist_symbols_for_request("NVDA price?", ("NVDA", "AMD")),
         )
+        for prompt in ("and my watchlist?", "what's on my watchlist?", "remove AMD from my watchlist"):
+            self.assertEqual((), required_watchlist_symbols_for_request(prompt, ("AMD",)))
+        for prompt in ("quote my watchlist", "watchlist", "our watchlist today", "stocks"):
+            self.assertEqual(("AMD",), required_watchlist_symbols_for_request(prompt, ("AMD",)))
 
     def test_datetime_context_is_gated_by_request_relevance(self) -> None:
         for prompt, expected in [
@@ -273,7 +279,7 @@ class _MemoryService:
         self.embedding_usage_records += 1
 
     async def get_active_market_watchlist(self, session, **kwargs):
-        return SimpleNamespace(personal=("NVDA", "AMD"), shared=("MU",), symbols=("NVDA", "AMD", "MU"))
+        return ActiveMarketWatchlist(personal=("NVDA", "AMD"), shared=("MU",))
 
     async def generate_retrieval_query_embedding(self, **kwargs):
         self.embedding_calls += 1
@@ -455,8 +461,8 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("likes keyboards", prepared.personal_profile_block)
         self.assertIn("Likes concise answers", prepared.memory_snapshot_block)
         self.assertEqual(1, prepared.memory_snapshot_source_count)
-        self.assertEqual(("NVDA", "AMD", "MU"), prepared.market_watchlist_symbols)
-        self.assertIn("Personal: NVDA, AMD", prepared.market_watchlist_block)
+        self.assertEqual(("AMD", "MU", "NVDA"), prepared.market_watchlist_symbols)
+        self.assertIn("Personal: AMD, NVDA", prepared.market_watchlist_block)
 
     async def test_prepare_own_memory_embedding_and_budget(self) -> None:
         keyboards = [_memory("preference", "likes keyboards")]

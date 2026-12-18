@@ -117,7 +117,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 ), metrics=metrics,
             )
             answer = reply.text
-            self.assertEqual(expected, self.quotes.calls[before:])
+            self.assertEqual(sorted(expected), self.quotes.calls[before:])
             self.assertEqual(1, llm.complete_chat_turn.await_count)
             self.assertEqual(1, metrics["server_rendered_reply_count"])
             self.assertNotIn("GOOG", answer)
@@ -130,7 +130,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             if index >= 2:
                 self.assertNotIn("NVDA", answer)
             receipt = json.loads(str(metrics[RECEIPTS_KEY]))[-1]
-            self.assertEqual(expected, receipt["requested_symbols"])
+            self.assertEqual(sorted(expected), receipt["requested_symbols"])
             cache.record(ResponseDiagnosticSnapshot(captured_at=now, guild_id=9, channel_id=10,
                 source_message_id=100 + index, source_message_url="", source_user_id=1, prompt=prompt,
                 context_lines=(), image_context_lines=(), reply_text=answer, metrics=metrics),
@@ -203,7 +203,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         lines = await visible_report_context(bot, [message], now=now)
         self.assertEqual(len(lines), 2)
         public, = json.loads(lines[1].split("] ", 1)[1])
-        self.assertEqual(public["requested_symbols"], ["NVDA", "AMD"])
+        self.assertEqual(public["requested_symbols"], ["AMD", "NVDA"])
         group, = public["groups"]
         rows = [dict(zip(group["columns"], values, strict=True)) for values in group["rows"]]
         self.assertEqual(rows[0]["reference_price"], 100.0)
@@ -218,7 +218,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         before = len(self.quotes.calls)
         symbols = json.loads(str(metrics[RECEIPTS_KEY]))[0]["requested_symbols"]
         await self.call("market_report", {"symbols": symbols, "session": "latest", "finish": True}, user_id=2)
-        self.assertEqual(self.quotes.calls[before:], ["NVDA", "AMD"])
+        self.assertEqual(self.quotes.calls[before:], ["AMD", "NVDA"])
 
     async def test_real_report_keeps_unavailable_rows_and_separate_receipts(self):
         from nycti.market_receipts import serialize_receipts
@@ -227,8 +227,8 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             result = await self.call("market_report", {"symbols": symbols, "finish": True})
             reports.append(result.receipt)
         receipts = json.loads(serialize_receipts(tuple(reports)))
-        self.assertEqual(receipts[0]["requested_symbols"], ["NVDA", "FAIL"])
-        self.assertIsNone(receipts[0]["rows"][1]["price"])
+        self.assertEqual(receipts[0]["requested_symbols"], ["FAIL", "NVDA"])
+        self.assertIsNone(receipts[0]["rows"][0]["price"])
         self.assertEqual(receipts[1]["requested_symbols"], ["MU"])
 
     async def test_all_failed_terminal_report_returns_for_recovery(self):
@@ -314,13 +314,36 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(17, listed.metrics["watchlist_symbol_count"])
         self.assertEqual([], self.quotes.calls)
         await self.call("market_report", {"symbols": ["NVDA", "AMD"]})
-        self.assertEqual(["NVDA", "AMD"], self.quotes.calls)
+        self.assertEqual(["AMD", "NVDA"], self.quotes.calls)
+
+    async def test_members_see_the_same_ticker_order_without_sharing_or_rewriting_baskets(self):
+        from nycti.market_receipts import serialize_receipts
+
+        baskets = {1: ["NVDA", "GOOG", "AMD", "MU"], 2: ["MU", "AMD", "SPY", "NVDA"]}
+        for user_id, basket in baskets.items():
+            await self.call("watchlist", {"action": "replace", "symbols": basket}, user_id=user_id)
+        for user_id, basket in baskets.items():
+            ordered = sorted(basket)
+            listed = await self.call("watchlist", {"action": "get"}, user_id=user_id)
+            self.assertEqual(listed.direct_reply, "Your watchlist: " + ", ".join(ordered) + ".")
+            chart = await self.call("market_report", {"finish": True}, user_id=user_id)
+            self.assertEqual([row.symbol for row in chart.receipt.report.rows], ordered)
+            saved, = json.loads(serialize_receipts((chart.receipt,)))
+            self.assertEqual(saved["requested_symbols"], ordered)
+            # A different member refreshes a report issued before canonical ordering.
+            refresh = await self.call("market_report", {"symbols": basket, "display": "text"}, user_id=3 - user_id)
+            self.assertEqual(list(refresh.receipt.symbols), ordered)
+            self.assertEqual([line.split(":")[0].split()[-1] for line in refresh.direct_reply.splitlines()[1:]], ordered)
+        async with self.database.session() as session:
+            stored = await session.execute(select(UserSettings.user_id, UserSettings.market_watchlist)
+                                           .where(UserSettings.user_id.in_(baskets)))
+            self.assertEqual(dict(stored.all()), baskets)
 
     async def test_add_remove_clear_and_user_isolation(self):
         await self.call("watchlist", {"action": "replace", "symbols": ["NVDA", "MU"]})
         await self.call("watchlist", {"action": "add", "symbols": ["AMD", "NVDA"]})
         result = await self.call("watchlist", {"action": "remove", "symbols": ["MU"]})
-        self.assertEqual("Saved your watchlist: NVDA, AMD.", result.content)
+        self.assertEqual("Saved your watchlist: AMD, NVDA.", result.content)
         other = await self.call("watchlist", {"action": "get"}, user_id=2)
         self.assertNotIn("NVDA", other.content)
         await self.call("watchlist", {"action": "replace", "symbols": []})

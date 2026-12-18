@@ -56,6 +56,7 @@ class LiveBenchmarkChecks:
     metric_max: Mapping[str, float] = field(default_factory=dict)
     metric_equals: Mapping[str, int | str] = field(default_factory=dict)
     report_prices: Mapping[str, float | None] = field(default_factory=dict)
+    required_document: str = ""
     grounding_required: bool = False
     image_delivery_required: bool = False
     max_answer_chars: int | None = None
@@ -128,6 +129,8 @@ class LiveBenchmarkCase:
     scenario_id: str = ""
     scenario_turn: int = 0
     scenario_reply_turn: int = 0
+    scenario_minute: int | None = None  # Elapsed time in a timed mock channel, not wall-clock time.
+    scenario_repeat: int = 1  # Set by the runner, never accepted from fixture data.
 
 
 @dataclass(frozen=True, slots=True)

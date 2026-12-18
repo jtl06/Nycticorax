@@ -57,7 +57,7 @@ switching. Run one replica. Nycti does not make automatic backups.
   validated methods can guide replies. This is independent of personal memory.
 - `OPENAI_EMBEDDING_MODEL` adds semantic retrieval. `OPENAI_VISION_MODEL` configures
   an optional image-summary step. Set `EMOJI_AUTO_IMPORT_LIMIT=0` to disable managed emoji imports.
-- Optional `ANTHROPIC_CHAT_PROFILE` choices are `fable-low-fast`, `opus-medium`
+- Optional `ANTHROPIC_CHAT_PROFILE` choices are `fable-low-fast`, `fable-low-standard`, `opus-medium`
   and `sonnet-medium`. Model fallback, spending limits and private diagnostics are in
   [operations](docs/maintenance.md). Messages and selected context go to configured providers.
 

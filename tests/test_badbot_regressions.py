@@ -3,9 +3,9 @@ import json
 import unittest
 
 from nycti_benchmarks.discord_context import build_live_benchmark_message_context
-from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkExecution
+from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkDiscordMessage, LiveBenchmarkExecution
+from nycti_benchmarks.scenarios import case_with_scenario_history
 from nycti_benchmarks.suite import (
-    _case_with_scenario_history,
     evaluate_live_benchmark,
     load_live_benchmark_manifest,
     run_live_benchmark_suite,
@@ -32,9 +32,11 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(receipts=invalid):
                 self.assertFalse(grounding_passed({**proof, RECEIPTS_KEY: invalid, "routing_grounding_quality_score": 100}))
         self.assertFalse(grounding_passed({**proof, "market_report_success_count": 0}))
-        case = _case_with_scenario_history(
-            load_live_benchmark_manifest().get_case("fixture-badbot-basket-3"),
-            [("Nycti", result.direct_reply, metrics[RECEIPTS_KEY])],
+        manifest = load_live_benchmark_manifest()
+        case = case_with_scenario_history(
+            manifest.get_case("fixture-badbot-basket-3"),
+            [(manifest.get_case("fixture-badbot-basket-2"), LiveBenchmarkExecution(result.direct_reply, metrics))],
+            repeat=1,
         )
         context = await build_live_benchmark_message_context(
             case, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,
@@ -42,7 +44,7 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
         lines = "\n".join(context.context_lines).splitlines()
         receipt = next(line for line in lines if line.startswith("[public market report receipt "))
         public, = json.loads(receipt.split("] ", 1)[1])
-        self.assertEqual(public["requested_symbols"], ["NVDA", "AMD", "MU"])
+        self.assertEqual(public["requested_symbols"], ["AMD", "MU", "NVDA"])
         self.assertEqual(public["requested_session"], "latest")
 
     def test_scoring_rejects_wrong_scope_ungrounded_and_repeated_calls(self):
@@ -96,7 +98,8 @@ class BadBotRegressionTests(unittest.IsolatedAsyncioTestCase):
         case = load_live_benchmark_manifest().get_case("fixture-badbot-basket-3")
         for author in ("Nycti", "Member A"):
             with self.subTest(author=author):
-                replay = _case_with_scenario_history(case, [(author, report)])
+                message = LiveBenchmarkDiscordMessage(author, report, minutes_ago=1)
+                replay = replace(case, discord=replace(case.discord, recent_messages=(message,)))
                 self.assertIn("MSFT", replay.discord.recent_messages[-1].content)
                 context = await build_live_benchmark_message_context(
                     replay, channel_context_limit=12, now=LIVE_BENCHMARK_FIXTURE_NOW,

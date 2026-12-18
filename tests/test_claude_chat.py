@@ -47,7 +47,7 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         async with open_runtime(self.settings) as runtime:
             first = runtime.foreground_factory()
             first.disabled = True
-            first.tool_turns["call"] = ["private"]
+            first.tool_turns["call"] = (b"prefix", [{"type": "thinking", "thinking": "private"}])
             second = runtime.foreground_factory()
             self.assertFalse(second.disabled)
             self.assertEqual(second.tool_turns, {})
@@ -98,6 +98,48 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await chat.complete_chat_turn(**self.kwargs), "overflow")
         self.fallback.complete_chat_turn.assert_awaited_once_with(**self.kwargs)
         self.assertEqual(len(requests), 2)
+
+    async def test_refreshing_evidence_only_drops_thinking_bound_to_the_edited_prefix(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            key = str(len(requests))
+            return httpx.Response(200, json={
+                "usage": {"input_tokens": 100, "output_tokens": 20}, "stop_reason": "tool_use",
+                "content": [
+                    {"type": "thinking", "thinking": "private", "signature": key},
+                    {"type": "redacted_thinking", "data": "hidden"},
+                    {"type": "text", "text": "Checking."},
+                    {"type": "tool_use", "id": key, "name": "quote", "input": {"symbols": ["AMD"]}},
+                ],
+            })
+
+        chat = self.chat(respond)
+        messages = self.kwargs["messages"]
+        for n in (1, 2, 3):
+            turn = await chat.complete_chat_turn(**self.kwargs)
+            append_assistant_tool_call_message(messages, turn)
+            messages.append({"role": "tool", "tool_call_id": str(n), "content": "price"})
+            if n == 1:
+                ledger = {"role": "user", "content": "first ledger"}
+                messages.append(ledger)
+            elif n == 2:
+                messages.remove(ledger)
+                messages.append({"role": "user", "content": "combined ledger"})
+
+        replay = chat._payload(messages, self.kwargs["tools"], 1000)["messages"]
+        self.assertEqual("1", replay[1]["content"][0]["signature"])
+        self.assertEqual(["text", "tool_use"], [b["type"] for b in replay[3]["content"]])
+        self.assertEqual("2", replay[3]["content"][1]["id"])
+        self.assertEqual("2", replay[4]["content"][0]["tool_use_id"])
+        self.assertEqual("3", replay[5]["content"][0]["signature"])
+        self.assertNotIn("private", str(messages))
+        for changed, tools in ((messages, []), ([dict(messages[0], content="Changed"), *messages[1:]], self.kwargs["tools"])):
+            wire = chat._payload(changed, tools, 1000)
+            self.assertNotIn("thinking", str(wire))
+            self.assertEqual(3, sum(m["role"] == "assistant" for m in wire["messages"]))
+        self.fallback.complete_chat_turn.assert_not_awaited()
 
     async def test_timeout_keeps_hold_and_does_not_retry(self):
         self.settings.anthropic_chat_profile = "opus-medium"

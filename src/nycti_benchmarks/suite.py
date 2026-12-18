@@ -148,6 +148,16 @@ def evaluate_live_benchmark(
         checks.append(LiveBenchmarkCheckResult(check_id=check_id, passed=passed, detail=detail))
 
     add("answer:not_empty", bool(answer), "answer was non-empty" if answer else "answer was empty")
+    if expected.required_document:
+        # A search hit, an empty extraction or a guessed number is not a document read.
+        opened = any(
+            call.get("tool") == "url_extract" and call.get("status") == "ok"
+            and isinstance(args := call.get("arguments"), dict)
+            and args.get("url") == expected.required_document
+            and str(call.get("content") or "").strip()
+            for call in diagnostic_steps(metrics.get("_diagnostic_tool_fixtures_json"))
+        )
+        add("evidence:document", opened, f"read {expected.required_document}: {opened}")
     for index, pattern in enumerate(expected.answer_regex, start=1):
         found = re.search(pattern, answer, re.IGNORECASE | re.DOTALL) is not None
         add(
@@ -360,7 +370,7 @@ async def run_live_benchmark_suite(
     suite_started = time.perf_counter()
     attempts: list[LiveBenchmarkAttempt] = []
     observer_errors: list[str] = []
-    scenario_history: dict[tuple[int, str], list[tuple[str, ...]]] = {}
+    scenario_history: dict[tuple[int, str], list[tuple[LiveBenchmarkCase, LiveBenchmarkExecution | None]]] = {}
 
     for case in selected_cases:
         for attempt_index in range(1, repeats + 1):
@@ -368,6 +378,7 @@ async def run_live_benchmark_suite(
             effective_case = _case_with_scenario_history(
                 case,
                 scenario_history.get(history_key, []),
+                attempt_index,
             )
             attempt_started_at = datetime.now(UTC)
             attempt_started = time.perf_counter()
@@ -412,17 +423,7 @@ async def run_live_benchmark_suite(
             )
             attempts.append(attempt)
             if case.scenario_id:
-                history = scenario_history.setdefault(history_key, [])
-                history.append((case.discord.requester, case.prompt))
-                history.append(
-                    (
-                        "Nycti",
-                        (execution.channel_content or execution.answer)
-                        if execution is not None and execution.answer.strip()
-                        else "(no usable response)",
-                        str(execution.metrics.get("_market_report_receipts_json", "")) if execution else "",
-                    )
-                )
+                scenario_history.setdefault(history_key, []).append((case, execution))
             if on_attempt is not None:
                 observer_task: asyncio.Future[None] = asyncio.ensure_future(
                     on_attempt(attempt)

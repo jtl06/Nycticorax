@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-17 - Custom emoji in replies
+- Resolve server emoji even when a reply uses Discord brackets but leaves out the ID. Use the server's actual name and animation setting.
+
+## 2026-12-17 - Consistent stock order
+- Show watchlists, quote charts, refreshes, performance and drawdown in ticker order (A-Z). Each member keeps their own basket. Market-cap rankings still sort by value.
+
+## 2026-12-17 - Following fresh releases
+- Keep usable links to new releases when shortening search snippets.
+- Continue Claude tool lookups when an updated evidence summary invalidates a previous reasoning signature.
+- Distinguish listing a watchlist from quoting it and avoid volunteering personal notes about a different person.
+- Add optional Standard-speed Fable and test timed conversations, news updates and personal watchlists in isolated mock Discord channels.
+
 ## 2026-12-17 - More precise follow-ups
 - Keep plans tied to the referenced conversation without filling in missing details. State which side of a price threshold qualifies.
 - Keep casual replies to one line by default. Summarize changes across a date range unless daily values are requested.

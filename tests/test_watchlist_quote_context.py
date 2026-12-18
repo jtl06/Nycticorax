@@ -25,9 +25,9 @@ class WatchlistQuoteContextTests(unittest.TestCase):
             personal=("SNDK", "MU", "SPCX", "INTC", "AMD", "NVDA", "QQQ", "SPY"),
             shared=("GOOG", "SNDK", "MU", "AMD", "INTC", "MSFT"),
         ))
-        self.assertIn("Personal: SNDK, MU, SPCX, INTC, AMD, NVDA, QQQ, SPY", rendered)
-        self.assertIn("Shared market-report defaults: GOOG, SNDK, MU, AMD, INTC, MSFT", rendered)
-        self.assertIn("Default quote basket: SNDK, MU, SPCX, INTC, AMD, NVDA, QQQ, SPY, GOOG, MSFT", rendered)
+        self.assertIn("Personal: AMD, INTC, MU, NVDA, QQQ, SNDK, SPCX, SPY", rendered)
+        self.assertIn("Shared market-report defaults: AMD, GOOG, INTC, MSFT, MU, SNDK", rendered)
+        self.assertIn("Default quote basket: AMD, GOOG, INTC, MSFT, MU, NVDA, QQQ, SNDK, SPCX, SPY", rendered)
 
     def test_guidance_resolves_quote_sense_and_keeps_the_complete_basket(self):
         guidance = format_available_tool_guidance(

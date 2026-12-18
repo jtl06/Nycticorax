@@ -20,6 +20,7 @@ from nycti.member_aliases import (
 )
 from nycti.memory.lifecycle import build_memory_retrieval_plan
 from nycti.memory.visibility import is_member_fact
+from nycti.memory.watchlists import watchlist_order
 from nycti.procedures.service import format_procedure_matches
 from nycti.timing import elapsed_ms
 
@@ -42,7 +43,8 @@ MEMORY_RELEVANCE_RE = re.compile(
     re.IGNORECASE,
 )
 WATCHLIST_REPORT_RE = re.compile(
-    r"\b(?:my|our)\s+(?:stocks?|watchlist|portfolio)\b|"
+    r"\b(?:my|our)\s+(?:stocks?|portfolio)\b|"
+    r"\b(?:quote|price)\s+(?:my|our)\s+watchlist\b|"
     r"\bstocks?\s+(?:i|we)\s+(?:care(?:\s+about)?|follow|track)\b|"
     r"\b(?:watchlist|portfolio)\s+(?:update|report|today|now)\b|"
     r"\b(?:market|stock|overnight|premarket|after[- ]hours?|24[- ]hour)\s+report\b|"
@@ -235,7 +237,7 @@ async def _timed(metrics: dict[str, int] | None, key: str, awaitable: Awaitable[
 
 
 def _normalized_symbols(values: Iterable[object]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(str(value).strip().upper() for value in values if str(value).strip()))
+    return watchlist_order(str(value).strip().upper() for value in values if str(value).strip())
 
 
 def format_market_watchlist_block(watchlist: object | None) -> str:
@@ -245,7 +247,7 @@ def format_market_watchlist_block(watchlist: object | None) -> str:
     shared = _normalized_symbols(getattr(watchlist, "shared", ()))
     lines: list[str] = []
     if personal or shared:
-        lines.append("Default quote basket: " + ", ".join(dict.fromkeys((*personal, *shared))))
+        lines.append("Default quote basket: " + ", ".join(watchlist_order((*personal, *shared))))
     if personal:
         lines.append("Personal: " + ", ".join(personal))
     if shared:

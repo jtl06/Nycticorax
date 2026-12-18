@@ -92,7 +92,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
 
 `internal` matches Discord; the default `cited` tests the evidence contract.
 The capped path accepts only text fixtures and never falls back. To compare
-`opus-medium` and `sonnet-medium`, change only the profile and report paths.
+`opus-medium`, `sonnet-medium` or `fable-low-standard`, change only the profile and report paths.
 The CLI spaces turns to reduce rate limiting; per-turn latency excludes that wait.
 Older `--fable-budget-usd` ledgers remain Fable-only and cannot be converted.
 It reserves the full output and a conservative input estimate before each call.
@@ -100,10 +100,49 @@ A stop preserves completed attempts; uncertain calls retain their reservations.
 Keep the same ledger and cap on retry. This ledger is separate from the bot's
 rolling usage window. Never commit it or reuse an earlier authorization.
 
+## Timed mock Discord
+
+The [mock channel suite](mock_discord.json) is opt-in, separate from the default
+cases and slash commands. Use Standard for lower-cost runs. After approval, for
+example, to replay only the earnings conversation up to the third question:
+
+```sh
+python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
+  --mock-discord --case-id mock-earnings-3 --repeats 3 \
+  --claude-profile fable-low-standard --claude-budget-usd "$APPROVED_USD" \
+  --ledger .local/maintenance/experiment.sqlite3
+```
+
+Omit `--case-id` to run all 12 scenarios. Each repeat advances a simulated clock
+from July 10, 2026 15:30 UTC by the absolute `scenario_minute` of each turn.
+Recent chatter, actual replies, selected references and chart receipts carry forward.
+Synthetic disclosures in `context` seed an opted-in member once; the real memory
+reader and watchlist handler use a separate in-memory SQLite database per scenario
+and repeat. `mock_watchlist` records personal edits in storage order; visible
+watchlists and quote rows are alphabetical. No background models, live data feeds,
+real Discord or real user writes.
+The provider still charges for foreground model calls. Use the same cap and
+ledger across batches and keep reports in distinct paths.
+
+For the publication test, search initially returns a preview. At minute 10 an
+archive links to the new release. `required_document` checks a successful read
+of that exact document separately from the numeric answer. Don't give the
+model the scoring criteria. Compare recorded answers under the same checks.
+
+To regrade saved answers with updated checks, without new requests or edits:
+
+```sh
+python -m nycti_benchmarks.review benchmarks/results/latest/traces.md --rescore-with benchmarks/mock_discord.json
+```
+
+Use the matching manifest. This evaluates saved evidence, not new behavior;
+it cannot measure a change to the model, data feeds, prompt or tool code.
+
 ## Historical runs
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 17: timed mock Discord, live Standard earnings and state replays](results/2026-12-17-mock-discord/results.md)
 - [December 17: Fable 5.2 Low Standard vs Fast, 72 matched turns](results/2026-12-17-fable-speed/results.md)
 - [December 17: Fable, Opus and Sonnet Discord replays and raw traces](results/2026-12-17-discord-quality/results.md)
 - [December 16: conversation and watchlist replays](results/2026-12-16-fable-replays/results.md)
