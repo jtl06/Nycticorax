@@ -42,13 +42,14 @@ MEMORY_RELEVANCE_RE = re.compile(
     r"should\s+i|job|work|project|plan|goal|hobby|like|dislike|lore|traditions|inside jokes?)\b",
     re.IGNORECASE,
 )
+# Only standalone basket requests require complete coverage. A mention inside
+# a comparison, ranking or follow-up does not imply a quote for every symbol.
 WATCHLIST_REPORT_RE = re.compile(
-    r"\b(?:my|our)\s+(?:stocks?|portfolio)\b|"
-    r"\b(?:quote|price)\s+(?:my|our)\s+watchlist\b|"
-    r"\bstocks?\s+(?:i|we)\s+(?:care(?:\s+about)?|follow|track)\b|"
-    r"\b(?:watchlist|portfolio)\s+(?:update|report|today|now)\b|"
-    r"\b(?:market|stock|overnight|premarket|after[- ]hours?|24[- ]hour)\s+report\b|"
-    r"^\s*(?:stocks?|watchlist|portfolio|overnight\s+report)\s*[?!.]*\s*$",
+    r"(?:quote|price)\s+(?:my|our)\s+(?:watchlist|stocks?|portfolio)|"
+    r"(?:how(?:'?s|\s+are)\s+)?stocks?\s+(?:i|we)\s+(?:care(?:\s+about)?|follow|track)|"
+    r"(?:(?:my|our)\s+)?(?:watchlist|portfolio)\s+(?:update|report|today|now)|"
+    r"(?:stock|overnight|premarket|after[- ]hours?|24[- ]hour)\s+report|"
+    r"(?:(?:my|our)\s+)?(?:stocks?|portfolio)|watchlist",
     re.IGNORECASE,
 )
 
@@ -256,7 +257,7 @@ def format_market_watchlist_block(watchlist: object | None) -> str:
 
 
 def required_watchlist_symbols_for_request(request_text: str, symbols: Iterable[str]) -> tuple[str, ...]:
-    if WATCHLIST_REPORT_RE.search(request_text) is None:
+    if WATCHLIST_REPORT_RE.fullmatch(request_text.strip(" \t\r\n?!.")) is None:
         return ()
     return _normalized_symbols(symbols)
 

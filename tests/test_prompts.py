@@ -28,6 +28,10 @@ PROMPT_RULE_CASES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("grounding: how did spacex do today", ("For live/current asks",), ()),
     ("grounding: did spacex ipo", ("IPO/listing status, ticker identity",), ()),
     ("grounding: spacex + tesla valuation", ("For combined public/private company valuations",), ()),
+    ("grounding: market-wide ranking", (
+        "dated source covering the market", "Never prefetch quotes for guessed candidates",
+        "only the requested rows and basis in rankings",
+    ), ("Search first only",)),
     ("grounding: mangos?", ("If a tool fails, state the gap",), ()),
     ("grounding: stop searching the same thing", ("Do not repeat the same or near-identical tool request",), ()),
     ("rechecks corrections and past schedules", (

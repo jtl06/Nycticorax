@@ -216,10 +216,16 @@ class ChatContextTests(unittest.TestCase):
             (),
             required_watchlist_symbols_for_request("NVDA price?", ("NVDA", "AMD")),
         )
-        for prompt in ("and my watchlist?", "what's on my watchlist?", "remove AMD from my watchlist"):
-            self.assertEqual((), required_watchlist_symbols_for_request(prompt, ("AMD",)))
-        for prompt in ("quote my watchlist", "watchlist", "our watchlist today", "stocks"):
-            self.assertEqual(("AMD",), required_watchlist_symbols_for_request(prompt, ("AMD",)))
+        for prompt in (
+            "and my watchlist?", "what's on my watchlist?", "remove AMD from my watchlist",
+            "top companies by market cap at the close", "market report: top 10 by value",
+            "full market report", "which of my stocks has the highest market cap?",
+            "top 3 of my stocks", "quote my watchlist but only the ETFs", "compare my portfolio to SPY",
+        ):
+            self.assertEqual((), required_watchlist_symbols_for_request(prompt, ("AMD",)), prompt)
+        for prompt in ("quote my watchlist", "watchlist", "our watchlist today", "stocks",
+                       "overnight report", "  My stocks?! ", "price our portfolio"):
+            self.assertEqual(("AMD",), required_watchlist_symbols_for_request(prompt, ("AMD",)), prompt)
 
     def test_datetime_context_is_gated_by_request_relevance(self) -> None:
         for prompt, expected in [

@@ -45,7 +45,8 @@ _REGEX_CHECK_KEYS = ("answer_regex", "forbidden_answer_regex")
 _BOOL_CHECK_KEYS = ("grounding_required", "image_delivery_required")
 _CHECK_KEYS = {
     *_TOOL_CHECK_KEYS, *_REGEX_CHECK_KEYS, *_BOOL_CHECK_KEYS, "answer_regex_groups", "required_document",
-    "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls", "report_prices", "report_returns",
+    "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls",
+    "report_prices", "report_returns", "ranked_caps_usd_b",
 }
 _MODE_DEFAULT_KEYS = {"fixtures", "canaries"}
 # Mode defaults may set only SLO metric maps, merged key-wise beneath each case's own values.
@@ -334,14 +335,15 @@ def _parse_checks(value: object, *, case_id: str) -> LiveBenchmarkChecks:
     values.update({key: optional_bool(raw, key, label) for key in _BOOL_CHECK_KEYS})
     if "report_prices" in raw and "report_returns" in raw:
         raise ValueError(f"{label} cannot require both a quote and a return receipt")
-    for key in ("report_prices", "report_returns"):
+    for key in ("report_prices", "report_returns", "ranked_caps_usd_b"):
         if key not in raw:
             continue
         rows = raw[key]
         if (not isinstance(rows, dict) or not rows or normalized_symbols(list(rows)) != tuple(rows)
-                or any(n is not None and (not finite_number(n) or (key == "report_prices" and n <= 0))
-                       for n in rows.values())):
-            raise ValueError(f"{label} {key} must map uppercase symbols to valid numbers or null")
+                or any(n is not None and (not finite_number(n) or (key != "report_returns" and n <= 0))
+                       for n in rows.values())
+                or (key == "ranked_caps_usd_b" and None in rows.values())):
+            raise ValueError(f"{label} {key} has invalid symbols or values")
         values[key] = rows
     if "required_document" in raw:
         values["required_document"] = _required_string(raw, "required_document", label)

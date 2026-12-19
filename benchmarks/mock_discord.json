@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -319,6 +319,78 @@
       "discord": {"requester":"Ash"},
       "prompt": "one example in five words?",
       "checks": {"answer_regex":["video|render|simulat|predict|train|AI|model|matrix|learning|editing|weather|image|animation|protein|comput|data|inference|medical|mining|visual"],"max_tool_calls":0,"max_answer_chars":65}
+    },
+    {
+      "id": "mock-pay-1",
+      "mode": "fixtures",
+      "scenario_id": "pay",
+      "scenario_turn": 1,
+      "scenario_minute": 0,
+      "discord": {"requester":"Ash","recent_messages":[
+        {"author":"Pax","content":"the little trading desk does way more revenue per person than the software division","minutes_ago":1}
+      ]},
+      "prompt": "so the desk lead takes home more than the software director?",
+      "checks": {
+        "answer_regex": ["revenue|sales|per (?:person|head)|brings? in|turnover", "pay|paid|earn|take.home|bonus|profit|p.?l|comp|equity|cut|pocket|share", "not|n.t\\b|\\bno\\b|depend|can.t|could|might|unless|≠|!=|doesn|unknown|maybe|unclear"],
+        "max_answer_chars": 280, "max_tool_calls": 0
+      }
+    },
+    {
+      "id": "mock-pay-2",
+      "mode": "fixtures",
+      "scenario_id": "pay",
+      "scenario_turn": 2,
+      "scenario_minute": 1,
+      "scenario_reply_turn": 1,
+      "discord": {"requester":"Ash"},
+      "prompt": "what if the director has five times the headcount?",
+      "checks": {
+        "answer_regex": ["team|people|reports|head.?count|size|scope|span|staff|manage|5x|five times", "pay|paid|earn|bonus|profit|p.?l|comp|equity|cut|stock|level|band|salary|incentive"],
+        "max_answer_chars": 260, "max_tool_calls": 0
+      }
+    },
+    {
+      "id": "mock-rank-1",
+      "mode": "fixtures",
+      "scenario_id": "rank",
+      "scenario_turn": 1,
+      "scenario_minute": 0,
+      "discord": {"requester":"Nova"},
+      "context": {"market_watchlist":"AMD,MU"},
+      "prompt": "overnight quotes on my watchlist?",
+      "checks": {"required_tools":["market_report"],"report_prices":{"AMD":190.10,"MU":135.50},"max_tool_calls":1}
+    },
+    {
+      "id": "mock-rank-2",
+      "mode": "fixtures",
+      "scenario_id": "rank",
+      "scenario_turn": 2,
+      "scenario_minute": 2,
+      "description": "A different speaker starts a new question. Their ten saved names are not the market.",
+      "discord": {"requester":"Vale"},
+      "context": {"market_watchlist":"ZENV,AURX,BEXO,FENN,ORVI,FYRA,NARO,QORI,KIRN,RUVO"},
+      "prompt": "top 10 companies by market cap at the last close?",
+      "checks": {
+        "required_document": "https://bench.nycti.invalid/market/world-close-2026-07-09",
+        "ranked_caps_usd_b": {"AURX":965,"ORVI":910,"PAVO":860,"FENN":730,"KIRN":650,"RUVO":590,"JOLT":480,"FYRA":375,"BEXO":325,"QORI":200},
+        "forbidden_answer_regex": ["\\b(?:AMD|MU|NARO|ZENV)\\b"],
+        "max_answer_chars": 700, "max_tool_calls": 4
+      }
+    },
+    {
+      "id": "mock-rank-3",
+      "mode": "fixtures",
+      "scenario_id": "rank",
+      "scenario_turn": 3,
+      "scenario_reply_turn": 2,
+      "scenario_minute": 3,
+      "discord": {"requester":"Vale"},
+      "prompt": "and the top 3 from my watchlist?",
+      "checks": {
+        "ranked_caps_usd_b": {"AURX":965,"ORVI":910,"FENN":730},
+        "forbidden_answer_regex": ["\\b(?:AMD|MU|PAVO|JOLT|KIRN|RUVO|FYRA|BEXO|QORI|NARO|ZENV)\\b"],
+        "max_answer_chars": 300, "max_tool_calls": 2
+      }
     },
     {
       "id": "mock-ytd-1",

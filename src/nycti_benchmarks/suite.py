@@ -122,6 +122,27 @@ def load_live_benchmark_image_data_uri(
     return f"data:{mime_type};base64,{payload}"
 
 
+def _ranked_caps(answer: str, symbols: Collection[str]) -> list[tuple[str, float]]:
+    """One cap per requested ticker, in reply order. Reject a second list or extra rows."""
+    names = "|".join(map(re.escape, symbols))
+    text = answer.replace("*", "").replace("`", "")
+    if re.search(r"(?:\bUSD|\$|\bin)\s*(?:b|bn|billions?)\b", text, re.IGNORECASE):
+        # A compact code block may put units in the heading instead of every row.
+        text = re.sub(r"(?m)^([ \t|#\d.)-]*[A-Z]{2,5}[ \t|$\d.]*\d)[ \t|]*$", r"\1B", text)
+    amount = re.compile(r"(?<![\d.,-])(\d+(?:\.\d+)?)\s*(b|bn|billion|t|tn|trillion)\b", re.IGNORECASE)
+    parts = re.split(rf"\b({names})\b", text, flags=re.IGNORECASE)
+    if amount.search(parts[0]):
+        return []
+    rows: list[tuple[str, float]] = []
+    for symbol, body in zip(parts[1::2], parts[2::2], strict=True):
+        matches = amount.findall(body)
+        if len(matches) != 1:
+            return []
+        value, unit = matches[0]
+        rows.append((symbol.upper(), float(value) * (1000 if unit.lower().startswith("t") else 1)))
+    return rows
+
+
 def evaluate_live_benchmark(
     case: LiveBenchmarkCase,
     execution: LiveBenchmarkExecution,
@@ -158,6 +179,10 @@ def evaluate_live_benchmark(
             for call in diagnostic_steps(metrics.get("_diagnostic_tool_fixtures_json"))
         )
         add("evidence:document", opened, f"read {expected.required_document}: {opened}")
+    if expected.ranked_caps_usd_b:
+        ranking = sorted(expected.ranked_caps_usd_b.items(), key=lambda row: row[1], reverse=True)
+        caps = _ranked_caps(answer, expected.ranked_caps_usd_b)
+        add("answer:ranked_caps", caps == ranking, f"USD billions: delivered {caps}; expected {ranking}")
     for index, pattern in enumerate(expected.answer_regex, start=1):
         found = re.search(pattern, answer, re.IGNORECASE | re.DOTALL) is not None
         add(

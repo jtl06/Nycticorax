@@ -67,7 +67,7 @@ _MEMORY_GUIDANCE = (
     "someone else. `guild_shared` and `lore` are server context. The listed owner contributed the note, not necessarily its subject."
 )
 _WATCHLIST_GUIDANCE = (
-    "The active watchlist is canonical typed state. Personal symbols and shared defaults form one basket. "
+    "Personal symbols and shared defaults are canonical typed state for watchlist membership only. "
     "In stock conversations, a terse ticker, company or obvious spelling variant usually asks for a current quote. "
     "Resolve it from context or verify the listing. Do not merely correct the spelling."
 )
@@ -171,7 +171,8 @@ def format_available_tool_guidance(
             lines.append("Quote the complete active watchlist: " + ", ".join(required_quote_symbols)
                          + ". Include unavailable symbols.")
         elif market_watchlist_symbols:
-            lines.append("An overnight or 24-hour quote means prices, not a quotation. Use the complete default "
-                         "basket unless the user narrows it (e.g. indices only) or refers to a prior report. "
+            lines.append("An overnight or 24-hour quote means prices, not a quotation. Use the complete default basket "
+                         "for a bare quote request. Respect named groups (e.g. indices only) and referenced reports. "
+                         "Stock rankings are market-wide unless the request or a direct follow-up specifies a group. "
                          "Merely listing a watchlist does not request live prices.")
     return "\n".join(lines)

@@ -57,6 +57,7 @@ class LiveBenchmarkChecks:
     metric_equals: Mapping[str, int | str] = field(default_factory=dict)
     report_prices: Mapping[str, float | None] = field(default_factory=dict)
     report_returns: Mapping[str, float | None] = field(default_factory=dict)
+    ranked_caps_usd_b: Mapping[str, float] = field(default_factory=dict)
     required_document: str = ""
     grounding_required: bool = False
     image_delivery_required: bool = False

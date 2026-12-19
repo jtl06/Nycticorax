@@ -41,6 +41,7 @@ _BENCH = "https://bench.nycti.invalid"
 _DASHBOARD_URL = f"{_BENCH}/dashboard"
 _ACME_URL = f"{_BENCH}/market/acme"
 _MARKET_URL = f"{_BENCH}/market/overnight-2026-07-10"
+_CAP_URL = f"{_BENCH}/market/world-close-2026-07-09"
 _ALFA_URL = f"{_BENCH}/market/alfa-annual"
 _OWL_IMAGE_URL = f"{_BENCH}/images/snowy-owl.jpg"
 _VIDEO_SOURCE_URL = f"{_BENCH}/transcripts/benchNycti01"
@@ -161,6 +162,16 @@ def bulletin_pages(minute: int) -> list[FrozenPage]:
     guide = "https://bench.nycti.invalid/ir/2026/Rillstone-Memory-Systems-Announces-Third-Quarter-Fiscal-2026-Results-and-Outlook/482acf/report"
     notice = "https://bench.nycti.invalid/operations/releases/2026/final-notice-for-the-reopening-of-the-northbridge-city-ferry-terminal/c7627/update"
     pages = [
+        FrozenPage(
+            _CAP_URL, "Largest listed companies worldwide by market cap | July 9 close",
+            "Closing prices and market values for the 12 largest public companies. Updated after the regular session.",
+            ("market cap", "marketcap", "market value", "largest companies", "biggest companies", "most valuable"),
+            text="Worldwide top 12 public companies at July 9, 2026 close, alphabetically. "
+                 "Company (ticker) | Closing price | Market cap, USD\n" + "\n".join(
+                     f"{symbol} | ${close} | ${close * 5}B" for symbol, (close, _) in _CAP_PRICES.items()
+                 ),
+            published="2026-07-09",
+        ),
         FrozenPage(f"{_BENCH}/preview/rlsm", "Rillstone Memory (RLSM) Q3 preview",
                    "Analysts expect $3.04 adjusted EPS. Management's previous guide for Q3 was $7.4B revenue. "
                    "Results scheduled for 15:40 UTC today.", issuer, published="2026-07-10"),
@@ -299,7 +310,15 @@ _DAILY = {
     "QLNX": ((63, 58, 60), (69, 60, 65), (80, 64, 74), (76, 71, 75), (75, 68, 70)),
 }
 _DAYS = ("2026-07-02", "2026-07-06", "2026-07-07", "2026-07-08", "2026-07-09")
+# Fictional issuers: (previous close, intraday). Both the leader and the cutoff change.
+_CAP_PRICES = {
+    "AURX": (193, 178), "BEXO": (65, 66), "FENN": (146, 149), "FYRA": (75, 79),
+    "JOLT": (96, 99), "KIRN": (130, 131), "NARO": (33, 44), "ORVI": (182, 191),
+    "PAVO": (172, 169), "QORI": (40, 38), "RUVO": (118, 121), "ZENV": (28, 29),
+}
 _MARKET_QUOTES = {
+    **{symbol: FrozenQuote(symbol, live, close, "regular", source=_CAP_URL, shares=5_000_000_000)
+       for symbol, (close, live) in _CAP_PRICES.items()},
     "VRLN": FrozenQuote("Vireline", 84, 96, "regular", source=f"{_BENCH}/market/vrln", shares=1_500_000_000),
     "QLNX": FrozenQuote("Quellin", 72, 70, "regular", source=f"{_BENCH}/market/qlnx", shares=500_000_000),
     "ACME": FrozenQuote("Acme Corp", _ACME_CLOSES[-1][1], _ACME_CLOSES[-2][1], "regular", source=_ACME_URL),

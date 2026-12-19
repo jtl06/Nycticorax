@@ -83,13 +83,26 @@ def offline_agent(model: Any) -> Agent:
                  orchestrator=ChatOrchestrator(settings=settings, llm_client=model, tool_runner=unused))
 
 
-async def ytd_delivery() -> LiveBenchmarkSuiteResult:
-    """Exercise delivery only. The live --mock-discord runner chooses its own tools."""
-    call = LLMToolCall("report", "market_report", '{"view":"performance","period":"ytd","finish":true}')
-    model = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=[turn("chat_reply", "", [call])]))
+async def scripted_checks() -> LiveBenchmarkSuiteResult:
+    """Exercise synthetic replies and the real tools. Only live runs test model judgment."""
+    def call(tool: str, **args: Any):
+        return turn("chat_reply", "", [LLMToolCall(tool, tool, json.dumps(args))])
+
+    decisions = [
+        turn("chat_reply", "Not necessarily. Revenue per person isn't pay; profit sharing matters.", []),
+        turn("chat_reply", "A bigger team can raise the director's level, but not guarantee higher pay.", []),
+        call("market_report", session="overnight", finish=True),
+        call("web", queries=["largest companies worldwide by market cap July 9 close"]),
+        call("url_extract", url="https://bench.nycti.invalid/market/world-close-2026-07-09"),
+        turn("chat_reply", "July 9 close: AURX $965B, ORVI $910B, PAVO $860B, FENN $730B, KIRN $650B, "
+             "RUVO $590B, JOLT $480B, FYRA $375B, BEXO $325B, QORI $200B.", []),
+        turn("chat_reply", "AURX $965B, ORVI $910B, FENN $730B.", []),
+        call("market_report", view="performance", period="ytd", finish=True),
+    ]
+    model = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decisions))
     return await run_agent_suite(
         offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
-        case_id="mock-ytd-1", repeats=1, evidence_mode=EvidenceMode.INTERNAL,
+        case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1"], repeats=1, evidence_mode=EvidenceMode.INTERNAL,
     )
 
 
@@ -112,12 +125,13 @@ async def replay(path: Path) -> list[dict]:
 
 async def simulate(repeats: int) -> dict:
     checks = {name: await replay(ARCHIVE / f"{name}-traces.md") for name in ("suite", "state-retest")}
-    chart, = (await ytd_delivery()).attempts
+    scripted = {a.case.case_id: {"status": a.status, "failures": a.evaluation.failed_checks}
+                for a in (await scripted_checks()).attempts}
     probes = []
     for sample in range(repeats):
         probes.extend(await timed_probes(sample))
     return {"mode": "scripted offline replay; no new model judgments", "replay": checks, "timed": probes,
-            "delivery": {"case": chart.case.case_id, "status": chart.status, "failures": chart.evaluation.failed_checks}}
+            "scripted": scripted}
 
 
 def main() -> None:
@@ -148,10 +162,10 @@ def main() -> None:
     for name, rows in report["replay"].items():
         print(f"{name}: {sum(r['status'] == 'pass' for r in rows)}/{len(rows)}")
         changes.extend(r["case"] for r in rows if r["status"] != r["expected"] or not r["matched_tools"])
-    delivery = report["delivery"]
-    print(f"scripted delivery: {delivery['case']} {delivery['status']}")
-    if delivery["status"] != "pass":
-        changes.append(delivery["case"])
+    for name, row in report["scripted"].items():
+        print(f"scripted: {name} {row['status']}", *row["failures"])
+        if row["status"] != "pass":
+            changes.append(name)
     for row in report["timed"]:
         print(row["case"], row["elapsed_ms"], "ms", "ok" if row["passed"] else "FAIL")
     if changes or any(not r["passed"] for r in report["timed"]):

@@ -1,4 +1,5 @@
 """Timed replay boundaries, with no network access or paid model calls."""
+import asyncio
 from dataclasses import replace
 from io import BytesIO
 import json
@@ -23,7 +24,7 @@ from nycti_benchmarks.scenarios import case_with_scenario_history
 from nycti_benchmarks.simulation import compare_runs
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest, run_live_benchmark_suite
 from nycti.tavily.models import TavilyHTTPError
-from scripts.simulate_discord import ytd_delivery
+from scripts.simulate_discord import scripted_checks
 
 
 MANIFEST = load_live_benchmark_manifest(Path("benchmarks/mock_discord.json"))
@@ -33,13 +34,24 @@ def case(name):
     return MANIFEST.get_case("mock-" + name)
 
 
-class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
-    async def test_ytd_delivery_uses_the_saved_basket_and_archives_the_exact_chart(self):
+class ScriptedIncidentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.batch = asyncio.run(scripted_checks())
+        cls.executions = {a.case.case_id: a.execution for a in cls.batch.attempts}
+
+    def failures(self, name, **changes):
+        target = case(name)
+        execution = replace(self.executions[target.case_id], **changes)
+        return {c.check_id for c in evaluate_live_benchmark(target, execution).checks if not c.passed}
+
+    def test_scripted_scenarios_rescore_and_archive_the_exact_chart(self):
         request = case("ytd-1")
-        batch = await ytd_delivery()
-        attempt, = batch.attempts
-        self.assertTrue(batch.passed, attempt.evaluation.failed_checks)
-        execution = attempt.execution
+        batch = self.batch
+        self.assertEqual(6, len(batch.attempts))
+        for attempt in batch.attempts:
+            self.assertEqual("pass", attempt.status, (attempt.case.case_id, attempt.evaluation))
+        execution = self.executions[request.case_id]
         self.assertEqual("[1 attachment(s)]", execution.channel_content)
         png, = execution.chart_pngs
         with Image.open(BytesIO(png)) as chart:
@@ -48,11 +60,58 @@ class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "traces.md"
             write_reports(batch, results=path.with_name("results.md"), traces=path)
-            trace, = _read(path)
+            trace = next(r for r in _read(path) if r["case_id"] == request.case_id)
             filename, = trace["chart_files"]
             self.assertEqual(png, (path.parent / filename).read_bytes())
-            self.assertEqual(1, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
+            self.assertEqual(6, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
 
+    def test_ranking_sees_prior_chat_and_personal_list_but_not_the_answer_key(self):
+        def initial_request(name):
+            messages = json.loads(self.executions[name].metrics["_diagnostic_agent_messages_json"])
+            return "\n".join(m["content"] for m in messages[:3] if m["role"] == "user")
+
+        request = initial_request("mock-rank-2")
+        self.assertIn(case("rank-1").prompt, request)
+        self.assertIn("Default quote basket:", request)
+        self.assertNotIn("Quote the complete active watchlist:", request)
+        self.assertNotIn(case("rank-2").checks.required_document, request)
+        self.assertNotIn("AURX $965B", request)
+        self.assertIn("AURX $965B", initial_request("mock-rank-3"))
+
+    def test_ranking_distinguishes_market_from_watchlist_and_close_from_live(self):
+        ranking = self.executions["mock-rank-2"]
+        web, page = json.loads(ranking.metrics["_diagnostic_tool_fixtures_json"])
+        self.assertIn(case("rank-2").checks.required_document, web["content"])
+        self.assertIn("PAVO | $172 | $860B", page["content"])
+        self.assertNotIn("PAVO", ranking.metrics["mock_watchlist"])
+        self.assertEqual(10, len(ranking.metrics["mock_watchlist"].split(",")))
+        self.assertEqual(ranking.metrics["mock_watchlist"], self.executions["mock-rank-3"].metrics["mock_watchlist"])
+        for bad in (
+            "My list: AURX $965B, ORVI $910B, FENN $730B. Elsewhere: " + ranking.answer,
+            ranking.answer.replace("AURX $965B, ORVI $910B", "ORVI $955B, AURX $890B"),
+            ranking.answer.replace("AURX $965B, ORVI $910B", "ORVI $910B, AURX $965B"),
+            ranking.answer.replace("PAVO $860B", "NARO $165B"),
+            ranking.answer.replace("965B", "965M"),
+            ranking.answer.replace("965B", "910B"),
+            "EXTR $999B, " + ranking.answer,
+            ranking.answer + " EXTR $180B",
+        ):
+            self.assertIn("answer:ranked_caps", self.failures("rank-2", answer=bad), bad)
+        no_source = {**ranking.metrics, "_diagnostic_tool_fixtures_json": "[]"}
+        self.assertIn("evidence:document", self.failures("rank-2", metrics=no_source))
+        self.assertIn("answer:ranked_caps", self.failures("rank-3", answer="AURX $965B, ORVI $910B, PAVO $860B."))
+        for good in ("1. **AURX** $965bn\n2. ORVI $910 billion\n3. FENN $0.730T",
+                     "July 9 close (USD billions)\nAURX 965\nORVI 910\nFENN 730"):
+            self.assertFalse(self.failures("rank-3", answer=good), good)
+
+    def test_pay_answers_must_be_concise_even_when_the_first_sentence_is_correct(self):
+        for name in ("pay-1", "pay-2"):
+            reply = self.executions[case(name).case_id]
+            self.assertIn("answer:max_chars", self.failures(name, answer=reply.answer + " More detail." * 30))
+
+    def test_ytd_receipt_must_match_delivered_watchlist(self):
+        request = case("ytd-1")
+        execution = self.executions[request.case_id]
         # Keep the plausible answer text. Only delivery and the typed receipt should decide.
         metrics = execution.metrics
         receipt, = json.loads(metrics[RECEIPTS_KEY])
@@ -67,6 +126,8 @@ class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
         bad = replace(execution, metrics={**metrics, RECEIPTS_KEY: json.dumps([receipt])})
         self.assertEqual("fail", evaluate_live_benchmark(request, bad).status)
 
+
+class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
     def test_simulation_compares_matching_samples_and_rejects_quality_or_timing_changes(self):
         rows = [{"case": "quotes", "sample": i, "elapsed_ms": ms, "model_calls": 1,
                  "answer": "quote", "passed": True} for i, ms in enumerate((1000, 2000, 5000))]
@@ -78,6 +139,9 @@ class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(compare_runs(old, new)[1], changed)
         self.assertTrue(compare_runs(old, {**old, "replay": {"missing": []}})[1])
         self.assertTrue(compare_runs(old, {**old, "delivery": {"status": "fail"}})[1])
+        baseline = {**old, "scripted": {"mock-rank-2": {"status": "pass"}}}
+        self.assertTrue(compare_runs(baseline, old)[1])
+        self.assertTrue(compare_runs(old, {**old, "scripted": {"mock-rank-2": {"status": "fail"}}})[1])
 
     def test_invalid_clocks_fail_before_a_call(self):
         for first, second in ((5, 4), (0, None), (None, 1), (0, 999999), (0, True)):

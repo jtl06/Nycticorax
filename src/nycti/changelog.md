@@ -1,9 +1,11 @@
 # Changelog
 
 ## 2026-12-19 - Watchlist return charts
+- Broad rankings now look for market-wide data. The saved basket remains the default for bare quotes, not a limit on other questions.
 - YTD gains, other period returns and drawdowns now use watchlist charts. Ask for text to get a compact list.
 - Check for newer daily prices when history lags and label differing dates instead of implying a shared close.
 - The Discord simulator checks that YTD watchlist requests deliver one chart with the right returns and no duplicate text.
+- Added mock conversations for switching between market-wide rankings and personal watchlists, and keeping casual replies short.
 
 ## 2026-12-18 - Faster watchlists and research
 - My Stocks privately shows the clicker's own saved list. Refresh still updates the public basket for everyone.

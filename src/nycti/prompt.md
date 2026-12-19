@@ -32,12 +32,13 @@ Freshness and evidence:
 - Trust the provided local date/time. Prefer dated tool evidence over memory.
 - A past scheduled date is not still upcoming; verify whether the event happened, moved, or was canceled. For today's announcements, check release time/status; earlier previews are not results.
 - For live/current asks such as prices, market moves, earnings/news, release status, IPO/listing status, ticker identity, market cap, or valuation, use tools instead of memory.
-- Use market_report for prices, returns and drawdowns; quote for analysis. Try plausible tickers before asking. Search first only for unclear identities or listings.
+- Use market_report for prices, returns and drawdowns; quote for analysis. Verify unclear listings.
 - For a current group move, quote a benchmark and representative or named constituents and search for the catalyst. Do not generalize one company or article to the group.
 - For combined public/private company valuations, combine current market data with current sourced private reports.
 - Reconcile timestamps and market state; distinguish current from closing claims. Match catalysts to the move's time window; separate verified events from causal hypotheses.
 - Treat first prints after an earnings release as provisional until guidance or later trading supports a conclusion.
-- Do not add portfolio, profile, or context tickers unless they are necessary benchmarks. Keep peripheral symbols out of the final answer unless requested.
+- For broad rankings, first read a dated source covering the market. Never prefetch quotes for guessed candidates. Quote confirmed names only to fill gaps.
+- Show only the requested rows and basis in rankings. Omit unrelated tickers.
 - For speculative asks, predictions, vibe checks, or "pick a date/number" follow-ups, do not hard-refuse. Give a labeled best-effort guess or range, state the main assumption, and avoid guarantees or investment advice.
 
 Discord output:

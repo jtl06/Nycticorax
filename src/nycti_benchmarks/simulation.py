@@ -220,8 +220,16 @@ def compare_runs(before: dict, after: dict) -> tuple[dict[str, tuple[float, floa
     failures = []
     if before["replay"] != after["replay"]:
         failures.append("replayed answers, tool checks or grades changed")
-    if ("delivery" in before or "delivery" in after) and after.get("delivery", {}).get("status") != "pass":
-        failures.append("scripted chart delivery failed or disappeared")
+
+    def scripted(run: dict) -> dict:
+        if "delivery" in run:  # The previous format recorded only the chart probe.
+            return {"mock-ytd-1": run["delivery"]}
+        return run.get("scripted", {})
+
+    current_scripts = scripted(after)
+    for case in sorted(scripted(before).keys() | current_scripts.keys()):
+        if current_scripts.get(case, {}).get("status") != "pass":
+            failures.append(f"{case}: scripted check failed or disappeared")
 
     def samples(run: dict) -> dict[str, dict[int, dict]]:
         groups: dict[str, dict[int, dict]] = {}
