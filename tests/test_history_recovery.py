@@ -70,8 +70,9 @@ class HistoryRecoveryTests(unittest.IsolatedAsyncioTestCase):
             clock.now.return_value = NOW
             for action, expected in (("performance", "-8.91%"), ("drawdown", "-23.33%")):
                 report = await _follow_up(bot, interaction, snapshot, action, snapshot_actions(snapshot)[action])
+                self.assertEqual(("image", action), (report.display, report.report.view))
                 for symbol in ("AAA", "BBB"):
-                    self.assertIn(f"{symbol}: {expected}", report)
+                    self.assertIn(f"{symbol}: {expected}", report.text)
 
     async def test_larger_yahoo_batches_require_bounded_daily_dates(self):
         yahoo = YahooFinanceClient(fetch_json=lambda _: self.fail("out-of-bounds request"))

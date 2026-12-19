@@ -68,7 +68,7 @@ class MarketReportArguments(ToolInput):
     )
     session: str = argument(choices=MARKET_SESSIONS, default="latest")
     view: str = argument(
-        "Default quotes. Other views calculate and render numeric basket analysis.",
+        "Default quotes. Use performance for price gains or losses over a period (e.g. YTD).",
         choices=MARKET_VIEWS, default="quotes",
     )
     period: str = argument(
@@ -80,8 +80,8 @@ class MarketReportArguments(ToolInput):
         choices=MARKET_DISPLAYS, default="image",
     )
     finish: bool = argument(
-        "True for a price-only update: send the report without another model call. False if additional "
-        "analysis/work remains.",
+        "True when the report answers the request, including returns and charts. "
+        "False only when additional work or commentary was requested.",
         required=True, default=False,
     )
 
@@ -177,7 +177,7 @@ async def market_report(runtime, payload: MarketReportArguments, context: Reques
             **({"stock_quote_symbols": ", ".join(symbols),
                 "stock_quote_success_symbol_count": report.success_count} if payload.view == "quotes" else {}),
         },
-        receipt=MarketReceipt(report, payload.display if payload.view == "quotes" else "text")
+        receipt=MarketReceipt(report, "text" if payload.view == "valuation" else payload.display)
         if report.success_count else "",
         terminal=payload.finish and bool(report.success_count),
     )
@@ -200,11 +200,11 @@ TOOLS = (
         handler=market_report, available=spec.prices, read_only=True,
         timeout_seconds=25, budget_cost_units=4,
         description=(
-            "Return a complete server-rendered quote report (image by default; text on request). Empty symbols use the "
+            "Render quotes, performance and drawdown as watchlist charts (text only on request). Empty symbols use the "
             "caller's full saved watchlist, explicit symbols select up to 40. Use latest for casual AH/overnight "
             "requests; reserve strict sessions for explicit session-only requests. Never relabel the session. "
-            "Performance, drawdown and valuation are text analyses for up to 20 symbols over at most a year. Drawdown "
-            "uses the range high, not ATH. Rank valuation only within the basket and currency, not globally. For "
+            "Analysis views support up to 20 symbols over at most a year. Drawdown uses the range high, not ATH. "
+            "Valuation is a text ranking only within the basket and currency, not globally. For "
             "interpretation use quote and research. Reports include unavailable rows and render automatically; add "
             "only requested analysis, not duplicate rows."
         ),

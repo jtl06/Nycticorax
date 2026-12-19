@@ -7,8 +7,8 @@ import random
 from PIL import Image, ImageDraw
 
 from nycti.chat.contracts import render_reply_text
-from nycti.market_models import MarketReport
-from nycti.market_reports import DISPLAY_SESSIONS, MarketReceipt
+from nycti.market_models import MarketAnalysis, MarketReport
+from nycti.market_reports import DISPLAY_SESSIONS, MarketReceipt, analysis_heading, display_price
 from nycti.table_images import TableImage, TableImageExtraction, encode_png, load_font
 
 IMAGE_PREFIX = "nycti-watchlist-"
@@ -63,32 +63,71 @@ def change_color(percent: float | None) -> tuple[int, int, int]:
     return red, green, blue
 
 
-def _money(value: float | None, currency: str) -> str:
-    if value is None:
-        return "N/A"
-    amount = f"{value:,.2f}" if abs(value) < 1e12 else f"{value:.4g}"
-    return f"${amount}" if currency == "USD" else f"{currency} {amount}".strip()
-
-
 def _draw_text(
     draw: ImageDraw.ImageDraw, text: str, x: int, y: int, width: int, *,
-    bold: bool = False, color: tuple[int, int, int] = TEXT, size: int = 23,
+    bold: bool = False, color: tuple[int, int, int] = TEXT, size: int = 23, right_align: bool = False,
 ) -> None:
     # Fit long tickers, currencies and large prices without changing grid tracks.
     font = load_font(size=size, bold=bold)
     while draw.textbbox((0, 0), text, font=font)[2] > width and size > 6:
         size -= 1
         font = load_font(size=size, bold=bold)
+    if right_align:
+        x += width - round(draw.textbbox((0, 0), text, font=font)[2])
     draw.text((x, y), text, font=font, fill=color)
 
 
-def render_market_report_images(report: MarketReport, *, index: int = 1) -> list[TableImage]:
+def render_market_report_images(report: MarketReport | MarketAnalysis, *, index: int = 1) -> list[TableImage]:
     if not report.rows or len(report.rows) > MAX_REPORT_ROWS:
         raise ValueError("A watchlist image requires 1-40 rows")
+    if isinstance(report, MarketAnalysis):
+        if report.view not in {"performance", "drawdown"} or len(report.rows) > ROWS_PER_IMAGE:
+            raise ValueError("Only single-page performance and drawdown charts are supported")
+        return [_render_history(report, filename=f"{IMAGE_PREFIX}{index}-1.png")]
     return [
         _render_page(report, offset, filename=f"{IMAGE_PREFIX}{index}-{page}.png")
         for page, offset in enumerate(range(0, len(report.rows), ROWS_PER_IMAGE), 1)
     ]
+
+
+def _render_history(report: MarketAnalysis, *, filename: str) -> TableImage:
+    """History is bounded to one page. Only returns, not price levels, carry heat."""
+    performance = report.view == "performance"
+    title, window = analysis_heading(report)
+    row_height = 50 if window and performance else ROW_HEIGHT
+    height = TOP + len(report.rows) * row_height + 16
+    image = Image.new("RGB", (WIDTH, height), BACKGROUND)
+    draw = ImageDraw.Draw(image)
+    _draw_text(draw, "Watchlist: " + title, 24, 18, WIDTH - 48, size=28, bold=True)
+    basis = "Excludes dividends" if performance else "Latest price vs range high"
+    _draw_text(draw, f"{window or 'Dates shown per ticker'}  |  {basis}", 24, 55, WIDTH - 48, size=16, color=MUTED)
+    columns = (20, 130, 318, 506, 700)
+    labels = ("Ticker", "Start close" if performance else "Range high", "Latest", "Return" if performance else "Drawdown")
+    for i, label in enumerate(labels):
+        _draw_text(draw, label, columns[i] + 4, 82, columns[i + 1] - columns[i] - 22,
+                   size=16, color=MUTED, bold=True, right_align=i > 0)
+    for i, row in enumerate(report.rows):
+        y = TOP + i * row_height
+        center = y + (row_height - 30) // 2
+        _draw_text(draw, row.symbol, 24, center, 100, bold=True)
+        bottom = y + row_height - 3
+        draw.rectangle((columns[3], y, columns[4] - 4, bottom), fill=change_color(row.percent))
+        if row.percent is None:
+            draw.rectangle((columns[1], y, columns[3] - 4, bottom), fill=NEUTRAL)
+            _draw_text(draw, "History unavailable", columns[1] + 14, center + 2, 340, size=18, color=MUTED)
+        else:
+            for col, amount, day in ((1, row.reference_price, row.reference_date or row.start_date),
+                                     (2, row.price, row.end_date)):
+                draw.rectangle((columns[col], y, columns[col + 1] - 4, bottom), fill=NEUTRAL)
+                x, width = columns[col] + 4, columns[col + 1] - columns[col] - 22
+                show_date = not window or (not performance and col == 1)
+                _draw_text(draw, display_price(amount, row.currency), x, y + 5 if show_date else center,
+                           width, right_align=True)
+                if show_date:
+                    _draw_text(draw, day, x, y + 35, width, size=15, color=MUTED, right_align=True)
+        change = f"{row.percent:+.2f}%" if row.percent is not None else "N/A"
+        _draw_text(draw, change, columns[3] + 4, center, columns[4] - columns[3] - 22, bold=True, right_align=True)
+    return encode_png(image, filename)
 
 
 def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableImage:
@@ -124,18 +163,18 @@ def _render_page(report: MarketReport, offset: int, *, filename: str) -> TableIm
         ):
             left, right = COLUMNS[column], COLUMNS[column + 1]
             draw.rectangle((left, y, right - 4, y + ROW_HEIGHT - 3), fill=change_color(percent if price is not None else None))
-            _draw_text(draw, _money(price, row.currency), left + 10, y + 6, 148, size=23)
+            _draw_text(draw, display_price(price, row.currency), left + 10, y + 6, 148, size=23)
             change = f"{percent:+.2f}%" if price is not None and percent is not None else "N/A"
             _draw_text(draw, change, right - 110, y + 8, 98, size=21, bold=True)
             label = "vs prev close" if column == 1 else (
-                f"{session.replace(' market', '')} vs close {_money(regular_price, row.currency)}" if price is not None else "unavailable")
+                f"{session.replace(' market', '')} vs close {display_price(regular_price, row.currency)}" if price is not None else "unavailable")
             _draw_text(draw, label, left + 10, y + 37, right - left - 22, size=14, color=MUTED)
         if compare:
             left, delta = COLUMNS[-1], row.since_check
             draw.rectangle((left, y, width - 24, y + ROW_HEIGHT - 3), fill=change_color(delta))
             _draw_text(draw, f"{delta:+.2f}%" if delta is not None else "N/A", left + 10, y + 7, 142, bold=True)
             if delta is not None:
-                _draw_text(draw, f"vs {_money(row.prior_price, row.currency)}", left + 10, y + 37, 142, size=14, color=MUTED)
+                _draw_text(draw, f"vs {display_price(row.prior_price, row.currency)}", left + 10, y + 37, 142, size=14, color=MUTED)
         moves = [value for value in (regular_percent, extended_percent) if value is not None and math.isfinite(value)]
         sticker = extreme_move_sticker(max(moves, key=abs) if moves else None)
         if sticker is not None:
@@ -154,7 +193,7 @@ def render_receipt_images(answer: str, receipts: tuple[str | MarketReceipt, ...]
     images: list[TableImage] = []
     for receipt in receipts:
         if (isinstance(receipt, MarketReceipt) and receipt.display == "image"
-                and isinstance(receipt.report, MarketReport)
+                and receipt.report.view != "valuation"
                 and len(images) + math.ceil(len(receipt.report.rows) / ROWS_PER_IMAGE) <= MAX_IMAGES):
             images.extend(render_market_report_images(receipt.report, index=len(images) + 1))
         else:

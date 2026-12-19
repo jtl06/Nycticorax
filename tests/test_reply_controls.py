@@ -90,27 +90,24 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             await button.callback(self.interaction)
             self.assertEqual(99, self.runner.await_args.kwargs["scope"].user_id)
             args = json.loads(self.runner.await_args.args[0][0].arguments)
+            self.assertEqual("image", args["display"])
             self.assertEqual(args["symbols"], [] if action == "my_stocks" else ["AMD", "MU"])
             self.assertEqual(args["session"], "overnight" if action == "refresh" else "latest")
             self.assertEqual(args["view"], "quotes" if action in {"refresh", "my_stocks"} else action)
             if action == "refresh":
                 self.interaction.followup.send.assert_not_awaited()
-                self.assertEqual("image", args["display"])
                 sent = self.interaction.message.reply.await_args
                 self.assertIsNone(sent.args[0])
                 self.assertEqual(1, len(sent.kwargs["files"]))
                 self.assertFalse(sent.kwargs["mention_author"])
                 self.assertEqual(["Refresh", "My Stocks", "Performance", "Drawdown", "Why?"],
                                  [button.label for button in sent.kwargs["view"].children])
-            elif action == "my_stocks":
+            else:
                 self.interaction.response.defer.assert_awaited_with(ephemeral=True, thinking=True)
                 private = self.interaction.followup.send.await_args
                 self.assertTrue(private.kwargs["ephemeral"])
                 self.assertEqual(1, len(private.kwargs["files"]))
                 self.interaction.message.reply.assert_awaited_once()
-            else:
-                self.assertTrue(self.interaction.followup.send.await_args.kwargs["ephemeral"])
-                self.assertIn("AMD", self.interaction.followup.send.await_args.args[0])
         self.bot.agent.respond.assert_not_awaited()
         self.assertFalse(self.bot._active_requests.has_active((2, 4)))
         refresh = view.children[0]
@@ -176,7 +173,8 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
             error = await _dispatch(self.bot, self.interaction, "performance")
         self.assertIn("price history", error)
         self.assertNotIn("private", error)
-        self.assertIn("AMD: $101.00", await _dispatch(self.bot, self.interaction, "performance"))
+        report = await _dispatch(self.bot, self.interaction, "performance")
+        self.assertIn("AMD: $101.00", report.text)
 
     async def test_public_refresh_chain_uses_each_clicked_receipt_and_no_original_private_data(self):
         self.metrics[RECEIPTS_KEY] = json.dumps([{

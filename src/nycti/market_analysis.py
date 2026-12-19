@@ -1,8 +1,10 @@
 """Bounded, numeric basket analysis over typed provider data; never renders tool evidence."""
 from __future__ import annotations
 
+import asyncio
 import calendar
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from functools import partial
 import math
 from zoneinfo import ZoneInfo
 
@@ -13,6 +15,7 @@ from nycti.market_models import AnalysisRow, MarketAnalysis, finite_number
 PERIODS = ("1w", "1mo", "3mo", "6mo", "ytd", "1y")
 ANALYSIS_MAX_SYMBOLS = 20
 ANALYSIS_TIMEOUT_SECONDS = 20.0
+HISTORY_REFRESH_SECONDS = 2.0
 
 
 def period_start(today: date, period: str) -> date:
@@ -70,10 +73,15 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
     if not 1 <= len(symbols) <= ANALYSIS_MAX_SYMBOLS:
         raise ValueError("Analysis supports 1-20 symbols")
     now = now or datetime.now(timezone.utc)
-    today = now.astimezone(ZoneInfo("America/New_York")).date()
+    local = now.astimezone(ZoneInfo("America/New_York"))
+    today = local.date()
     start = period_start(today, period)
+    # This is only a hint to check the other feed, never a date assigned to a price.
+    expected = today - timedelta(days=int(local.time() < time(9, 30)))
+    expected -= timedelta(days=max(0, expected.weekday() - 4))
+    lagging: dict[str, AnalysisRow] = {}
 
-    async def one(symbol: str, feed_timeout: float) -> AnalysisRow:
+    async def one(symbol: str, feed_timeout: float, *, history_client=primary) -> AnalysisRow:
         if view == "valuation":
             inputs = await fetch_quote_inputs(symbol, primary=None, yahoo=yahoo, timeout=feed_timeout)
             snapshot = inputs.yahoo
@@ -85,13 +93,33 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
                     source="Yahoo")
             return AnalysisRow(symbol, unavailable="no recent market cap")
         result = await fetch_price_history(
-            symbol, primary=primary, yahoo=yahoo, mode="recent", interval="1day", outputsize=400, feed_timeout=feed_timeout,
+            symbol, primary=history_client, yahoo=yahoo, mode="recent", interval="1day", outputsize=400, feed_timeout=feed_timeout,
             start_date=(start - timedelta(days=10)).isoformat(), end_date=today.isoformat(),
         )
-        if result.series is not None:
-            return analyze_series(symbol, result.series, view=view, start=start, end=today)
-        return AnalysisRow(symbol, unavailable="history unavailable")
+        if result.series is None:
+            return AnalysisRow(symbol, unavailable="history unavailable")
+        row = analyze_series(symbol, result.series, view=view, start=start, end=today)
+        if result.provider == "twelvedata" and row.end_date < expected.isoformat():
+            lagging[symbol] = row  # Includes a series missing the comparison close.
+        return row
 
+    deadline = asyncio.get_running_loop().time() + ANALYSIS_TIMEOUT_SECONDS
     rows = await market_batch(symbols, one, concurrency=3, timeout=ANALYSIS_TIMEOUT_SECONDS,
                               unavailable=lambda symbol, reason: AnalysisRow(symbol, unavailable=reason))
+    # Optional refreshes never take a slot from a first read. Replace a whole
+    # series, not just its last price: feeds can have different adjustment bases.
+    remaining = deadline - asyncio.get_running_loop().time()
+    if lagging and remaining > 0 and callable(getattr(yahoo, "get_price_history", None)):
+        alternates = await market_batch(
+            lagging, partial(one, history_client=None), concurrency=3, timeout=min(remaining, HISTORY_REFRESH_SECONDS),
+            unavailable=lambda symbol, reason: lagging[symbol],
+        )
+        newer = {}
+        for candidate in alternates:
+            prior = lagging[candidate.symbol]
+            if prior.currency not in ("", "currency unknown", candidate.currency):
+                continue
+            if candidate.percent is not None and candidate.end_date > prior.end_date:
+                newer[candidate.symbol] = candidate
+        rows = tuple(newer.get(row.symbol, row) for row in rows)
     return MarketAnalysis(rows, view, period)

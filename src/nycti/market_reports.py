@@ -1,10 +1,30 @@
 """Render the same recorded market values for chat or source-rich model evidence."""
 from dataclasses import dataclass, replace
+from datetime import date
 from functools import cached_property
 
 from nycti.market_models import SESSION_LABELS, MarketAnalysis, MarketReport, QuoteRow, finite_number
 
 DISPLAY_SESSIONS = {"after-hours": "AH", "overnight": "overnight market", "last regular": "close"}
+
+
+def display_price(value: float | None, currency: str) -> str:
+    if value is None:
+        return "N/A"
+    amount = f"{value:,.2f}" if abs(value) < 1e12 else f"{value:.4g}"
+    return f"${amount}" if currency == "USD" else f"{currency} {amount}".strip()
+
+
+def analysis_heading(report: MarketAnalysis) -> tuple[str, str]:
+    """Share dates only when every available row covers the same interval."""
+    period = report.period.upper().replace("MO", "M")
+    title = f"{period} price returns" if report.view == "performance" else f"{period} drawdown"
+    windows = {(r.start_date, r.end_date) for r in report.rows if r.percent is not None}
+    if len(windows) == 1:
+        start, end = windows.pop()
+        if start and end:
+            return title, " to ".join(date.fromisoformat(day).strftime("%b %d, %Y") for day in (start, end))
+    return title, ""
 
 
 @dataclass(frozen=True)
@@ -86,15 +106,21 @@ def _render_analysis(report: MarketAnalysis, *, include_timestamps: bool = False
             debug = f" | {row.timestamp} ({row.source})" if include_timestamps else ""
             lines.append(f"- {row.symbol}: {row.currency} {row.market_cap / scale:,.2f}{unit}{debug}")
         return "\n".join(lines)
-    label = "Price returns" if report.view == "performance" else "Close vs range high"
-    lines = [f"{label} ({report.period}; daily candles, not total returns):"]
+    title, window = analysis_heading(report)
+    basis = "Excludes dividends" if report.view == "performance" else "From range high"
+    lines = [" | ".join(part for part in (title, window, basis) if part) + ":"]
     for row in report.rows:
         if row.percent is None:
-            lines.append(f"- {row.symbol}: unavailable ({row.unavailable}).")
+            reason = f" ({row.unavailable})" if include_timestamps else ""
+            lines.append(f"- {row.symbol}: unavailable{reason}.")
             continue
-        basis = "close" if report.view == "performance" else "range high"
-        peak_date = f" ({row.reference_date})" if report.view == "drawdown" else ""
-        lines.append(f"- {row.symbol}: {row.percent:+.2f}% | {row.currency} {row.price:,.2f} "
-                     f"vs {basis} {row.reference_price:,.2f}{peak_date} | {row.start_date} to {row.end_date}"
-                     f" | {row.adjustment}" + (f" ({row.source})" if include_timestamps else ""))
+        reference = display_price(row.reference_price, row.currency)
+        latest = display_price(row.price, row.currency)
+        if not window or report.view == "drawdown":
+            reference += f" ({row.reference_date or row.start_date})"
+        if not window:
+            latest += f" ({row.end_date})"
+        detail = (f" | {row.start_date} to {row.end_date} | {row.adjustment} ({row.source})"
+                  if include_timestamps else "")
+        lines.append(f"- {row.symbol}: {row.percent:+.2f}% | {reference} to {latest}{detail}")
     return "\n".join(lines)

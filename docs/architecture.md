@@ -55,6 +55,9 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
   feeds still participate in quote research. Cancelling an async wait does not
   undo an HTTP request. Twelve Data keeps its slot until the in-flight thread
   finishes so a late quota error still pauses subsequent quotes and history.
+- Performance and drawdown charts keep each ticker's prices on one history
+  series. Lagging primary rows get up to two seconds within the batch deadline
+  for a newer complete series. When coverage differs, the chart labels row dates.
 - Web reads share matching queries and filters for one request. A fully repeated
   batch pauses web for one model turn outside deep mode. Other tools remain eligible.
 - Older chat reads have an eight-second limit. Short summaries go to the caller

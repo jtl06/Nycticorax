@@ -120,6 +120,46 @@ class MarketAnalysisTests(unittest.IsolatedAsyncioTestCase):
             "AAA", interval="1day", outputsize=400, start_date="2026-10-03", end_date="2026-11-13")
         yahoo.get_price_history.assert_not_awaited()
 
+    async def test_history_freshness_checks_only_lagging_rows_and_never_splices_feeds(self):
+        def history(symbol, **kwargs):
+            original = series(symbol=symbol)
+            if symbol == "CURRENT":
+                return original
+            last, *rest = original.values
+            return replace(original, values=[replace(last, datetime="2026-11-12"), *rest])
+
+        cancelled = asyncio.Event()
+
+        async def alternate(symbol, **kwargs):
+            if symbol == "SLOW":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            if symbol == "GAP":
+                return series(symbol=symbol, values=series().values[:2])  # Missing the starting close.
+            return series(symbol=symbol, provider="Yahoo Finance", currency="EUR" if symbol == "FX" else "USD", values=[
+                TwelveDataTimeSeriesPoint("2026-10-13", close=50, high=55),
+                TwelveDataTimeSeriesPoint("2026-11-13", close=60, high=65),
+            ])
+
+        primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=history))
+        yahoo = SimpleNamespace(get_price_history=AsyncMock(side_effect=alternate))
+        with patch("nycti.market_analysis.HISTORY_REFRESH_SECONDS", 0.05):
+            report = await build_market_analysis(("OLD", "CURRENT", "GAP", "FX", "SLOW"), view="performance",
+                                                 period="1mo", primary=primary, yahoo=yahoo, now=NOW)
+        self.assertCountEqual(["OLD", "GAP", "FX", "SLOW"], [c.args[0] for c in yahoo.get_price_history.await_args_list])
+        self.assertTrue(cancelled.is_set())
+        updated, current, gap, fx, slow = report.rows
+        self.assertEqual((50, 60, "Yahoo Finance"), (updated.reference_price, updated.price, updated.source))
+        self.assertAlmostEqual(20, updated.percent)
+        self.assertEqual("2026-11-13", current.end_date)
+        for retained in (gap, fx, slow):
+            self.assertEqual(("2026-11-12", 90), (retained.end_date, retained.price))
+        text = render_market_report(report)
+        self.assertIn("2026-11-13", text)
+        self.assertIn("2026-11-12", text)
+
     async def test_typed_history_recovery_carries_errors_without_rendering(self):
         primary = SimpleNamespace(get_price_history=AsyncMock(side_effect=TwelveDataRateLimitError("quota")))
         recovered = await fetch_price_history(

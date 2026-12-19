@@ -14,7 +14,7 @@ from nycti.market_report_images import (
     extreme_move_sticker,
 )
 from nycti.market_data import select_quote_row
-from nycti.market_models import MarketReport, QuoteRow
+from nycti.market_models import AnalysisRow, MarketAnalysis, MarketReport, QuoteRow
 from nycti.market_reports import MarketReceipt, render_market_report
 from nycti.yahoo.models import YahooMarketSnapshot
 from nycti.context_assembly import ContextAssemblyInput, collect_image_refs
@@ -34,6 +34,40 @@ def receipts(report, display="image"):
 
 
 class MarketReportImageTests(unittest.TestCase):
+    def test_return_charts_show_the_actual_prices_dates_and_unclipped_moves(self):
+        from PIL import ImageDraw
+
+        original = ImageDraw.ImageDraw.text
+        labels = []
+
+        def record(draw, position, text, **kwargs):
+            labels.append(text)
+            return original(draw, position, text, **kwargs)
+
+        first = AnalysisRow("AAA", "USD", 315, 215, 100, "2025-12-31", "2026-12-18")
+        second = replace(first, symbol="BBB", price=90, percent=-10, end_date="2026-12-17")
+        report = MarketAnalysis((first, second, AnalysisRow("NEW", unavailable="no anchor")), "performance", "ytd")
+        with patch.object(ImageDraw.ImageDraw, "text", record):
+            result = render_receipt_images("Commentary.", receipts(report))
+        self.assertEqual("Commentary.", result.text)
+        self.assertTrue({"Watchlist: YTD price returns", "$100.00", "$315.00", "+215.00%", "-10.00%",
+                         "2026-12-17", "2026-12-18", "N/A"}.issubset(labels))
+        with Image.open(BytesIO(result.images[0].data)) as image:
+            self.assertEqual([GREEN, change_color(-10), NEUTRAL],
+                             [image.getpixel((WIDTH - 30, TOP + i * ROW_HEIGHT + 2)) for i in range(3)])
+
+        high = replace(second, reference_date="2026-03-10")
+        drawdown = MarketAnalysis((high,), "drawdown", "ytd")
+        labels.clear()
+        with patch.object(ImageDraw.ImageDraw, "text", record):
+            render_receipt_images("", receipts(drawdown))
+        self.assertTrue({"Range high", "2026-03-10", "Drawdown"}.issubset(labels))
+        self.assertNotIn("AH / Overnight / Pre", labels)
+        valuation = MarketAnalysis((AnalysisRow("AAA", "USD", market_cap=5e9),), "valuation", "1mo")
+        result = render_receipt_images("", receipts(valuation))
+        self.assertFalse(result.images)
+        self.assertIn("USD 5.00B", result.text)
+
     def test_refresh_separates_comparable_moves_from_daily_and_extended_changes(self):
         receipt = MarketReceipt(sample_report(), "image")
         previous = {"rows": [

@@ -85,7 +85,7 @@ def _actions(
             "session": report.get("requested_session") if action == "refresh" else "latest",
             "view": report.get("view", "quotes") if action == "refresh" else action,
             "period": report.get("period") or "1mo", "finish": True,
-            "display": report.get("display", "image") if action == "refresh" else "text",
+            "display": report.get("display", "image") if action == "refresh" else "image",
         }
         parsed = MarketReportArguments.from_payload(payload)
         if parsed and parsed.symbols:
@@ -247,12 +247,10 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
             LOGGER.warning("Market follow-up unavailable action=%s status=%s latency_ms=%s",
                            action, outcome.result.status, outcome.latency_ms)
             return None
-        if action == "my_stocks":
-            return receipt
         if action == "refresh":
             previous, = _reports(snapshot.metrics) or [{}]
             return receipt.compared_to(previous)
-        return receipt.text
+        return receipt
 
     prompt = snapshot.prompt
     context, images, labels = [], [], []

@@ -176,13 +176,58 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result.terminal)
             self.assertEqual(1, result.metrics["market_report_success_count"])
             self.assertEqual(view, result.receipt.report.view)
-            self.assertEqual("text", result.receipt.display)
+            self.assertEqual("image", result.receipt.display)
             self.assertAlmostEqual(percent, result.receipt.report.rows[0].percent)
             self.assertIsNone(result.receipt.report.rows[1].percent)
             self.assertIn("FAIL: unavailable", result.direct_reply)
             self.assertNotIn("all-time", result.direct_reply)
         self.assertEqual(4, alternate.await_count)
         self.assertEqual(4, self.quotes.get_price_history.await_count)
+
+    async def test_ytd_watchlist_delivers_one_chart_and_keeps_period_for_refresh(self):
+        from nycti.discord.reply_controls import reply_actions
+        from nycti.discord.reply_delivery import _render_reply
+        from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint as Bar
+
+        await self.call("watchlist", {"action": "replace", "symbols": ["NEW", "AAA"]})
+
+        async def history(symbol, **options):
+            bars = [Bar("2026-10-05", close=122)]
+            if symbol == "AAA":
+                bars.append(Bar("2025-12-31", close=100))
+            return TwelveDataTimeSeries(symbol, None, None, None, "USD", "1day", bars)
+
+        self.quotes.get_price_history = history
+        args = {"symbols": [], "view": "performance", "period": "ytd", "finish": True}
+        scope = RequestScope(user_id=1, guild_id=9, channel_id=10, as_of=NOW)
+        model = ScriptedModel(chat_turn("", LLMToolCall("ytd", "market_report", json.dumps(args))))
+        chat = ChatOrchestrator(settings=self.settings, llm_client=model, tool_runner=ToolRunner(self.executor))
+        reply, _ = await chat.run(Conversation(chat_model="fixture", messages=[], scope=scope,
+                                               request_text="YTD gains for watchlist"))
+        self.assertEqual(1, len(model.calls))
+        report, = reply.reports
+        self.assertEqual(("AAA", "NEW"), report.symbols)
+        self.assertEqual("image", report.display)
+        self.assertFalse(self.quotes.calls)
+        body, images = await _render_reply(reply.answer, reply.receipts, can_attach=True)
+        self.assertEqual("", body)
+        self.assertEqual(1, len(images))
+        self.assertTrue(images[0].filename.startswith("nycti-watchlist-"))
+        actions = reply_actions(reply)
+        for name in ("refresh", "performance", "drawdown"):
+            payload = json.loads(actions[name])
+            self.assertEqual(("image", "ytd", ["AAA", "NEW"]),
+                             (payload["display"], payload["period"], payload["symbols"]))
+        self.assertEqual("performance", json.loads(actions["refresh"])["view"])
+        text, files = await _render_reply(reply.answer, reply.receipts, can_attach=False)
+        self.assertFalse(files)
+        self.assertIn("AAA: +22.00%", text)
+        self.assertIn("NEW: unavailable", text)
+        self.assertNotIn("split-adjusted", text)
+        explicit = await self.executor.execute(
+            tool_name="market_report", arguments=json.dumps(dict(args, display="text")), scope=scope)
+        self.assertIn("split-adjusted", explicit.content)
+        self.assertEqual((text, []), await _render_reply("", (explicit.receipt,), can_attach=True))
 
     async def test_real_report_receipt_roundtrip_scopes_public_context_and_fetches_again(self):
         from datetime import timedelta
