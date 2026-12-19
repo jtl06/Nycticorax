@@ -1,0 +1,76 @@
+{
+  "cap_micro_usd": 2000000,
+  "charged_including_holds_micro_usd": 1328728,
+  "ledger_calls": 19,
+  "profile": "fable-low-standard",
+  "batches": [
+    {
+      "id": "b79b992da4cd4a2886d0e083e766066d",
+      "traces": "scope-traces.md",
+      "sha256": "64667e39e937f4ff0c7ddce263298db0fbf811c2d2024e3cfe57ec7912c9322f",
+      "passed": 5,
+      "turns": 5,
+      "model_calls": 7,
+      "tokens_in": 56393,
+      "tokens_out": 1280,
+      "cost_micro_usd": 502344,
+      "tools": {
+        "market_report": 1,
+        "web": 1,
+        "quote": 2,
+        "url_extract": 1
+      },
+      "ranking_tool_sequence": [
+        "web",
+        "quote",
+        "quote",
+        "url_extract"
+      ]
+    },
+    {
+      "id": "6a89510faa4e4630bc4852518cb97f2b",
+      "traces": "rank-retest-traces.md",
+      "sha256": "8d3158798d3cdb3d628dbe01c03c13cafaf861b93c3b9571243452790cd39c7e",
+      "passed": 2,
+      "turns": 3,
+      "model_calls": 5,
+      "tokens_in": 39806,
+      "tokens_out": 872,
+      "cost_micro_usd": 353328,
+      "tools": {
+        "market_report": 1,
+        "web": 1,
+        "url_extract": 1
+      },
+      "ranking_tool_sequence": [
+        "web",
+        "url_extract"
+      ]
+    },
+    {
+      "id": "ed1feba3020f4f828fb4685c042370b5",
+      "traces": "scope-retest-traces.md",
+      "sha256": "87f1fc82c432b5bf7a65668d19f627a99ba78bae9505e3516404f169ef32ecd6",
+      "passed": 5,
+      "turns": 5,
+      "model_calls": 7,
+      "tokens_in": 53547,
+      "tokens_out": 1117,
+      "cost_micro_usd": 473056,
+      "tools": {
+        "market_report": 1,
+        "web": 1,
+        "url_extract": 1
+      },
+      "ranking_tool_sequence": [
+        "web",
+        "url_extract"
+      ]
+    }
+  ],
+  "accounted_micro_usd": 1328728,
+  "rates_usd_per_million_tokens": {
+    "input": 8,
+    "output": 40
+  }
+}
