@@ -56,6 +56,7 @@ class LiveBenchmarkChecks:
     metric_max: Mapping[str, float] = field(default_factory=dict)
     metric_equals: Mapping[str, int | str] = field(default_factory=dict)
     report_prices: Mapping[str, float | None] = field(default_factory=dict)
+    report_returns: Mapping[str, float | None] = field(default_factory=dict)
     required_document: str = ""
     grounding_required: bool = False
     image_delivery_required: bool = False
@@ -158,6 +159,7 @@ class LiveBenchmarkExecution:
     successful_tools: tuple[str, ...] | None = None
     error: str = ""
     channel_content: str | None = None  # Images have no text fallback in subsequent Discord turns.
+    chart_pngs: tuple[bytes, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def resolved_called_tools(self) -> tuple[str, ...]:

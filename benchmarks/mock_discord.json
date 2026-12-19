@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -319,6 +319,31 @@
       "discord": {"requester":"Ash"},
       "prompt": "one example in five words?",
       "checks": {"answer_regex":["video|render|simulat|predict|train|AI|model|matrix|learning|editing|weather|image|animation|protein|comput|data|inference|medical|mining|visual"],"max_tool_calls":0,"max_answer_chars":65}
+    },
+    {
+      "id": "mock-ytd-1",
+      "mode": "fixtures",
+      "scenario_id": "ytd",
+      "scenario_turn": 1,
+      "scenario_minute": 0,
+      "discord": {"requester": "Pax"},
+      "context": {"market_watchlist": "MU,TLT,SPCX,AMD,DIA,QQQ,GOOG,IWM,INTC,NVDA,SOXX,SPY,MSFT"},
+      "prompt": "YTD gains for watchlist",
+      "checks": {
+        "required_tools": ["market_report"],
+        "max_tool_calls": 1,
+        "metric_equals": {
+          "benchmark_chart_count": 1,
+          "benchmark_attachment_count": 1,
+          "benchmark_chart_caption_chars": 0,
+          "benchmark_chart_period": "ytd"
+        },
+        "report_returns": {
+          "AMD": 40.69, "DIA": -3.21, "GOOG": 27.72, "INTC": -50.02, "IWM": 4.34,
+          "MSFT": 20.19, "MU": 200.62, "NVDA": -13.74, "QQQ": 9.10, "SOXX": 10.64,
+          "SPCX": null, "SPY": 4.23, "TLT": -1.60
+        }
+      }
     },
     {
       "id": "mock-charts-1",

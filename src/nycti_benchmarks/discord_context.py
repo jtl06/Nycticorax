@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Collection
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -35,7 +34,8 @@ from nycti_benchmarks.mock_discord import MockGuild, MockGuildRequest
 from nycti_benchmarks.suite import load_live_benchmark_image_data_uri, run_live_benchmark_suite
 from nycti.timing import elapsed_ms
 from nycti.message_context import MessageContextCollector
-from nycti.market_report_images import render_receipt_images
+from nycti.discord.reply_delivery import _render_reply
+from nycti.market_report_images import IMAGE_PREFIX
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,13 +163,20 @@ async def execute_benchmark_case(
         combined_metrics["mock_watchlist"] = ",".join(symbols)
     combined_metrics["context_fetch_ms"] = timings.get("ctx_discord_ms", 0)
     channel_content = None
+    charts: tuple[bytes, ...] = ()
     if case.scenario_id and any(receipt.display == "image" for receipt in reply.reports):
-        rendered = await asyncio.to_thread(render_receipt_images, reply.answer, reply.receipts)
-        if rendered.images:
-            combined_metrics["benchmark_chart_count"] = len(rendered.images)
-            channel_content = rendered.text or f"[{len(rendered.images)} attachment(s)]"
+        # Use the actual Discord delivery decision, including its text fallback.
+        caption, images = await _render_reply(reply.answer, reply.receipts, can_attach=True)
+        charts = tuple(image.data for image in images if image.filename.startswith(IMAGE_PREFIX))
+        combined_metrics["benchmark_chart_count"] = len(charts)
+        combined_metrics["benchmark_attachment_count"] = len(images)
+        combined_metrics["benchmark_chart_caption_chars"] = len(caption.strip())
+        if charts and len(reply.reports) == 1:
+            combined_metrics["benchmark_chart_period"] = reply.reports[0].report.period
+        channel_content = caption or f"[{len(images)} attachment(s)]"
     combined_metrics["end_to_end_ms"] = elapsed_ms(case_started_at)
-    return LiveBenchmarkExecution(answer=reply.text, metrics=combined_metrics, channel_content=channel_content)
+    return LiveBenchmarkExecution(answer=reply.text, metrics=combined_metrics, channel_content=channel_content,
+                                  chart_pngs=charts if guild else ())
 
 
 async def build_live_benchmark_message_context(

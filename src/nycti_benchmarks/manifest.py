@@ -45,7 +45,7 @@ _REGEX_CHECK_KEYS = ("answer_regex", "forbidden_answer_regex")
 _BOOL_CHECK_KEYS = ("grounding_required", "image_delivery_required")
 _CHECK_KEYS = {
     *_TOOL_CHECK_KEYS, *_REGEX_CHECK_KEYS, *_BOOL_CHECK_KEYS, "answer_regex_groups", "required_document",
-    "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls", "report_prices",
+    "metric_min", "metric_max", "metric_equals", "max_answer_chars", "max_tool_calls", "report_prices", "report_returns",
 }
 _MODE_DEFAULT_KEYS = {"fixtures", "canaries"}
 # Mode defaults may set only SLO metric maps, merged key-wise beneath each case's own values.
@@ -332,12 +332,17 @@ def _parse_checks(value: object, *, case_id: str) -> LiveBenchmarkChecks:
     if overlap:
         raise ValueError(f"{label} both requires and forbids tools: {sorted(overlap)}")
     values.update({key: optional_bool(raw, key, label) for key in _BOOL_CHECK_KEYS})
-    if "report_prices" in raw:
-        prices = raw["report_prices"]
-        if (not isinstance(prices, dict) or not prices or normalized_symbols(list(prices)) != tuple(prices)
-                or any(p is not None and (not finite_number(p) or p <= 0) for p in prices.values())):
-            raise ValueError(f"{label} report_prices must map uppercase symbols to positive prices or null")
-        values["report_prices"] = prices
+    if "report_prices" in raw and "report_returns" in raw:
+        raise ValueError(f"{label} cannot require both a quote and a return receipt")
+    for key in ("report_prices", "report_returns"):
+        if key not in raw:
+            continue
+        rows = raw[key]
+        if (not isinstance(rows, dict) or not rows or normalized_symbols(list(rows)) != tuple(rows)
+                or any(n is not None and (not finite_number(n) or (key == "report_prices" and n <= 0))
+                       for n in rows.values())):
+            raise ValueError(f"{label} {key} must map uppercase symbols to valid numbers or null")
+        values[key] = rows
     if "required_document" in raw:
         values["required_document"] = _required_string(raw, "required_document", label)
     values.update({key: parse_regex_list(raw, key, case_id=case_id) for key in _REGEX_CHECK_KEYS})

@@ -6,13 +6,15 @@ import asyncio
 import json
 from pathlib import Path
 import socket
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from nycti.agent import Agent
 from nycti.chat.contracts import EvidenceMode
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.llm.tool_calls import LLMToolCall
+from nycti_benchmarks.contracts import LiveBenchmarkSuiteResult
 from nycti_benchmarks.discord_context import run_agent_suite
 from nycti_benchmarks.review import _read, rescore
 from nycti_benchmarks.simulation import compare_runs, offline_settings, timed_probes, turn
@@ -73,16 +75,29 @@ class RecordedDecisions:
         self.tool = self.step = 0
 
 
-async def replay(path: Path) -> list[dict]:
-    expected = rescore(path, MANIFEST)["rows"]
-    model = RecordedDecisions(_read(path))
+def offline_agent(model: Any) -> Agent:
     settings = offline_settings()
     # ReplayRequest supplies the actual mock guild's context and isolated tool runner.
     unused: Any = None
-    agent = Agent(settings=settings, database=unused, context_builder=unused, vision=unused,
-                  orchestrator=ChatOrchestrator(settings=settings, llm_client=model, tool_runner=unused))
+    return Agent(settings=settings, database=unused, context_builder=unused, vision=unused,
+                 orchestrator=ChatOrchestrator(settings=settings, llm_client=model, tool_runner=unused))
+
+
+async def ytd_delivery() -> LiveBenchmarkSuiteResult:
+    """Exercise delivery only. The live --mock-discord runner chooses its own tools."""
+    call = LLMToolCall("report", "market_report", '{"view":"performance","period":"ytd","finish":true}')
+    model = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=[turn("chat_reply", "", [call])]))
+    return await run_agent_suite(
+        offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
+        case_id="mock-ytd-1", repeats=1, evidence_mode=EvidenceMode.INTERNAL,
+    )
+
+
+async def replay(path: Path) -> list[dict]:
+    expected = rescore(path, MANIFEST)["rows"]
+    model = RecordedDecisions(_read(path))
     batch = await run_agent_suite(
-        agent, load_live_benchmark_manifest(MANIFEST), mode="fixtures",
+        offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
         case_id=[r["id"] for r in expected], repeats=1, evidence_mode=EvidenceMode.INTERNAL, on_attempt=model.advance,
     )
     if batch.observer_errors or len(batch.attempts) != len(expected):
@@ -97,10 +112,12 @@ async def replay(path: Path) -> list[dict]:
 
 async def simulate(repeats: int) -> dict:
     checks = {name: await replay(ARCHIVE / f"{name}-traces.md") for name in ("suite", "state-retest")}
+    chart, = (await ytd_delivery()).attempts
     probes = []
     for sample in range(repeats):
         probes.extend(await timed_probes(sample))
-    return {"mode": "scripted offline replay; no new model judgments", "replay": checks, "timed": probes}
+    return {"mode": "scripted offline replay; no new model judgments", "replay": checks, "timed": probes,
+            "delivery": {"case": chart.case.case_id, "status": chart.status, "failures": chart.evaluation.failed_checks}}
 
 
 def main() -> None:
@@ -131,6 +148,10 @@ def main() -> None:
     for name, rows in report["replay"].items():
         print(f"{name}: {sum(r['status'] == 'pass' for r in rows)}/{len(rows)}")
         changes.extend(r["case"] for r in rows if r["status"] != r["expected"] or not r["matched_tools"])
+    delivery = report["delivery"]
+    print(f"scripted delivery: {delivery['case']} {delivery['status']}")
+    if delivery["status"] != "pass":
+        changes.append(delivery["case"])
     for row in report["timed"]:
         print(row["case"], row["elapsed_ms"], "ms", "ok" if row["passed"] else "FAIL")
     if changes or any(not r["passed"] for r in report["timed"]):

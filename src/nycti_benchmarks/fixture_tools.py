@@ -287,6 +287,12 @@ _ACME_CLOSES = (
     ("2026-07-06", 132.10), ("2026-07-07", 133.40), ("2026-07-08", 134.80),
     ("2026-07-09", 136.00), ("2026-07-10", 137.25),
 )
+# Synthetic prior-year closes. The last completed close is the quote's reference,
+# not an overnight print. SPCX has history but no prior-year comparison.
+_YEAR_END_CLOSES = {
+    "AMD": 135, "DIA": 466, "GOOG": 160, "INTC": 50, "IWM": 215, "MSFT": 425,
+    "MU": 45, "NVDA": 242, "QQQ": 526, "SOXX": 288, "SPCX": None, "SPY": 612, "TLT": 91,
+}
 # Completed sessions only. The highest trade, highest close and live price differ.
 _DAILY = {
     "VRLN": ((102, 98, 100), (120, 99, 105), (108, 94, 98), (101, 90, 94), (98, 92, 96)),
@@ -384,16 +390,22 @@ class FrozenMarketData:
             if points:
                 self.ledger.serve(quote.source, price_history_candle_count=len(points))
             return TwelveDataTimeSeries(key, quote.name, None, None, "USD", interval, points)
-        if key != "ACME" or interval != "1day" or outputsize > _MAX_RECENT_CANDLES:
+        closes: Sequence[tuple[str, float | None]]
+        if key in _YEAR_END_CLOSES and interval == "1day" and outputsize <= 400:
+            closes = (("2025-12-31", _YEAR_END_CLOSES[key]), ("2026-07-09", _MARKET_QUOTES[key].reference))
+        elif key == "ACME" and interval == "1day" and outputsize <= _MAX_RECENT_CANDLES:
+            closes = _ACME_CLOSES
+        else:
             self.ledger.miss(symbol)
             raise TwelveDataHTTPError(f"No frozen {interval} history of that length for {symbol.upper()}")
         values = [
-            TwelveDataTimeSeriesPoint(day, close=close) for day, close in reversed(_ACME_CLOSES)
-            if (not start_date or day >= start_date[:10]) and (not end_date or day <= end_date[:10])
+            TwelveDataTimeSeriesPoint(day, close=close) for day, close in reversed(closes)
+            if close is not None and (not start_date or day >= start_date[:10]) and (not end_date or day <= end_date[:10])
         ][:outputsize]
+        quote = _MARKET_QUOTES[key]
         if values:
-            self.ledger.serve(_ACME_URL, price_history_candle_count=len(values))
-        return TwelveDataTimeSeries("ACME", "Acme Corp", None, None, "USD", "1day", values)
+            self.ledger.serve(quote.source, price_history_candle_count=len(values))
+        return TwelveDataTimeSeries(key, quote.name, None, None, "USD", interval, values)
 
 
 class FrozenYahoo:

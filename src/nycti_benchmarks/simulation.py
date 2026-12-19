@@ -220,6 +220,8 @@ def compare_runs(before: dict, after: dict) -> tuple[dict[str, tuple[float, floa
     failures = []
     if before["replay"] != after["replay"]:
         failures.append("replayed answers, tool checks or grades changed")
+    if ("delivery" in before or "delivery" in after) and after.get("delivery", {}).get("status") != "pass":
+        failures.append("scripted chart delivery failed or disappeared")
 
     def samples(run: dict) -> dict[str, dict[int, dict]]:
         groups: dict[str, dict[int, dict]] = {}

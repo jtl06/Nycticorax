@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -35,8 +36,14 @@ def _write_results(path: Path, result: LiveBenchmarkSuiteResult, revision: str) 
 def _write_raw_traces(path: Path, result: LiveBenchmarkSuiteResult, revision: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     raw_attempts: list[dict[str, object]] = []
+    charts: dict[str, bytes] = {}
     for attempt in result.attempts:
         execution = attempt.execution
+        files = {}
+        if execution and execution.chart_pngs:
+            # Identical renders across repeats share the exact same PNG.
+            files = {f"chart-{sha256(png).hexdigest()[:16]}.png": png for png in execution.chart_pngs}
+            charts.update(files)
         metrics = dict(execution.metrics) if execution is not None else {}
         for key in tuple(metrics):
             if key.startswith("_diagnostic_") and key.endswith("_json"):
@@ -63,6 +70,7 @@ def _write_raw_traces(path: Path, result: LiveBenchmarkSuiteResult, revision: st
                 "image_fixture": attempt.case.image_fixture,
                 "answer": execution.answer if execution is not None else "",
                 "channel_content": execution.channel_content if execution is not None else None,
+                **({"chart_files": list(files)} if files else {}),
                 "evaluation_reason": attempt.evaluation.reason,
                 "checks": [asdict(check) for check in attempt.evaluation.checks],
                 "metrics": metrics,
@@ -79,6 +87,11 @@ def _write_raw_traces(path: Path, result: LiveBenchmarkSuiteResult, revision: st
         f"```json\n{body}\n```\n",
         encoding="utf-8",
     )
+    for name, png in charts.items():
+        target = path.parent / name
+        if not target.exists() or target.read_bytes() != png:
+            with target.open("xb") as dest:
+                dest.write(png)
 
 
 def _revision() -> str:

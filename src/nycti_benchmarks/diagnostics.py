@@ -45,26 +45,32 @@ def _receipts(metrics: Mapping[str, int | str]) -> list[dict]:
     return data if isinstance(data, list) and all(isinstance(r, dict) for r in data) else []
 
 
-def report_prices(metrics: Mapping[str, int | str]) -> dict[str, float | None]:
+def report_values(metrics: Mapping[str, int | str], *, view: str) -> dict[str, float | None]:
     """One delivered basket, not ticker mentions in prose or a proposed tool call."""
     receipts = _receipts(metrics)
-    if len(receipts) != 1 or receipts[0].get("view") != "quotes":
+    if len(receipts) != 1 or receipts[0].get("view") != view:
         return {}
     rows = receipts[0].get("rows")
     if not isinstance(rows, list):
         return {}
-    prices: dict[str, float | None] = {}
+    values: dict[str, float | None] = {}
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(symbol := row.get("symbol"), str) or symbol in prices:
+        if not isinstance(row, dict) or not isinstance(symbol := row.get("symbol"), str) or symbol in values:
             return {}
         price = row.get("price")
         if price is None and row.get("unavailable"):
-            prices[symbol] = None
+            values[symbol] = None
         elif finite_number(price) and price > 0 and not row.get("unavailable"):
-            prices[symbol] = price
+            if view == "performance":
+                change = row.get("percent")
+                if not finite_number(change):
+                    return {}
+                values[symbol] = round(change, 2)  # Match the chart's displayed precision.
+            else:
+                values[symbol] = price
         else:
             return {}
-    return prices
+    return values
 
 
 def _priced(receipt: dict) -> bool:

@@ -43,7 +43,7 @@ from nycti_benchmarks.diagnostics import (
     infrastructure_error,
     numeric_metric,
     observed_tool_call_count,
-    report_prices,
+    report_values,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -235,10 +235,11 @@ def evaluate_live_benchmark(
             f"observed {observed_metric!r}; required {expected_value!r}",
         )
 
-    if expected.report_prices:
-        prices = report_prices(metrics)
-        add("report:prices", prices == expected.report_prices,
-            f"delivered {prices}; expected {expected.report_prices}")
+    for name, view, target in (("prices", "quotes", expected.report_prices),
+                               ("returns", "performance", expected.report_returns)):
+        if target:
+            delivered_rows = report_values(metrics, view=view)
+            add(f"report:{name}", delivered_rows == target, f"delivered {delivered_rows}; expected {target}")
     if expected.grounding_required:
         grounded = grounding_passed(metrics)
         add(

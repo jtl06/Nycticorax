@@ -3,6 +3,7 @@
 ## 2026-12-19 - Watchlist return charts
 - YTD gains, other period returns and drawdowns now use watchlist charts. Ask for text to get a compact list.
 - Check for newer daily prices when history lags and label differing dates instead of implying a shared close.
+- The Discord simulator checks that YTD watchlist requests deliver one chart with the right returns and no duplicate text.
 
 ## 2026-12-18 - Faster watchlists and research
 - My Stocks privately shows the clicker's own saved list. Refresh still updates the public basket for everyone.

@@ -1,22 +1,29 @@
 """Timed replay boundaries, with no network access or paid model calls."""
 from dataclasses import replace
+from io import BytesIO
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from PIL import Image
+
 from nycti.chat.tool_io import ToolStatus
+from nycti.market_receipts import RECEIPTS_KEY
 from nycti.replay import benchmark_actor_id
+from nycti_benchmarks.artifacts import write_reports
 from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW as NOW, LiveBenchmarkExecution
 from nycti_benchmarks.fixture_tools import FixtureLedger, FrozenWeb
 from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
 from nycti_benchmarks.manifest import parse_live_benchmark_manifest
 from nycti_benchmarks.mock_discord import MockGuild, MockGuildRequest
-from nycti_benchmarks.review import rescore
+from nycti_benchmarks.review import _read, rescore
 from nycti_benchmarks.scenarios import case_with_scenario_history
 from nycti_benchmarks.simulation import compare_runs
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest, run_live_benchmark_suite
 from nycti.tavily.models import TavilyHTTPError
+from scripts.simulate_discord import ytd_delivery
 
 
 MANIFEST = load_live_benchmark_manifest(Path("benchmarks/mock_discord.json"))
@@ -27,6 +34,39 @@ def case(name):
 
 
 class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ytd_delivery_uses_the_saved_basket_and_archives_the_exact_chart(self):
+        request = case("ytd-1")
+        batch = await ytd_delivery()
+        attempt, = batch.attempts
+        self.assertTrue(batch.passed, attempt.evaluation.failed_checks)
+        execution = attempt.execution
+        self.assertEqual("[1 attachment(s)]", execution.channel_content)
+        png, = execution.chart_pngs
+        with Image.open(BytesIO(png)) as chart:
+            self.assertEqual("PNG", chart.format)
+            self.assertGreater(chart.getextrema()[0][1], chart.getextrema()[0][0])
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "traces.md"
+            write_reports(batch, results=path.with_name("results.md"), traces=path)
+            trace, = _read(path)
+            filename, = trace["chart_files"]
+            self.assertEqual(png, (path.parent / filename).read_bytes())
+            self.assertEqual(1, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
+
+        # Keep the plausible answer text. Only delivery and the typed receipt should decide.
+        metrics = execution.metrics
+        receipt, = json.loads(metrics[RECEIPTS_KEY])
+        self.assertEqual(sorted(request.checks.report_returns), [r["symbol"] for r in receipt["rows"]])
+        for changes in ({"benchmark_chart_count": 0}, {"benchmark_chart_caption_chars": 10},
+                        {"benchmark_chart_period": "1mo"}, {"benchmark_attachment_count": 2},
+                        {RECEIPTS_KEY: json.dumps([{**receipt, "view": "quotes"}])},
+                        {RECEIPTS_KEY: json.dumps([{**receipt, "rows": receipt["rows"][:-1]}])}):
+            bad = replace(execution, metrics={**metrics, **changes})
+            self.assertEqual("fail", evaluate_live_benchmark(request, bad).status)
+        receipt["rows"][0]["percent"] = -1
+        bad = replace(execution, metrics={**metrics, RECEIPTS_KEY: json.dumps([receipt])})
+        self.assertEqual("fail", evaluate_live_benchmark(request, bad).status)
+
     def test_simulation_compares_matching_samples_and_rejects_quality_or_timing_changes(self):
         rows = [{"case": "quotes", "sample": i, "elapsed_ms": ms, "model_calls": 1,
                  "answer": "quote", "passed": True} for i, ms in enumerate((1000, 2000, 5000))]
@@ -37,6 +77,7 @@ class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
             new["timed"][-1] = {**rows[1], **changed}
             self.assertTrue(compare_runs(old, new)[1], changed)
         self.assertTrue(compare_runs(old, {**old, "replay": {"missing": []}})[1])
+        self.assertTrue(compare_runs(old, {**old, "delivery": {"status": "fail"}})[1])
 
     def test_invalid_clocks_fail_before_a_call(self):
         for first, second in ((5, 4), (0, None), (None, 1), (0, 999999), (0, True)):
