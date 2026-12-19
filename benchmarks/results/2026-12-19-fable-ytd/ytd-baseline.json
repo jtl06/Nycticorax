@@ -1,0 +1,44 @@
+{
+  "aggregate": {
+    "attempt_count": 3,
+    "check_max_score": 36,
+    "check_rate": 1.0,
+    "check_score": 36,
+    "error_count": 0,
+    "fail_count": 0,
+    "latency_avg_ms": 1838,
+    "latency_max_ms": 1879,
+    "latency_p50_ms": 1838,
+    "latency_p90_ms": 1879,
+    "model_turns_avg": 1.0,
+    "pass_count": 3,
+    "pass_rate": 1.0,
+    "reply_generation_avg_ms": 1635,
+    "skipped_count": 0,
+    "tokens_avg": 7212,
+    "tool_calls_avg": 1.0
+  },
+  "captured_at": "2026-12-19T05:32:04.754475+00:00",
+  "case_ids": [
+    "mock-ytd-1"
+  ],
+  "cases": {
+    "mock-ytd-1": {
+      "attempt_count": 3,
+      "latency_avg_ms": 1838,
+      "passed": true,
+      "statuses": [
+        "pass",
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "evidence_mode": "internal",
+  "manifest_version": 4,
+  "mode": "fixtures",
+  "models": [
+    "claude-fable-5-2"
+  ],
+  "schema_version": 1
+}

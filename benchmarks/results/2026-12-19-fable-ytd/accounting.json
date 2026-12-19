@@ -1,0 +1,144 @@
+{
+  "model": "claude-fable-5-2",
+  "effort": "low",
+  "speed": "standard",
+  "cap_micro_usd": 1000000,
+  "ledger_micro_usd": 188448,
+  "calls_in_ledger": 3,
+  "batch": "fa50367558b54c9788d5ab0cdf381457",
+  "report": {
+    "file": "benchmarks/results/2026-12-19-fable-ytd/ytd-traces.md",
+    "sha256": "46e1a82646269826b95baf317f33ef2a3eeb808065e7dbe93bc95828304da9bb",
+    "manifest": 4,
+    "turns": 3,
+    "passed": 3,
+    "scenarios": 3,
+    "scenario_passed": 3,
+    "misses": [],
+    "avg_ms": 1838.3,
+    "median_ms": 1838,
+    "p90_ms": 1879,
+    "max_ms": 1879,
+    "totals": {
+      "chat_prompt_tokens": 21156,
+      "chat_completion_tokens": 480,
+      "agent_model_turn_count": 3,
+      "agent_tool_call_count": 3,
+      "tool_call_count": 3,
+      "web_search_query_count": 0,
+      "web_search_reused_count": 0,
+      "web_search_pause_count": 0,
+      "agent_correction_count": 0,
+      "agent_continuation_count": 0
+    },
+    "tools": {
+      "market_report": 3
+    },
+    "model": {
+      "claude-fable-5-2": 3
+    },
+    "status": {
+      "success": 3
+    },
+    "events": {
+      "anthropic claude-fable-5-2 ok": 3
+    },
+    "estimated_cost_micro_usd": 188448
+  },
+  "details": [
+    {
+      "attempt": 1,
+      "status": "pass",
+      "checks": 12,
+      "latency_ms": 1879,
+      "channel": "[1 attachment(s)]",
+      "tool_calls": [
+        [
+          "market_report",
+          {
+            "display": "image",
+            "finish": true,
+            "period": "ytd",
+            "session": "latest",
+            "symbols": [],
+            "view": "performance"
+          }
+        ]
+      ],
+      "charts": [
+        {
+          "file": "chart-12b1e0c642bbeeee.png",
+          "size": [
+            720,
+            770
+          ],
+          "sha256": "12b1e0c642bbeeee0ad5b0c1776469369c45683391aa30dcefe0c9770b2d98c9"
+        }
+      ]
+    },
+    {
+      "attempt": 2,
+      "status": "pass",
+      "checks": 12,
+      "latency_ms": 1838,
+      "channel": "[1 attachment(s)]",
+      "tool_calls": [
+        [
+          "market_report",
+          {
+            "display": "image",
+            "finish": true,
+            "period": "ytd",
+            "session": "latest",
+            "symbols": [],
+            "view": "performance"
+          }
+        ]
+      ],
+      "charts": [
+        {
+          "file": "chart-12b1e0c642bbeeee.png",
+          "size": [
+            720,
+            770
+          ],
+          "sha256": "12b1e0c642bbeeee0ad5b0c1776469369c45683391aa30dcefe0c9770b2d98c9"
+        }
+      ]
+    },
+    {
+      "attempt": 3,
+      "status": "pass",
+      "checks": 12,
+      "latency_ms": 1798,
+      "channel": "[1 attachment(s)]",
+      "tool_calls": [
+        [
+          "market_report",
+          {
+            "display": "image",
+            "finish": true,
+            "period": "ytd",
+            "session": "latest",
+            "symbols": [],
+            "view": "performance"
+          }
+        ]
+      ],
+      "charts": [
+        {
+          "file": "chart-12b1e0c642bbeeee.png",
+          "size": [
+            720,
+            770
+          ],
+          "sha256": "12b1e0c642bbeeee0ad5b0c1776469369c45683391aa30dcefe0c9770b2d98c9"
+        }
+      ]
+    }
+  ],
+  "rates_usd_per_million_tokens": {
+    "input": 8,
+    "output": 40
+  }
+}

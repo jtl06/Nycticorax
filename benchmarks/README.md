@@ -25,6 +25,8 @@ tool results and rescored outcomes, ignoring only the order of saved tickers and
 quote rows. A changed result exits nonzero. The one unrecorded intermediate draft
 uses its final answer as a stand-in. These checks catch harness regressions, not
 changes in a live model's judgment.
+The separate `mock-ytd-1` delivery check scripts the tool selection but runs the
+real watchlist lookup, return calculation, PNG renderer and attachment checks.
 
 For an on-demand stress run, choose a **new** JSON file:
 
@@ -140,7 +142,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
   --ledger .local/maintenance/experiment.sqlite3
 ```
 
-Omit `--case-id` to run all 12 scenarios. Each repeat advances a simulated clock
+Omit `--case-id` to run all 13 scenarios (39 turns). Each repeat advances a simulated clock
 from July 10, 2026 15:30 UTC by the absolute `scenario_minute` of each turn.
 Recent chatter, actual replies, selected references and chart receipts carry forward.
 Synthetic disclosures in `context` seed an opted-in member once; the real memory
@@ -150,6 +152,14 @@ watchlists and quote rows are alphabetical. No background models, live data feed
 real Discord or real user writes.
 The provider still charges for foreground model calls. Use the same cap and
 ledger across batches and keep reports in distinct paths.
+
+For just the watchlist return chart, use `--case-id mock-ytd-1` instead.
+The live model sees "YTD gains for watchlist" without instructions to use a tool
+or produce a chart. The check requires one YTD chart and no extra text or
+attachments. `report_returns` checks the exact basket and signed percentages
+at two decimal places; null means an unavailable row, not a zero return.
+For timed mock runs, `chart_files` in the raw traces links to the rendered PNGs
+beside the trace. Identical PNGs share a file.
 
 For the publication test, search initially returns a preview. At minute 10 an
 archive links to the new release. `required_document` checks a successful read
@@ -169,6 +179,7 @@ it cannot measure a change to the model, data feeds, prompt or tool code.
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 19: live Fable Standard YTD watchlist chart, three mock Discord runs](results/2026-12-19-fable-ytd/results.md)
 - [December 18: live Fable Standard quality check, 38 mock Discord turns](results/2026-12-18-fable-discord/results.md)
 - [December 17: timed mock Discord, live Standard earnings and state replays](results/2026-12-17-mock-discord/results.md)
 - [December 17: Fable 5.2 Low Standard vs Fast, 72 matched turns](results/2026-12-17-fable-speed/results.md)
