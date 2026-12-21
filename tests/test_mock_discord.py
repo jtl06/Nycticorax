@@ -48,7 +48,7 @@ class ScriptedIncidentTests(unittest.TestCase):
     def test_scripted_scenarios_rescore_and_archive_the_exact_chart(self):
         request = case("ytd-1")
         batch = self.batch
-        self.assertEqual(6, len(batch.attempts))
+        self.assertEqual(10, len(batch.attempts))
         for attempt in batch.attempts:
             self.assertEqual("pass", attempt.status, (attempt.case.case_id, attempt.evaluation))
         execution = self.executions[request.case_id]
@@ -63,7 +63,7 @@ class ScriptedIncidentTests(unittest.TestCase):
             trace = next(r for r in _read(path) if r["case_id"] == request.case_id)
             filename, = trace["chart_files"]
             self.assertEqual(png, (path.parent / filename).read_bytes())
-            self.assertEqual(6, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
+            self.assertEqual(10, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
 
     def test_ranking_sees_prior_chat_and_personal_list_but_not_the_answer_key(self):
         def initial_request(name):

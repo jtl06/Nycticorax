@@ -117,12 +117,12 @@ class PublicReceiptTests(unittest.IsolatedAsyncioTestCase):
         other_guild, other_channel, imitation = message(301, 1), message(302, 2), message(303, 3)
         other_guild.guild.id = other_channel.channel.id = 99
         imitation.author = SimpleNamespace(id=88)
-        covered = set()
+        covered = {}
         lines = await visible_report_context(
             self.bot, [other_guild, other_channel, imitation, previous, current, previous],
-            now=NOW, covered_message_ids=covered,
+            now=NOW, report_baskets=covered,
         )
-        self.assertEqual(covered, {200, 202})
+        self.assertEqual(covered, {200: (), 202: ()})  # Capped previews cannot be copied.
         self.assertEqual(len(lines), 3)
         for line, mid, price in zip(lines[1:], (200, 202), (101.25, 105.75), strict=True):
             prefix, payload = line.split("] ", 1)

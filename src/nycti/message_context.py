@@ -99,13 +99,20 @@ class MessageContextCollector:
         _record(metrics, "ctx_recent_ms", stage, offset_ms=history_fetch_ms)
 
         stage = time.perf_counter()
-        covered_report_ids: set[int] = set()
+        baskets: dict[int, tuple[str, ...]] = {}
         receipts = await visible_report_context(
-            self.bot, [*replies, *linked, *reversed(recent)], covered_message_ids=covered_report_ids,
+            self.bot, [*replies, *linked, *reversed(recent)], report_baskets=baskets,
         )
+        # Only a direct reply binds a copy. Links, ancestors and recent charts are read context only.
+        symbols: tuple[str, ...] = ()
+        reference = getattr(message, "reference", None)
+        if replies and reference and getattr(message, "type", discord.MessageType.reply) == discord.MessageType.reply:
+            target = replies[0]
+            if _is_target(target, reference.message_id, message.channel, _guild_id(message)):
+                symbols = baskets.get(target.id, ())
         assembled = assemble_context(
             inputs, report_receipts=receipts, attachment_lines=attachment_task.result(),
-            covered_report_ids=covered_report_ids,
+            covered_report_ids=set(baskets), reply_report_symbols=symbols,
         )
         _record(metrics, "ctx_msg_format_ms", stage)
         _record(metrics, "ctx_discord_ms", started_at)

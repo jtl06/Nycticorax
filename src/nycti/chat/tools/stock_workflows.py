@@ -12,7 +12,7 @@ from nycti.market_reports import MarketReceipt, render_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
 from nycti.market_models import MarketAnalysis, MarketReport
 
-WATCHLIST_ACTIONS = ("get", "add", "remove", "replace", "reset")
+WATCHLIST_ACTIONS = ("get", "add", "add_report", "remove", "replace", "reset")
 MARKET_SESSIONS = ("latest", "regular", "pre", "post", "overnight")
 MARKET_VIEWS = ("quotes", "performance", "drawdown", "valuation")
 MARKET_DISPLAYS = ("image", "text")
@@ -38,7 +38,7 @@ def normalized_symbols(value: object) -> tuple[str, ...] | None:
 class WatchlistArguments(ToolInput):
     action: str = argument(choices=WATCHLIST_ACTIONS)
     symbols: tuple[str, ...] = argument(
-        "Explicit symbols; empty/null for get/reset. Up to 40, never silently truncate.",
+        "Explicit symbols; empty/null for get, reset or add_report. Up to 40, never silently truncate.",
         maximum=MAX_WATCHLIST_SYMBOLS, default=(),
     )
     finish: bool = argument(
@@ -55,7 +55,7 @@ class WatchlistArguments(ToolInput):
         action = data.get("action")
         if symbols is None or (action == "replace" and raw is None):
             raise ValueError("symbols")
-        if (action in ("get", "reset") and symbols) or (action in ("add", "remove") and not symbols):
+        if (action in ("get", "reset", "add_report") and symbols) or (action in ("add", "remove") and not symbols):
             raise ValueError("action")
         data["symbols"] = symbols
 
@@ -106,13 +106,22 @@ parse_watchlist = WatchlistArguments.parse
 
 async def watchlist(runtime, payload: WatchlistArguments, context: RequestScope) -> ToolExecutionResult:
     # Owner identity comes only from the authenticated request, never tool arguments.
+    action, requested = payload.action, payload.symbols
+    if action == "add_report":
+        requested = normalized_symbols(list(context.reply_report_symbols)) or ()
+        if not requested:
+            message = 'Reply to one recent Nycti stock report with "add these to my watchlist".'
+            return ToolExecutionResult(message, ToolStatus.EMPTY, receipt=message, terminal=True)
+        action = "add"
     async with runtime.database.session() as session:
         try:
             watchlist = await apply_watchlist_action(
                 session, user_id=context.user_id, guild_id=context.guild_id,
-                action=payload.action, symbols=payload.symbols,
+                action=action, symbols=requested,
             )
         except WatchlistError as exc:
+            if payload.action == "add_report":
+                return ToolExecutionResult(str(exc), ToolStatus.ERROR, receipt=str(exc), terminal=True)
             return ToolExecutionResult(str(exc), ToolStatus.ERROR)
         symbols = watchlist.symbols
         verb = "Your watchlist" if payload.action == "get" else "Saved your watchlist"
@@ -189,7 +198,10 @@ TOOLS = (
         handler=watchlist, available=spec.scoped, read_only=False,
         timeout_seconds=8,
         description=(
-            "Read or explicitly edit the caller's saved watchlist. Replace sets the exact list (empty clears); "
+            "Read or explicitly edit the caller's saved watchlist. To copy a report or another member's list, "
+            "use add_report with no symbols: merge only the public Nycti report directly replied to. "
+            "Never reconstruct a member's list from chat, shared picks or memory. "
+            "Replace sets the exact list (empty clears); "
             "add/remove edit the effective list; reset restores inherited defaults. Verify named groups before saving. "
             "Only a successful receipt confirms a save and supersedes older lists. To save and quote, use finish=false "
             "here then market_report with empty symbols and finish=true."

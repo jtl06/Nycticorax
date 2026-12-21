@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import nycti.message_context as message_context_module
 from nycti.message_context import MessageContextCollector, clean_trigger_content
+from nycti.market_receipts import RECEIPTS_KEY
 from nycti.context_assembly import (
     ContextAssemblyInput,
     assemble_context,
@@ -122,6 +124,38 @@ def _author(name: str = "MemberC", **fields: object) -> SimpleNamespace:
 
 
 class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_a_direct_reply_to_one_visible_bot_report_can_supply_a_copy(self):
+        guild = SimpleNamespace(id=1)
+        channel = _FakeHistoryChannel([], channel_id=10, guild=guild)
+        report = _message(70, "report", channel, guild=guild, author=BOT_MENTION)
+        ref = SimpleNamespace(message_id=70, resolved=report)
+        middle = _message(80, "other reply", channel, guild=guild, reference=ref)
+        bot = _FakeBot(cached_messages=[report, middle], channels={10: channel})
+        bot.user = BOT_MENTION
+        rows = {"rows": [{"symbol": "MU", "price": 140}, {"symbol": "AMD", "unavailable": "missing"}],
+                "requested_symbols": ["NOTSHOWN"]}
+        snapshot = SimpleNamespace(guild_id=1, metrics={RECEIPTS_KEY: json.dumps([rows])})
+        bot.diagnostics = SimpleNamespace(database=None, find=lambda **_: snapshot)
+        collector = _collector(bot)
+
+        async def symbols(reference):
+            message = _message(100, "add these https://discord.com/channels/1/10/70", channel,
+                               guild=guild, reference=reference)
+            return (await collector.collect(message)).reply_report_symbols
+
+        self.assertEqual(("MU", "AMD"), await symbols(ref))
+        self.assertEqual((), await symbols(None))
+        self.assertEqual((), await symbols(SimpleNamespace(message_id=80, resolved=middle)))
+        report.flags = SimpleNamespace(ephemeral=True)
+        self.assertEqual((), await symbols(ref))
+        report.flags.ephemeral = False
+        report.author = _author("Nycti", id=999)
+        self.assertEqual((), await symbols(ref))
+        report.author = BOT_MENTION
+        for stored in ([], [rows, rows], [rows, None], [{"rows": [{"symbol": "MU"}, None]}]):
+            snapshot.metrics[RECEIPTS_KEY] = json.dumps(stored)
+            self.assertEqual((), await symbols(ref))
+
     def test_public_report_symbols_survive_truncation_only_for_own_bot(self):
         report = SimpleNamespace(content="Quotes (overnight):\n" + "\n".join(
             f"- \U0001f7e2 {symbol}: USD 100 | +1% overnight" for symbol in ("NVDA", "MU", "SPCX", "QQQ")),

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-21 - Copy tickers from a report
+- Reply to anyone's public Nycti stock report with "add these to my watchlist" to merge its tickers into yours. Duplicates are skipped and the original list stays unchanged.
+
 ## 2026-12-19 - Watchlist return charts
 - Broad rankings now look for market-wide data. The saved basket remains the default for bare quotes, not a limit on other questions.
 - YTD gains, other period returns and drawdowns now use watchlist charts. Ask for text to get a compact list.

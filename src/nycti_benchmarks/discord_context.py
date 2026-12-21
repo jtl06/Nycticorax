@@ -265,7 +265,7 @@ async def build_live_benchmark_message_context(
         timing_metrics=timings,
         history=FixtureHistory(fake_bot, RequestScope(
             guild_id=guild.id, channel_id=channel.id, source_message_id=current.id, user_id=current_author.id,
-            context_message_ids=assembled.message_ids,
+            context_message_ids=assembled.message_ids, reply_report_symbols=assembled.reply_report_symbols,
         ), channel_context_limit),
     )
 

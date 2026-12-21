@@ -9,6 +9,7 @@ import math
 from typing import Any
 
 from nycti.market_reports import MarketReceipt
+from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS
 
 RECEIPTS_KEY = "_market_report_receipts_json"
 MAX_RECEIPTS = 3
@@ -50,41 +51,49 @@ def _public_columns(row: dict) -> list[str]:
     return [key for key in _PUBLIC_ROW_FIELDS if key in row]
 
 
-def _public_receipts(value: object) -> list[dict]:
+def _public_receipts(value: object) -> tuple[list[dict], tuple[str, ...]]:
     try:
         raw = json.loads(str(value))
     except (TypeError, ValueError):
-        return []
+        return [], ()
     if not isinstance(raw, list):
-        return []
+        return [], ()
     receipts = []
+    basket: tuple[str, ...] = ()
     for item in raw[-MAX_RECEIPTS:]:
         if not isinstance(item, dict) or not isinstance(item.get("rows"), list):
             continue
-        rows = [row for row in item["rows"][:40] if isinstance(row, dict)]
+        rows = [row for row in item["rows"][:MAX_WATCHLIST_SYMBOLS] if isinstance(row, dict)]
+        symbols = [row.get("symbol") for row in rows]
+        # A bounded preview can still be read, but never save a truncated or ambiguous list.
+        if len(raw) == 1:
+            complete = tuple(s for s in symbols if isinstance(s, str))
+            if len(complete) == len(item["rows"]):
+                basket = complete
         # Group only adjacent matching shapes: legacy rows can omit fields rather than store null.
         groups = [
             {"columns": columns, "rows": [[row[key] for key in columns] for row in group]}
             for columns, group in groupby(rows, _public_columns)
         ]
         receipts.append({
-            "requested_symbols": [row.get("symbol") for row in rows],
+            "requested_symbols": symbols,
             "requested_session": item.get("requested_session"),
             "view": item.get("view", "quotes"), "period": item.get("period", ""),
             "groups": groups,
         })
-    return receipts
+    return receipts, basket
 
 
 async def visible_report_context(bot, messages, *, now: datetime | None = None,
-                                 covered_message_ids: set[int] | None = None) -> list[str]:
+                                 report_baskets: dict[int, tuple[str, ...]] | None = None) -> list[str]:
     """Caller supplies already permission-checked messages, with reply targets first."""
     now = now or datetime.now(timezone.utc)
     bot_id = getattr(getattr(bot, "user", None), "id", None)
     cache = getattr(bot, "diagnostics", None)
     candidates: dict[int, Any] = {}
     for message in messages:
-        if bot_id is not None and getattr(message.author, "id", None) == bot_id and message.guild:
+        if (bot_id is not None and getattr(message.author, "id", None) == bot_id and message.guild
+                and not getattr(getattr(message, "flags", None), "ephemeral", False)):
             candidates.setdefault(message.id, message)
         if len(candidates) >= 12:
             break
@@ -104,14 +113,15 @@ async def visible_report_context(bot, messages, *, now: datetime | None = None,
     lines = []
     seen = set()
     for mid in candidates:
-        if payloads.get(mid):
-            payload = json.dumps(payloads[mid], separators=(",", ":"))
+        reports, basket = payloads.get(mid, ([], ()))
+        if reports:
+            payload = json.dumps(reports, separators=(",", ":"))
             if payload in seen:
                 continue
             seen.add(payload)
             lines.append(f"[public market report receipt message_id={mid}] " + payload)
-            if covered_message_ids is not None:
-                covered_message_ids.add(mid)
+            if report_baskets is not None:
+                report_baskets[mid] = basket
         if len(lines) >= MAX_RECEIPTS:
             break
     if lines:

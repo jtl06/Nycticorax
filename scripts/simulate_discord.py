@@ -98,11 +98,16 @@ async def scripted_checks() -> LiveBenchmarkSuiteResult:
              "RUVO $590B, JOLT $480B, FYRA $375B, BEXO $325B, QORI $200B.", []),
         turn("chat_reply", "AURX $965B, ORVI $910B, FENN $730B.", []),
         call("market_report", view="performance", period="ytd", finish=True),
+        call("market_report", symbols=["AMD", "MU"], session="overnight", finish=True),
+        call("watchlist", action="add_report", finish=True),
+        call("market_report", symbols=["NVDA"], session="overnight", finish=True),
+        call("watchlist", action="add_report", finish=True),
     ]
     model = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decisions))
     return await run_agent_suite(
         offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
-        case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1"], repeats=1, evidence_mode=EvidenceMode.INTERNAL,
+        case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4"],
+        repeats=1, evidence_mode=EvidenceMode.INTERNAL,
     )
 
 

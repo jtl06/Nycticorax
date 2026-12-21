@@ -497,6 +497,9 @@ class BotUtilitiesTests(unittest.TestCase):
             return DiscordReplyDelivery((), complete=True)
 
         bot = _pipeline_bot(InvocationReason.MENTION, agent=_test_agent())
+        bot._message_context_collector.collect.return_value = AssembledContext(
+            lines=["recent context"], message_ids=frozenset({31}), reply_report_symbols=("NVDA", "MU"),
+        )
         bot._background_memory_writer.schedule.side_effect = lambda **_: events.append("memory")
         message = _pipeline_message(content="I follow NVDA.")
         reply = AgentReply("answer", None, StopReason.FINAL_TEXT, "success")
@@ -515,6 +518,7 @@ class BotUtilitiesTests(unittest.TestCase):
             asyncio.run(NyctiBot.on_message(bot, message))
 
         self.assertEqual({31}, respond.await_args.args[0].scope().context_message_ids)
+        self.assertEqual(("NVDA", "MU"), respond.await_args.args[0].scope().reply_report_symbols)
         self.assertEqual(["delivery", "memory"], events)
         bot._background_memory_writer.schedule.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, current_message="I follow NVDA.",

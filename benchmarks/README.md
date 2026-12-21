@@ -25,8 +25,8 @@ tool results and rescored outcomes, ignoring only the order of saved tickers and
 quote rows. A changed result exits nonzero. The one unrecorded intermediate draft
 uses its final answer as a stand-in. These checks catch harness regressions, not
 changes in a live model's judgment.
-Six additional scripted turns exercise ranking scope, short replies and YTD
-chart delivery. These use the real tool handlers and synthetic data. CI also
+Ten additional scripted turns exercise ranking scope, short replies, YTD
+chart delivery and copying from a public report. These use the real tool handlers and synthetic data. CI also
 checks that incorrect answers fail, including a watchlist-first ranking with a
 correct market list tacked on at the end.
 
@@ -144,7 +144,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
   --ledger .local/maintenance/experiment.sqlite3
 ```
 
-Omit `--case-id` to run all 15 scenarios (44 turns). Each repeat advances a simulated clock
+Omit `--case-id` to run all 16 scenarios (48 turns). Each repeat advances a simulated clock
 from July 10, 2026 15:30 UTC by the absolute `scenario_minute` of each turn.
 Recent chatter, actual replies, selected references and chart receipts carry forward.
 Synthetic disclosures in `context` seed an opted-in member once; the real memory
@@ -161,6 +161,10 @@ top ten at the close, then back to the new speaker's personal top three.
 `ranked_caps_usd_b` checks descending ticker/value pairs against a frozen closing
 snapshot, not intraday quotes. The pay case checks a short, relevant distinction
 between revenue, team size and personal compensation without a salary lookup.
+
+Use `--case-id mock-copy-4` to test a four-turn report copy. A name alone
+must not trigger a save. A direct reply merges the displayed subset, not the
+original member's full list or a newer chart from another member.
 
 For just the watchlist return chart, use `--case-id mock-ytd-1` instead.
 The live model sees "YTD gains for watchlist" without instructions to use a tool

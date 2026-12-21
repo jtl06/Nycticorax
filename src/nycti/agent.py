@@ -46,6 +46,7 @@ class AgentRequest:
     source_message_id: int | None = None
     context_lines: list[str] = field(default_factory=list)
     context_message_ids: frozenset[int] = frozenset()
+    reply_report_symbols: tuple[str, ...] = ()
     mentioned_user_ids: list[int] = field(default_factory=list)
     image_attachment_urls: list[str] = field(default_factory=list)
     image_context_lines: list[str] = field(default_factory=list)
@@ -62,6 +63,7 @@ class AgentRequest:
         return RequestScope(
             guild_id=self.guild_id, channel_id=self.channel_id, user_id=self.user_id,
             source_message_id=self.source_message_id, writes=self.writes, context_message_ids=self.context_message_ids,
+            reply_report_symbols=self.reply_report_symbols,
             isolated=None if self.include_memories else IsolatedUserData(),
         )
 

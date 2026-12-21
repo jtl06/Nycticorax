@@ -91,7 +91,8 @@ class LiveBenchmarkFixtureExecutor:
             # Only these handlers see the mock DB. Preserve the caller's write tracker for committed receipts.
             runtime = frozen_runtime(ledger, self.market_snapshots)
             runtime.database, runtime.memory_service = self.guild.db, self.guild.memory
-            scope = replace(scope, guild_id=9_001, channel_id=9_002, isolated=None)
+            scope = replace(scope, guild_id=9_001, channel_id=9_002, isolated=None,
+                            reply_report_symbols=self.history.scope.reply_report_symbols if self.history else ())
             result = await spec.invoke(typing.cast("ChatToolExecutor", runtime), arguments, scope)
         elif canned := _CANNED_TOOLS.get(tool_name):
             payload = spec.parse_arguments(arguments)

@@ -101,6 +101,7 @@ class DiscordTurn:
             assert bot.user is not None
             self.request = replace(
                 self.request, context_lines=context.lines, context_message_ids=context.message_ids,
+                reply_report_symbols=context.reply_report_symbols,
                 image_attachment_urls=context.image_urls, image_context_lines=context.image_lines,
                 mentioned_user_ids=select_human_mentioned_user_ids(message.mentions, bot_user_id=bot.user.id),
                 depth_override=bot._depth_preferences.get(user_id), progress=self.progress,

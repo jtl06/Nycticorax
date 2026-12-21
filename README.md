@@ -20,6 +20,11 @@ charts for that basket. Price returns exclude dividends. **My Stocks** privately
 watchlist without a model call. **Why?** looks into the largest moves privately.
 **Expand** adds detail to a short answer without making another public post.
 
+Reply directly to anyone's public Nycti stock report with **add these to my
+watchlist**. Nycti merges the displayed symbols into your own list, skipping
+duplicates. Enable memory first. If the result would exceed 40 symbols, nothing
+changes.
+
 - `/depth` selects a quick, grounded, or deeper answer. `/cancel` stops a request.
 - `/memory enable:true` opts in. State your usual reply length, humor or technical
   depth to save a private preference. Shared conventions stay in the server.

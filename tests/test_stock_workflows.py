@@ -430,6 +430,27 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ToolStatus.ERROR, result.status)
         self.assertFalse(result.direct_reply)
 
+    async def test_copy_report_merges_once_for_caller_and_never_saves_a_partial_list(self):
+        async def copy(*symbols, user_id=1):
+            scope = RequestScope(guild_id=9, channel_id=10, user_id=user_id, reply_report_symbols=symbols)
+            return await self.executor.execute(tool_name="watchlist", scope=scope,
+                                               arguments='{"action":"add_report","finish":true}')
+
+        await self.call("watchlist", {"action": "replace", "symbols": ["MU", "INTC"]})
+        await self.call("watchlist", {"action": "replace", "symbols": ["AMD", "MU", "MSFT"]}, user_id=2)
+        self.assertEqual(ToolStatus.EMPTY, (await copy()).status)
+        self.assertIn("disabled", (await copy("AMD", user_id=3)).direct_reply)
+        for _ in range(2):
+            result = await copy("AMD", "MU")
+            self.assertEqual(ToolStatus.OK, result.status)
+            self.assertEqual("Saved your watchlist: AMD, INTC, MU.", result.direct_reply)
+        self.assertIn("at most 40", (await copy(*(f"T{i}" for i in range(38)))).direct_reply)
+        self.assertEqual(ToolStatus.EMPTY, (await copy("NVDA", "bad symbol")).status)
+        self.assertEqual("Your watchlist: AMD, INTC, MU.", (await self.call("watchlist", {"action": "get"})).direct_reply)
+        owner = await self.call("watchlist", {"action": "get"}, user_id=2)
+        self.assertEqual("Your watchlist: AMD, MSFT, MU.", owner.direct_reply)
+        self.assertFalse(self.quotes.calls)
+
     async def test_failed_commit_does_not_return_success_and_rolls_back(self):
         with patch("sqlalchemy.ext.asyncio.AsyncSession.commit", side_effect=RuntimeError("disk full")):
             with self.assertRaisesRegex(RuntimeError, "disk full"):
@@ -742,6 +763,9 @@ class ReportRenderingTests(unittest.IsolatedAsyncioTestCase):
 
     def test_contracts_reject_owner_injection_malformed_lists_and_overflow(self):
         for value in ({"action": "get", "user_id": 2}, {"action": "replace", "symbols": {}},
+                      {"action": "add_report", "symbols": ["NVDA"]},
+                      {"action": "add_report", "message_id": 70},
+                      {"action": "add_report", "user_id": 2},
                       {"action": "replace", "symbols": None}, {"action": []},
                       {"action": "replace", "symbols": ["NVDA"] * 41},
                       {"action": "replace", "symbols": ["some secret text"]}):

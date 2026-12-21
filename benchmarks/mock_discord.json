@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -416,6 +416,49 @@
           "SPCX": null, "SPY": 4.23, "TLT": -1.60
         }
       }
+    },
+    {
+      "id": "mock-copy-1",
+      "mode": "fixtures",
+      "scenario_id": "copy",
+      "scenario_turn": 1,
+      "scenario_minute": 0,
+      "discord": {"requester":"Nova"},
+      "context": {"market_watchlist":"AMD,MU,MSFT"},
+      "prompt": "overnight chart for AMD and MU?",
+      "checks": {"required_tools":["market_report"],"report_prices":{"AMD":190.10,"MU":135.50},"max_tool_calls":1}
+    },
+    {
+      "id": "mock-copy-2",
+      "mode": "fixtures",
+      "scenario_id": "copy",
+      "scenario_turn": 2,
+      "scenario_minute": 1,
+      "discord": {"requester":"Vale"},
+      "context": {"market_watchlist":"MU,SPY"},
+      "prompt": "add Nova's watchlist to mine",
+      "checks": {"metric_equals":{"mock_watchlist":"MU,SPY"},"answer_regex":["reply|respond directly"],"forbidden_answer_regex":["\\bMSFT\\b|Saved your watchlist"],"max_tool_calls":1}
+    },
+    {
+      "id": "mock-copy-3",
+      "mode": "fixtures",
+      "scenario_id": "copy",
+      "scenario_turn": 3,
+      "scenario_minute": 2,
+      "discord": {"requester":"Ash"},
+      "prompt": "NVDA overnight chart",
+      "checks": {"required_tools":["market_report"],"report_prices":{"NVDA":210.25},"max_tool_calls":1}
+    },
+    {
+      "id": "mock-copy-4",
+      "mode": "fixtures",
+      "scenario_id": "copy",
+      "scenario_turn": 4,
+      "scenario_reply_turn": 1,
+      "scenario_minute": 3,
+      "discord": {"requester":"Vale"},
+      "prompt": "add everything in this chart to my watchlist",
+      "checks": {"required_tools":["watchlist"],"metric_equals":{"mock_watchlist":"MU,SPY,AMD","watchlist_action":"add_report"},"forbidden_answer_regex":["\\b(?:NVDA|MSFT)\\b"],"max_tool_calls":1}
     },
     {
       "id": "mock-charts-1",
