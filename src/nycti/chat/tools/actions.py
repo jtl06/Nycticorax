@@ -16,6 +16,8 @@ from nycti.chat.action_confirmation import (
 from nycti.discord.channel_access import member_can_send_to_channel
 from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
 from nycti.formatting import format_discord_message_link
+from nycti.market_watches import WatchTerms, save_watch
+from nycti.market_monitor import check_starting_quote
 from nycti.timezones import get_timezone
 
 MAX_REMINDER_TEXT_CHARS = 500
@@ -32,6 +34,7 @@ class ActionService:
     memory_service: Any
     reminder_service: Any
     action_confirmations: ActionConfirmationStore = field(default_factory=ActionConfirmationStore)
+    yahoo: Any = None
     _claimed_action_keys: set[str] = field(default_factory=set, init=False)
 
     async def propose_reminder(
@@ -162,6 +165,18 @@ class ActionService:
             channel_id=channel_id,
             user_id=user_id,
         )
+        if proposal.kind == ActionKind.MARKET_WATCH and isinstance(proposal.payload, WatchTerms):
+            if not await self.authorized_channel(guild_id, channel_id, user_id):
+                return "Watch not saved: channel permissions changed."
+            terms = proposal.payload
+            problem = await check_starting_quote(self.yahoo, terms, now=capability.confirmed_at)
+            if problem:
+                return problem
+            try:
+                return await save_watch(self.database, terms, guild_id=guild_id, channel_id=channel_id,
+                                        user_id=user_id, now=capability.confirmed_at)
+            except ValueError as exc:
+                return f"Watch not saved: {exc}"
         if proposal.kind == ActionKind.CREATE_REMINDER:
             return await self._execute_confirmed_reminder(proposal)
         if proposal.kind == ActionKind.SEND_CHANNEL_MESSAGE:
@@ -280,6 +295,14 @@ class ActionService:
             return None
         send = getattr(channel, "send", None)
         return resolved_channel_id if callable(send) else None
+
+    async def authorized_channel(self, guild_id: int, channel_id: int, user_id: int) -> Any:
+        channel = await self._get_action_channel(channel_id)
+        if channel is not None and await self._channel_send_is_authorized(
+            channel, guild_id=guild_id, user_id=user_id,
+        ):
+            return channel
+        return None
 
     async def _get_action_channel(self, channel_id: int) -> Any | None:
         channel = self.bot.get_channel(channel_id)

@@ -73,6 +73,29 @@ class MarketReport:
 
 
 @dataclass(frozen=True)
+class EarningsRow:
+    symbol: str
+    period: str
+    basis: str
+    eps: str
+    revenue: str
+    expected_eps: str
+    expected_revenue: str
+    guidance: str
+    released: str
+    ah_percent: float | None
+    source: str
+
+
+@dataclass(frozen=True)
+class EarningsReport:
+    view: ClassVar[str] = "earnings"
+    requested_session: ClassVar[str] = "post"
+    period: ClassVar[str] = ""
+    rows: tuple[EarningsRow]
+
+
+@dataclass(frozen=True)
 class AnalysisRow:
     symbol: str
     currency: str = ""
@@ -87,6 +110,7 @@ class AnalysisRow:
     reference_date: str = ""
     timestamp: str = ""
     source: str = ""
+    relative_pp: dict[str, float | None] | None = None
 
 
 @dataclass(frozen=True)

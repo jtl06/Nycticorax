@@ -39,7 +39,8 @@ _CANNED_TOOLS: dict[str, Callable[..., ToolExecutionResult]] = {
     MEMORY_SEARCH_TOOL_NAME: frozen_memory_search,
 }
 LIVE_BENCHMARK_FIXTURE_TOOL_NAMES = _PRODUCTION_TOOLS | frozenset(_CANNED_TOOLS)
-MOCK_TOOL_NAMES = LIVE_BENCHMARK_FIXTURE_TOOL_NAMES | {WATCHLIST_TOOL_NAME}
+# The dated release/preview pair only exists in the clocked Discord corpus.
+MOCK_TOOL_NAMES = LIVE_BENCHMARK_FIXTURE_TOOL_NAMES | {WATCHLIST_TOOL_NAME, "earnings_card"}
 
 
 @dataclass(frozen=True, slots=True)

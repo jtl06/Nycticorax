@@ -36,6 +36,7 @@ _PHASE_ACTIVITY = {
 }
 _TOOL_ACTIVITY = {
     "web": "Searching the web", "quote": "Checking prices", "market_report": "Checking prices",
+    "earnings_card": "Checking earnings", "market_watch": "Preparing confirmation",
     "price_hist": "Checking price history", "deep_research": "Researching",
     "url_extract": "Reading pages",
     "channel_ctx": "Reading chat", "img_search": "Looking for images", "calc": "Calculating",

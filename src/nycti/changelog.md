@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-22 - Market cards, alerts and predictions
+- Ask for an earnings card to see reported EPS and revenue, estimates, outlook and release-day AH when verified. Open Sources for the underlying pages.
+- Click vs Market for a private comparison against SPY, QQQ and SOXX, or ask for any supported period. Gaps are percentage points, not percent changes.
+- Ask for a one-time USD price or daily percentage alert. Confirm with /confirm, then use /alerts here to list or cancel. Five-minute checks can miss brief moves.
+- Record a dated, no-money prediction with /confirm. Full regular sessions count. /leaderboard shows channel scores (+1 hit, -1 miss).
+- Opted-in recall keeps recent decisions handy, labels inside jokes and expires temporary project notes.
+
 ## 2026-12-21 - Copy tickers from a report
 - Reply to anyone's public Nycti stock report with "add these to my watchlist" to merge its tickers into yours. Duplicates are skipped and the original list stays unchanged.
 

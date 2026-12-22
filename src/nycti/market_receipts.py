@@ -30,7 +30,7 @@ def receipt_payload(receipt: MarketReceipt) -> dict[str, Any]:
         "display": receipt.display, **report_request(receipt),
         "rows": [{key: (None if isinstance(value, float) and not math.isfinite(value) else value)
                   for key, value in asdict(row).items()
-                  if key != "source" and not (key == "prior_price" and value is None)}
+                  if key != "source" and not (key in {"prior_price", "relative_pp"} and value is None)}
                  for row in receipt.report.rows],
     }
 
@@ -44,6 +44,7 @@ _PUBLIC_ROW_FIELDS = (
     "symbol", "price", "currency", "percent", "session", "basis", "timestamp", "reference_price", "unavailable",
     "regular_price", "regular_percent", "extended_price", "extended_percent", "extended_session", "prior_price",
     "start_date", "end_date", "adjustment", "market_cap", "reference_date",
+    "period", "eps", "revenue", "expected_eps", "expected_revenue", "guidance", "released", "ah_percent", "relative_pp",
 )
 
 

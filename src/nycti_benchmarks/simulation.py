@@ -11,21 +11,27 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from nycti.chat.action_confirmation import ActionConfirmationError, ActionConfirmationStore
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.tool_io import RequestScope
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.tools.registry import TOOL_SPECS
+from nycti.chat.tools.actions import ActionService
 from nycti.config import Settings
 from nycti.db.models import UserSettings
 from nycti.discord.reply_controls import LABELS, _dispatch
 from nycti.llm.tool_calls import LLMToolCall
 from nycti.llm.types import LLMChatTurn, LLMResult, LLMUsage
 from nycti.market_receipts import RECEIPTS_KEY
+from nycti.market_monitor import poll_market_watches
+from nycti.market_watches import leaderboard, personal_watches
 from nycti.market_reports import MarketReceipt
 from nycti.request_control import ActiveRequestRegistry
 from nycti.timing import elapsed_ms
 from nycti.yahoo import YahooFinanceHTTPError
+from nycti.yahoo.models import YahooMarketSnapshot
+from nycti.twelvedata.models import TwelveDataTimeSeries, TwelveDataTimeSeriesPoint
 from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW as NOW
 from nycti_benchmarks.fixture_tools import FixtureLedger, frozen_runtime
 from nycti_benchmarks.mock_discord import MockGuild
@@ -213,6 +219,64 @@ async def timed_probes(sample: int) -> list[dict]:
     if "my_stocks" in LABELS:  # The pre-button baseline has no equivalent click.
         cases.append("my-stocks")
     return list(await asyncio.gather(*(Probe(name, sample).run() for name in cases)))
+
+
+async def simulate_market_watches() -> dict[str, bool]:
+    """Exercise real proposals, permissions, SQLite, one-shot delivery and scoring without a Discord connection."""
+    async with MockGuild() as guild:
+        permissions = SimpleNamespace(view_channel=True, send_messages=True)
+        server = SimpleNamespace(id=11, me=object(), get_member=lambda uid: SimpleNamespace(id=uid))
+        channel = SimpleNamespace(guild=server, permissions_for=lambda _: permissions, send=AsyncMock())
+        bot = SimpleNamespace(get_channel=lambda cid: channel if cid == 22 else None)
+        initial = YahooMarketSnapshot("ACME", currency="USD", regular_timestamp=int(NOW.timestamp()),
+                                      regular_price=100, regular_previous_close=100)
+
+        async def history(symbol, **kwargs):
+            bar = TwelveDataTimeSeriesPoint("2026-07-13", high=115, low=95, close=101)
+            return TwelveDataTimeSeries(symbol, None, None, None, "USD", "1day", [bar])
+
+        yahoo = SimpleNamespace(get_market_snapshot=AsyncMock(return_value=initial), get_price_history=history)
+        actions = ActionService(bot, None, guild.db, None, None, ActionConfirmationStore(now=lambda: NOW), yahoo=yahoo)
+        runtime: Any = SimpleNamespace(bot=bot, actions=actions, yahoo_finance_client=yahoo)
+        checks = {}
+        for user, kind, condition, target in (
+            (1, "price", "below", "99"), (1, "move", "either", "5"),
+            (2, "prediction", "at_least", "115"), (3, "prediction", "above", "115"),
+        ):
+            who = dict(guild_id=11, channel_id=22, user_id=user)
+            scope = RequestScope(guild_id=11, channel_id=22, user_id=user, source_message_id=33, as_of=NOW)
+            args = dict(kind=kind, symbol="ACME", comparison=condition, target=target, through="2026-07-13")
+            proposal = (await TOOL_SPECS["market_watch"].invoke(runtime, json.dumps(args), scope)).proposal
+            if proposal is None:
+                return {"mock-watch-proposal": False}
+            if kind == "price":
+                checks["mock-before-confirm"] = "No active" in await personal_watches(guild.db, **who, now=NOW)
+                try:
+                    await actions.confirm_action(proposal.proposal_id, guild_id=11, channel_id=22, user_id=4)
+                except ActionConfirmationError as exc:
+                    checks["mock-wrong-owner"] = exc.code == "wrong_user"
+                else:
+                    checks["mock-wrong-owner"] = False
+            receipt = await actions.confirm_action(proposal.proposal_id, **who)
+            if "saved #" not in receipt and "locked #" not in receipt:
+                return {"mock-watch-confirm": False}
+        later = NOW + timedelta(minutes=5)
+        yahoo.get_market_snapshot.reset_mock()
+        yahoo.get_market_snapshot.return_value = replace(initial, regular_price=95, regular_timestamp=int(later.timestamp()))
+        await poll_market_watches(actions, guild_id=11, now=later)
+        sent = channel.send.await_args
+        checks["mock-shared-alert"] = bool(sent and yahoo.get_market_snapshot.await_count == 1
+            and sent.args[0].count("Alert #") == 2 and [u.id for u in sent.kwargs["allowed_mentions"].users] == [1])
+        # New process, same volume. Only the two predictions should remain active.
+        restarted = ActionService(bot, None, guild.db, None, None, yahoo=yahoo)
+        after_close = NOW + timedelta(days=3, hours=7)
+        await poll_market_watches(restarted, guild_id=11, now=after_close)
+        await poll_market_watches(restarted, guild_id=11, now=after_close)
+        scores = await leaderboard(guild.db, guild_id=11, channel_id=22)
+        checks["mock-prediction-resolve"] = "<@2>  +1" in scores and "<@3>  -1" in scores
+        checks["mock-no-double-ping"] = channel.send.await_count == 3
+        checks["mock-channel-privacy"] = "No scored" in await leaderboard(guild.db, guild_id=11, channel_id=23)
+        return checks
 
 
 def compare_runs(before: dict, after: dict) -> tuple[dict[str, tuple[float, float]], list[str]]:

@@ -7,6 +7,10 @@ from datetime import datetime, timedelta
 import logging
 from typing import Any
 
+from sqlalchemy import delete
+
+from nycti.db.models import MarketWatch
+
 from nycti.feedback_store import prune_expired_response_diagnostics
 from nycti.memory.maintenance import scrub_sensitive_memory
 from nycti.usage import (
@@ -47,6 +51,9 @@ async def run_retention_maintenance(database: Any, *, services: Any, policy: Ret
     """Only log committed work. Any failure rolls back the whole pass."""
     cutoff = now - timedelta(days=policy.usage_days)
     async with database.session() as session:
+        await session.execute(delete(MarketWatch).where(
+            MarketWatch.kind != "prediction", MarketWatch.status != "open", MarketWatch.resolved_at < cutoff,
+        ))
         counts = {
             "usage": await prune_usage_events_before(session, cutoff=cutoff),
             "debug": await prune_message_debug_events_before(session, cutoff=cutoff),

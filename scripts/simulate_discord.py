@@ -17,7 +17,7 @@ from nycti.llm.tool_calls import LLMToolCall
 from nycti_benchmarks.contracts import LiveBenchmarkSuiteResult
 from nycti_benchmarks.discord_context import run_agent_suite
 from nycti_benchmarks.review import _read, rescore
-from nycti_benchmarks.simulation import compare_runs, offline_settings, timed_probes, turn
+from nycti_benchmarks.simulation import compare_runs, offline_settings, simulate_market_watches, timed_probes, turn
 from nycti_benchmarks.suite import load_live_benchmark_manifest
 
 
@@ -88,6 +88,8 @@ async def scripted_checks() -> LiveBenchmarkSuiteResult:
     def call(tool: str, **args: Any):
         return turn("chat_reply", "", [LLMToolCall(tool, tool, json.dumps(args))])
 
+    release = ("https://bench.nycti.invalid/ir/2026/Rillstone-Memory-Systems-Announces-Third-Quarter-"
+               "Fiscal-2026-Results-and-Outlook/482acf/report")
     decisions = [
         turn("chat_reply", "Not necessarily. Revenue per person isn't pay; profit sharing matters.", []),
         turn("chat_reply", "A bigger team can raise the director's level, but not guarantee higher pay.", []),
@@ -102,11 +104,21 @@ async def scripted_checks() -> LiveBenchmarkSuiteResult:
         call("watchlist", action="add_report", finish=True),
         call("market_report", symbols=["NVDA"], session="overnight", finish=True),
         call("watchlist", action="add_report", finish=True),
+        call("web", queries=["Rillstone RLSM earnings"]),
+        turn("chat_reply", "Not yet, only the preview.", []),
+        call("web", queries=["Rillstone RLSM results", "RLSM consensus"]),
+        call("url_extract", url=release),
+        call("url_extract", url="https://bench.nycti.invalid/preview/rlsm"),
+        call("earnings_card", symbol="RLSM", period="Q3 FY2026", basis="Adjusted", eps="3.47",
+             release_url=release, revenue="7.92B", estimate_url="https://bench.nycti.invalid/preview/rlsm",
+             expected_eps="3.04", guidance="Business outlook for Q4 FY2026: revenue $8.6 billion +/- $0.2 billion; "
+             "adjusted EPS $3.85 +/- $0.10.", finish=True),
+        call("market_report", view="relative", period="ytd", finish=True),
     ]
     model = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decisions))
     return await run_agent_suite(
         offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
-        case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4"],
+        case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1"],
         repeats=1, evidence_mode=EvidenceMode.INTERNAL,
     )
 
@@ -132,6 +144,8 @@ async def simulate(repeats: int) -> dict:
     checks = {name: await replay(ARCHIVE / f"{name}-traces.md") for name in ("suite", "state-retest")}
     scripted = {a.case.case_id: {"status": a.status, "failures": a.evaluation.failed_checks}
                 for a in (await scripted_checks()).attempts}
+    for name, passed in (await simulate_market_watches()).items():
+        scripted[name] = {"status": "pass" if passed else "fail", "failures": []}
     probes = []
     for sample in range(repeats):
         probes.extend(await timed_probes(sample))

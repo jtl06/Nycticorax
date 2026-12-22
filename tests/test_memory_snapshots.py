@@ -140,6 +140,18 @@ class MemorySnapshotPolicyTests(unittest.TestCase):
         )
         self.assertEqual((1,), built.source_memory_ids)
 
+    def test_newest_decision_is_warm_for_a_week_from_confirmation_not_retrieval(self):
+        notes = [_memory(i, f"Selected tool {i}", category="project", memory_kind="episode",
+                         last_confirmed_at=NOW - timedelta(days=i), last_retrieved_at=NOW)
+                 for i in (2, 1, 8)]
+        recent = build_memory_snapshot(notes, scope_type=USER_SNAPSHOT_SCOPE, max_chars=500, now=NOW)
+        self.assertEqual((1,), recent.source_memory_ids)
+        self.assertIn("decision; confirmed=2026-08-06", recent.content_md)
+        later = build_memory_snapshot(notes, scope_type=USER_SNAPSHOT_SCOPE, max_chars=500, now=NOW+timedelta(days=7))
+        self.assertEqual((), later.source_memory_ids)
+        shared = build_memory_snapshot(notes, scope_type=GUILD_SNAPSHOT_SCOPE, max_chars=500, now=NOW)
+        self.assertFalse(shared.source_memory_ids)
+
     def test_core_snapshot_excludes_unreinforced_plans_and_typed_watchlists(self) -> None:
         plan = _memory(1, "Interview tomorrow", category="plan")
         ticker = _memory(

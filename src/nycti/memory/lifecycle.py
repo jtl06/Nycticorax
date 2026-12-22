@@ -183,7 +183,32 @@ def covered_ids(row: Memory) -> tuple[int, ...]:
 
 
 def memory_tag_set(row: Memory) -> set[str]:
-    return {str(tag).casefold() for tag in row.tags or ()}
+    return {str(tag).casefold() for tag in getattr(row, "tags", None) or ()}
+
+
+def recall_labels(row: Memory) -> str:
+    """Carry the same interpretation into snapshots, ranked matches and explicit recall."""
+    tags = memory_tag_set(row)
+    labels = []
+    if "inside_joke" in tags:
+        labels.append("inside joke, not a fact")
+    elif "catchphrase" in tags:
+        labels.append("catchphrase")
+    elif "emoji_meaning" in tags:
+        labels.append("emoji meaning")
+    if "corrected" in tags:
+        labels.append("corrected")
+    if getattr(row, "memory_kind", None) == MemoryKind.WORKING:
+        if row.category in {"project", "plan"}:
+            labels.append("temporary topic")
+        if expires := getattr(row, "expires_at", None):
+            labels.append(f"expires={as_utc(expires):%Y-%m-%d %H:%M} UTC")
+    if getattr(row, "memory_kind", None) == MemoryKind.EPISODE:
+        labels.append("decision")
+    if labels:
+        if confirmed := getattr(row, "last_confirmed_at", None):
+            labels.append(f"confirmed={as_utc(confirmed):%Y-%m-%d}")
+    return "".join(f"; {label}" for label in labels)
 
 
 def effective_memory_confidence(

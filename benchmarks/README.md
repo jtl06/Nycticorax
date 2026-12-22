@@ -144,7 +144,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
   --ledger .local/maintenance/experiment.sqlite3
 ```
 
-Omit `--case-id` to run all 16 scenarios (48 turns). Each repeat advances a simulated clock
+Omit `--case-id` to run all 18 scenarios (51 turns). Each repeat advances a simulated clock
 from July 10, 2026 15:30 UTC by the absolute `scenario_minute` of each turn.
 Recent chatter, actual replies, selected references and chart receipts carry forward.
 Synthetic disclosures in `context` seed an opted-in member once; the real memory
@@ -165,6 +165,12 @@ between revenue, team size and personal compensation without a salary lookup.
 Use `--case-id mock-copy-4` to test a four-turn report copy. A name alone
 must not trigger a save. A direct reply merges the displayed subset, not the
 original member's full list or a newer chart from another member.
+
+`mock-card-2` checks an earnings preview followed by a published release and
+one actual card. `mock-relative-1` checks YTD benchmark gaps, including a
+missing row. The offline simulator also exercises confirmation, coalesced
+alerts, scoring after restart and channel isolation in disposable SQLite.
+Market writes are not exposed to live benchmark models.
 
 For just the watchlist return chart, use `--case-id mock-ytd-1` instead.
 The live model sees "YTD gains for watchlist" without instructions to use a tool

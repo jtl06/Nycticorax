@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 import re
 
 from nycti.timezones import as_utc
 from nycti.db.models import Memory
 from nycti.memory.filtering import TICKER_PREFIXES, contains_sensitive_pattern
-from nycti.memory.lifecycle import PINNED_TAGS, MemoryKind, covered_ids, memory_tag_set, supported_memories
+from nycti.memory.lifecycle import PINNED_TAGS, MemoryKind, covered_ids, memory_tag_set, recall_labels, supported_memories
 from nycti.memory.queries import MemoryAccess
 from nycti.memory.visibility import MemoryVisibility
 
@@ -82,8 +82,18 @@ def build_memory_snapshot(
     """Rank and bound an already authorized view, never deleting durable memories."""
     now = as_utc(now or datetime.now(timezone.utc))
     candidates = [row for row in memories if row.summary.strip() and not contains_sensitive_pattern(row.summary)]
+    available = list(supported_memories(candidates, now))
+    # Leave room for one recent private decision, even on a terse callback
+    # without a lexical match. Reading it again does not restart the window.
+    decision = max(
+        (row for row in available if scope_type == USER_SNAPSHOT_SCOPE
+         and row.memory_kind == MemoryKind.EPISODE and row.category in {"plan", "project"}
+         and not (row.predicate or "").startswith(TICKER_PREFIXES)
+         and now - timedelta(days=7) <= as_utc(row.last_confirmed_at or row.created_at) <= now),
+        key=lambda row: (_timestamp(row.last_confirmed_at or row.created_at), row.id), default=None,
+    )
     ranked = sorted(
-        (row for row in supported_memories(candidates, now) if _is_core_snapshot_memory(row)),
+        (row for row in available if row is decision or _is_core_snapshot_memory(row)),
         key=lambda row: (memory_snapshot_score(row, now=now), _timestamp(row.updated_at), row.id),
         reverse=True,
     )
@@ -98,7 +108,7 @@ def build_memory_snapshot(
         normalized = _NORMALIZE_RE.sub(" ", summary.casefold()).strip()
         if not normalized or normalized in seen:
             continue
-        metadata = f"{row.memory_kind}; {row.category or 'general'}"
+        metadata = f"{row.memory_kind}; {row.category or 'general'}{recall_labels(row)}"
         if scope_type == GUILD_SNAPSHOT_SCOPE:
             metadata = f"{row.visibility}; owner_user_id={row.user_id}; {metadata}"
         line = f"- [{metadata}] {summary}"

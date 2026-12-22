@@ -52,6 +52,7 @@ class ChatToolExecutor:
     def __post_init__(self) -> None:
         self.actions = ActionService(
             self.bot, self.channel_alias_service, self.database, self.memory_service, self.reminder_service,
+            yahoo=self.yahoo_finance_client,
         )
 
     def available_tool_names(self, scope: RequestScope) -> frozenset[str]:

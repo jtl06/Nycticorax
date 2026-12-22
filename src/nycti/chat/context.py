@@ -18,7 +18,7 @@ from nycti.member_aliases import (
     member_alias_matches,
     member_identity_names,
 )
-from nycti.memory.lifecycle import build_memory_retrieval_plan
+from nycti.memory.lifecycle import build_memory_retrieval_plan, recall_labels
 from nycti.memory.visibility import is_member_fact
 from nycti.memory.watchlists import watchlist_order
 from nycti.procedures.service import format_procedure_matches
@@ -278,7 +278,7 @@ def _memory_line(memory: Any, member_id: int | None = None) -> str:
         if entities:
             tags.append("entities=" + ",".join(entities))
     tags.append(str(memory.category))
-    metadata = "; ".join(tags)
+    metadata = "; ".join(tags) + recall_labels(memory)
     if member_id is not None:
         return f"- user_id={member_id} [{metadata}] {memory.summary}"
     visibility = str(getattr(memory, "visibility", "private"))

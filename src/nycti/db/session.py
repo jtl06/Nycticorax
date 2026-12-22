@@ -23,6 +23,7 @@ LEGACY_FEEDBACK_PREFIX = "feedback_snapshot:"
 LEGACY_SCHEMA_MIGRATION = "20260903_001_legacy_schema_normalization"
 WATCHLIST_SCHEMA_MIGRATION = "20261005_002_explicit_market_watchlist"
 MEMORY_DATA_MIGRATION = "20261215_003_legacy_memory_metadata"
+MARKET_WATCH_MIGRATION = "20261222_004_market_watches"
 
 _LIFECYCLE = (
     "memory_kind", "status", "subject_key", "predicate", "object_text", "reinforcement_count",
@@ -52,6 +53,7 @@ class Database:
                 (LEGACY_SCHEMA_MIGRATION, _normalize_legacy_schema),
                 (WATCHLIST_SCHEMA_MIGRATION, _add_watchlist),
                 (MEMORY_DATA_MIGRATION, _upgrade_legacy_memories),
+                (MARKET_WATCH_MIGRATION, _check_market_watches),
             ):
                 if name not in applied:
                     await upgrade(connection)
@@ -61,6 +63,14 @@ class Database:
 async def _columns(connection: AsyncConnection, model: type[Base]) -> set[str]:
     columns = await connection.run_sync(lambda sync: inspect(sync).get_columns(model.__tablename__))
     return {column["name"] for column in columns}
+
+
+async def _check_market_watches(connection: AsyncConnection) -> None:
+    # create_all above adds the table and its two partial unique indexes on existing volumes.
+    from nycti.db.models import MarketWatch
+
+    if not set(MarketWatch.__table__.columns.keys()) <= await _columns(connection, MarketWatch):
+        raise RuntimeError("Incompatible market_watches schema")
 
 
 async def _add_columns(connection: AsyncConnection, model: type[Base], *names: str) -> set[str]:

@@ -28,6 +28,7 @@ from nycti.discord.registration import register_bot_commands
 from nycti.feedback import ResponseDiagnostics, report_message
 from nycti.formatting import format_discord_message_link, render_custom_emoji_aliases
 from nycti.message_context import MessageContextCollector
+from nycti.market_monitor import POLL_SECONDS, poll_market_watches
 from nycti.memory.background import BackgroundMemoryWriter
 from nycti.emoji_catalog import EmojiCatalog, guild_replacements
 from nycti.emoji_learning import EmojiLearner
@@ -142,6 +143,10 @@ class NyctiBot(commands.Bot):
             self._background_procedure_learner.start()
         await self.tree.sync(guild=self._command_guild)
         self._spawn("reminder_poll", self._run_reminder_poll_loop())
+        self._spawn("market_watches", _poll_forever(
+            self, lambda: poll_market_watches(self.services.actions, guild_id=self.settings.discord_guild_id),
+            interval=POLL_SECONDS, failure="Market watch polling failed.",
+        ))
         if self.settings.error_debug_channel_id is not None:
             self._spawn("daily_log_summary", _poll_forever(
                 self,

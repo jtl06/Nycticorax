@@ -35,6 +35,32 @@ changes.
 - `/show debug:true` shows a run trace. `/logs` summarizes timings, tools and usage.
   See `/help` for the full command list.
 
+## Market extras
+
+- **“MU earnings card”** compares reported USD figures with available estimates,
+  quotes the outlook and shows release-day AH when available. Use **Sources** to
+  check the documents. No matching release means no card.
+- **“My watchlist vs the market YTD”** compares daily price returns with SPY,
+  QQQ and SOXX. A +2 pp gap means 2 percentage points ahead. **vs Market**
+  privately compares the chart's basket over its period (one trading day on
+  a quote chart). Up to 20 tickers. Unmatched dates or currencies get N/A.
+- **“Ping me if AMD drops below $120”** includes extended hours. **“Alert me if
+  MU moves 5% either way”** uses regular prices vs the previous close.
+  After `/confirm`, Nycti checks about every five minutes and pings you once
+  in the original channel. Brief moves or delayed quotes may be missed.
+  Alerts default to 30 days. `/alerts` lists active watches; `/alerts cancel:3`
+  cancels your alert #3 here.
+- **“Record my prediction: NVDA hits $250 by March 31”** proposes a no-money
+  call. Confirmation locks it. Only full regular sessions after confirmation
+  count, through the stated date (Eastern). Nycti checks highs/lows after
+  close. `/leaderboard` scores +1 per hit and -1 per miss in this channel.
+  Incomplete coverage waits up to seven days, then voids without points.
+
+Watches require a US ticker, not a brokerage connection. Limit: 10 active
+per member, 40 per server, at most one year. Polling never calls a language
+model. General memory stays opt-in; it can carry a recent project decision
+into a follow-up and distinguishes temporary topics and inside jokes from facts.
+
 ## Run locally
 
 Use Python 3.11+ and a development Discord bot with Message Content Intent enabled.

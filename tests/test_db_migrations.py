@@ -10,7 +10,9 @@ from nycti.config import Settings
 from nycti.db.models import AppState, Base
 from nycti.db.models import ResponseDiagnosticMessageRecord as Message
 from nycti.db.models import ResponseDiagnosticSnapshotRecord as Snapshot
-from nycti.db.session import Database, LEGACY_SCHEMA_MIGRATION, MEMORY_DATA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION
+from nycti.db.session import (
+    Database, LEGACY_SCHEMA_MIGRATION, MARKET_WATCH_MIGRATION, MEMORY_DATA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION,
+)
 
 
 class MigrationTests(unittest.IsolatedAsyncioTestCase):
@@ -53,7 +55,7 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         await db.init_models()
         async with db.engine.connect() as conn:
             self.assertEqual(("fact", None), (await conn.exec_driver_sql("SELECT memory_kind, updated_at FROM memories")).one())
-            self.assertEqual([LEGACY_SCHEMA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION, MEMORY_DATA_MIGRATION],
+            self.assertEqual([LEGACY_SCHEMA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION, MEMORY_DATA_MIGRATION, MARKET_WATCH_MIGRATION],
                              list((await conn.exec_driver_sql("SELECT name FROM schema_migrations ORDER BY rowid")).scalars()))
 
     async def test_file_rollback_leaves_legacy_database_retryable(self):

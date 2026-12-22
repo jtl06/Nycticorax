@@ -122,6 +122,8 @@ class RequestScope:
     as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
     writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)
     web_reads: dict[tuple, SearchRead] = field(default_factory=dict, repr=False, compare=False)
+    # Actual provider excerpts only: never the model-supplied extract focus or search query.
+    opened_pages: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False, compare=False)
     # Nested calls must be accounted even if the outer tool is cancelled before returning a receipt.
     usage_records: list[LLMUsage] = field(default_factory=list, repr=False, compare=False)
     work_deadline: float | None = field(default=None, repr=False, compare=False)

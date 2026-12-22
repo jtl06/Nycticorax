@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import time
 
-from nycti.chat.action_confirmation import ActionProposal, render_action_proposal_card
+from nycti.chat.action_confirmation import ActionKind, ActionProposal, render_action_proposal_card
+from nycti.market_watches import OPERATORS, WATCH_KINDS, WatchTerms
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
@@ -217,6 +219,33 @@ async def report_issue(runtime, payload: IssueArguments, context: RequestScope) 
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MarketWatchArguments(ToolInput):
+    strict_json = True
+    kind: str = argument(choices=WATCH_KINDS)
+    symbol: str = argument("One US ticker", maximum=10)
+    comparison: str = argument("Strict above/below, inclusive at_least/at_most; either for absolute move.", choices=tuple(OPERATORS))
+    target: str = argument("Decimal USD price, or signed percent for move (-5 means down 5%).")
+    through: str | None = argument("Inclusive YYYY-MM-DD ET; required for predictions. Alerts default to 30 days.", default=None)
+
+
+async def market_watch(runtime, payload: MarketWatchArguments, context: RequestScope) -> ToolExecutionResult:
+    if context.guild_id is None or context.channel_id is None:
+        return _error("Market watches require a server channel.")
+    try:
+        terms = WatchTerms.build(payload.kind, payload.symbol, payload.comparison, payload.target,
+                                 payload.through, context.as_of or datetime.now(timezone.utc))
+        if not await runtime.actions.authorized_channel(context.guild_id, context.channel_id, context.user_id):
+            return _error("I can't send a market notification here.")
+        proposal = await runtime.actions.action_confirmations.propose(
+            kind=ActionKind.MARKET_WATCH, payload=terms, guild_id=context.guild_id,
+            request_channel_id=context.channel_id, user_id=context.user_id, source_message_id=context.source_message_id,
+        )
+    except ValueError as exc:
+        return _error(f"Watch not proposed: {exc}")
+    return _proposal_result(proposal, "market_watch")
+
+
 async def create_reminder(runtime, payload: ReminderToolArguments, context: RequestScope) -> ToolExecutionResult:
     result = await runtime.actions.propose_reminder(
         guild_id=context.guild_id,
@@ -258,6 +287,17 @@ def _proposal_result(result: ActionProposal | str, kind: str) -> ToolExecutionRe
 
 
 TOOLS = (
+    spec.ToolSpec(
+        name="market_watch", evidence=spec.Evidence.NONE,
+        description=(
+            "Propose only an explicitly requested one-shot price alert (including extended), regular-session "
+            "percentage move alert, or no-money prediction scored on full regular trading days. "
+            "For 'hits' use inclusive thresholds. Requires /confirm; never register casual remarks. "
+            "Use /alerts to list or cancel alerts and /leaderboard for channel standings."
+        ),
+        handler=market_watch, available=lambda r, s: spec.with_message(r, s) and r.yahoo_finance_client is not None,
+        read_only=False, timeout_seconds=8,
+    ),
     spec.ToolSpec(
         name=spec.GET_CHANNEL_CONTEXT_TOOL_NAME,
         description=(

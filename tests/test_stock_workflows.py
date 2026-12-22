@@ -576,7 +576,7 @@ class StockWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.reports[0].symbols, ("AAA", "BBB"))
         self.assertEqual(len(render_receipt_images(reply.answer, reply.receipts).images), 1)
         actions = reply_actions(reply)
-        self.assertEqual(list(actions), ["refresh", "my_stocks", "performance", "drawdown", "why"])
+        self.assertEqual(list(actions), ["refresh", "my_stocks", "performance", "drawdown", "relative", "why"])
         snapshot = SimpleNamespace(metrics={RECEIPTS_KEY: serialize_receipts(reply.reports)})
         self.assertEqual(actions, snapshot_actions(snapshot))
 

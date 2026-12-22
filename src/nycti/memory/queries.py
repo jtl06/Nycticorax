@@ -31,6 +31,11 @@ from nycti.memory.visibility import (
 
 MAX_CANDIDATES_PER_POOL = 300
 _PRIVATE = MemoryVisibility.PRIVATE
+_TOPICS = ("project", "plan")
+
+
+def _working_topic(row: Memory | Row[Any]) -> bool:
+    return row.memory_kind == MemoryKind.WORKING and row.category in _TOPICS
 
 
 def unexpired(now: datetime, *, history: bool = False) -> Any:
@@ -70,7 +75,7 @@ async def write_targets(
     stmt = select(Memory).where(
         valid_at(now), Memory.user_id == incoming.user_id, Memory.visibility == incoming.visibility, match,
     )
-    if incoming.visibility != _PRIVATE:
+    if incoming.visibility != _PRIVATE or _working_topic(incoming):
         stmt = stmt.where(Memory.guild_id == incoming.guild_id)
     rows = (await session.scalars(stmt.order_by(Memory.updated_at.desc(), Memory.created_at.desc()))).all()
     current = next((r for r in rows if r.subject_key == incoming.subject_key and r.predicate == incoming.predicate), None)
@@ -87,7 +92,7 @@ class MemoryAccess:
     guild_id: int | None
     scopes: frozenset[MemoryVisibility] = frozenset(MemoryVisibility)
     owners: tuple[int, ...] | None = None
-    # Prompt snapshots show private rows from DMs or this guild only; recall reads all of them.
+    # Private preferences can travel. Temporary conversations never cross server/DM boundaries.
     private_guild_bound: bool = False
     # Direct low-level retrieval can inspect shared rows without a caller profile.
     require_enabled_requester: bool = False
@@ -99,7 +104,11 @@ class MemoryAccess:
         pools: list[Any] = []
         requester = self.requester_user_id
         if _PRIVATE in self.scopes and requester is not None and (self.owners is None or requester in self.owners):
-            private = [Memory.visibility == _PRIVATE.value, Memory.user_id == requester]
+            private = [
+                Memory.visibility == _PRIVATE.value, Memory.user_id == requester,
+                or_(Memory.memory_kind != MemoryKind.WORKING, Memory.category.not_in(_TOPICS),
+                    Memory.guild_id == self.guild_id),
+            ]
             if self.private_guild_bound:
                 private.append(or_(Memory.guild_id.is_(None), Memory.guild_id == self.guild_id))
             pools.append(and_(*private))
@@ -120,7 +129,7 @@ class MemoryAccess:
         return current_values(
             now,
             Memory.user_id, Memory.guild_id, Memory.visibility, Memory.status, Memory.valid_from,
-            Memory.valid_until, Memory.expires_at, Memory.predicate, *columns,
+            Memory.valid_until, Memory.expires_at, Memory.predicate, Memory.memory_kind, Memory.category, *columns,
         ).where(or_(false(), *self.pools()))
 
     def visible_scope(
@@ -135,6 +144,8 @@ class MemoryAccess:
             return None
         if scope is _PRIVATE:
             if self.requester_user_id is None or memory.user_id != self.requester_user_id:
+                return None
+            if _working_topic(memory) and memory.guild_id != self.guild_id:
                 return None
             if self.private_guild_bound and memory.guild_id not in (None, self.guild_id):
                 return None
@@ -197,7 +208,7 @@ async def load_extraction_keys(
     """Only current private and lore keys, never values or sensitive identifiers."""
     access = MemoryAccess(user_id, guild_id, frozenset({_PRIVATE, MemoryVisibility.LORE}), private_guild_bound=True)
     stmt = access.current(now).where(
-        Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE]),
+        Memory.memory_kind.in_([MemoryKind.FACT, MemoryKind.LORE, MemoryKind.WORKING]),
     ).order_by(Memory.last_confirmed_at.desc(), Memory.id.desc()).limit(64)
     keys = dict.fromkeys(
         f"{scope}:{key}" for row in await session.execute(stmt)

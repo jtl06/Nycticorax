@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from functools import cached_property
 
-from nycti.market_models import SESSION_LABELS, MarketAnalysis, MarketReport, QuoteRow, finite_number
+from nycti.market_models import SESSION_LABELS, EarningsReport, MarketAnalysis, MarketReport, QuoteRow, finite_number
 
 DISPLAY_SESSIONS = {"after-hours": "AH", "overnight": "overnight market", "last regular": "close"}
 
@@ -18,7 +18,8 @@ def display_price(value: float | None, currency: str) -> str:
 def analysis_heading(report: MarketAnalysis) -> tuple[str, str]:
     """Share dates only when every available row covers the same interval."""
     period = report.period.upper().replace("MO", "M")
-    title = f"{period} price returns" if report.view == "performance" else f"{period} drawdown"
+    title = f"{period} " + {"performance": "price returns", "relative": "relative returns",
+                           "drawdown": "drawdown"}[report.view]
     windows = {(r.start_date, r.end_date) for r in report.rows if r.percent is not None}
     if len(windows) == 1:
         start, end = windows.pop()
@@ -31,7 +32,7 @@ def analysis_heading(report: MarketAnalysis) -> tuple[str, str]:
 class MarketReceipt:
     """Authoritative result and requested presentation, never reconstructed from model output."""
 
-    report: MarketReport | MarketAnalysis
+    report: MarketReport | MarketAnalysis | EarningsReport
     display: str = "text"
 
     @property
@@ -85,7 +86,16 @@ def render_quote(row: QuoteRow, *, include_timestamps: bool = False) -> str:
     return f"- {direction} {row.symbol}: {price} | {change} | {session}{delta}"
 
 
-def render_market_report(report: MarketReport | MarketAnalysis, *, include_timestamps: bool = False) -> str:
+def render_market_report(report: MarketReport | MarketAnalysis | EarningsReport, *, include_timestamps: bool = False) -> str:
+    if isinstance(report, EarningsReport):
+        row, = report.rows
+        ah = f"{row.ah_percent:+.2f}% vs close" if row.ah_percent is not None else "N/A"
+        return "\n".join([
+            f"**{row.symbol} | {row.period}** {row.released}".rstrip(),
+            f"{row.basis} EPS: {row.eps} vs {row.expected_eps} expected",
+            f"Revenue: {row.revenue} vs {row.expected_revenue} expected",
+            f"Outlook: {row.guidance}", f"AH: {ah} | {row.source}",
+        ])
     if isinstance(report, MarketAnalysis):
         return _render_analysis(report, include_timestamps=include_timestamps)
     label = SESSION_LABELS.get(report.requested_session, "latest available")
@@ -107,7 +117,8 @@ def _render_analysis(report: MarketAnalysis, *, include_timestamps: bool = False
             lines.append(f"- {row.symbol}: {row.currency} {row.market_cap / scale:,.2f}{unit}{debug}")
         return "\n".join(lines)
     title, window = analysis_heading(report)
-    basis = "Excludes dividends" if report.view == "performance" else "From range high"
+    basis = {"performance": "Excludes dividends", "relative": "Differences in pp; excludes dividends",
+             "drawdown": "From range high"}[report.view]
     lines = [" | ".join(part for part in (title, window, basis) if part) + ":"]
     for row in report.rows:
         if row.percent is None:
@@ -122,5 +133,11 @@ def _render_analysis(report: MarketAnalysis, *, include_timestamps: bool = False
             latest += f" ({row.end_date})"
         detail = (f" | {row.start_date} to {row.end_date} | {row.adjustment} ({row.source})"
                   if include_timestamps else "")
-        lines.append(f"- {row.symbol}: {row.percent:+.2f}% | {reference} to {latest}{detail}")
+        if row.relative_pp:
+            gaps = " | ".join(f"vs {ticker} " + (f"{gap:+.2f}pp" if gap is not None else "N/A")
+                              for ticker, gap in row.relative_pp.items())
+            dates = "" if window else f" | {row.start_date} to {row.end_date}"
+            lines.append(f"- {row.symbol}: {row.percent:+.2f}% | {gaps}{dates}{detail}")
+        else:
+            lines.append(f"- {row.symbol}: {row.percent:+.2f}% | {reference} to {latest}{detail}")
     return "\n".join(lines)

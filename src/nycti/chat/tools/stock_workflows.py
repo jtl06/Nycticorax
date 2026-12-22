@@ -14,7 +14,7 @@ from nycti.market_models import MarketAnalysis, MarketReport
 
 WATCHLIST_ACTIONS = ("get", "add", "add_report", "remove", "replace", "reset")
 MARKET_SESSIONS = ("latest", "regular", "pre", "post", "overnight")
-MARKET_VIEWS = ("quotes", "performance", "drawdown", "valuation")
+MARKET_VIEWS = ("quotes", "performance", "relative", "drawdown", "valuation")
 MARKET_DISPLAYS = ("image", "text")
 SYMBOL_RE = re.compile(r"[A-Z^][A-Z0-9.^=/:-]{0,19}")
 
@@ -72,7 +72,7 @@ class MarketReportArguments(ToolInput):
         choices=MARKET_VIEWS, default="quotes",
     )
     period: str = argument(
-        "Analysis range, default 1mo. Price returns are not dividend-reinvested returns.",
+        "Analysis range, default 1mo (1d for relative). Price returns exclude dividends.",
         choices=PERIODS, default="1mo",
     )
     display: str = argument(
@@ -94,6 +94,8 @@ class MarketReportArguments(ToolInput):
         if symbols is None:
             raise ValueError("symbols")
         data["symbols"] = symbols
+        if data.get("view") == "relative" and not data.get("period"):
+            data["period"] = "1d"
 
     def __post_init__(self):
         if self.view != "quotes" and (len(self.symbols) > ANALYSIS_MAX_SYMBOLS or self.session not in ("latest", "regular")):
@@ -212,7 +214,8 @@ TOOLS = (
         handler=market_report, available=spec.prices, read_only=True,
         timeout_seconds=25, budget_cost_units=4,
         description=(
-            "Render quotes, performance and drawdown as watchlist charts (text only on request). Empty symbols use the "
+            "Render watchlist charts (text only on request). Use relative for leaders/laggards vs SPY, QQQ "
+            "and SOXX in percentage points over matching trading dates. Empty symbols use the "
             "caller's full saved watchlist, explicit symbols select up to 40. Use latest for casual AH/overnight "
             "requests; reserve strict sessions for explicit session-only requests. Never relabel the session. "
             "Analysis views support up to 20 symbols over at most a year. Drawdown uses the range high, not ATH. "

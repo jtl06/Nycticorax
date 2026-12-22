@@ -82,6 +82,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                     procedures.schedule_from_reply.assert_not_called()
                     self.assertEqual(reply.metrics, {})
 
+    async def test_watch_proposal_does_not_become_a_personal_preference_or_procedure(self):
+        agent, _ = build_application(self.runtime)
+        self.addAsyncCleanup(agent.close)
+        memory, procedures = Mock(), Mock()
+        reply = AgentReply("Confirm", {}, StopReason.FINAL_TEXT, "success", successful_tools=frozenset({"market_watch"}))
+        agent.after_delivery(self.request, reply, complete=True, memory=memory, procedures=procedures)
+        memory.schedule.assert_not_called()
+        procedures.schedule_from_reply.assert_not_called()
+
     async def test_discord_feedback_receipt_belongs_to_one_run(self):
         bot = NyctiBot(self.runtime)
         self.addAsyncCleanup(bot.close)

@@ -29,6 +29,8 @@ from nycti.youtube import (
 
 LOGGER = logging.getLogger(__name__)
 FINANCIAL_URL_HINTS = (
+    "sec.gov/archives/",
+    "ir.",
     "investor.",
     "/investor",
     "/financial",
@@ -267,6 +269,10 @@ async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> Too
         extract_response,
         max_chars=3200 if default_extract_query(url) else 1800,
     )
+    if context is not None and extract_response.results:
+        first = extract_response.results[0]
+        if first.url.rstrip("/") == url.rstrip("/"):
+            context.opened_pages[first.url] = (first.title[:300], " ".join(first.raw_content.split())[:3200])
     if page is not None and extract_response.results:
         result += "\nMarket-page interpretation: " + page.notes
     return ToolExecutionResult(result, ToolStatus.OK if extract_response.results else ToolStatus.EMPTY,
@@ -339,8 +345,9 @@ TOOLS = (
     spec.ToolSpec(
         name=spec.WEB_SEARCH_TOOL_NAME, evidence=spec.Evidence.PUBLIC,
         description=(
-            "Search fresh public facts. Batch up to four focused queries. Prefer official filings/releases for "
-            "earnings. For catalysts, use topic=finance with company and same-session market or sector queries "
+            "Search fresh public facts. Batch up to four focused queries. For earnings, look up official issuer IR, "
+            "the SEC release exhibit and consensus together; open the release with url_extract for earnings_card. "
+            "For catalysts, use topic=finance with company and same-session market or sector queries "
             "together. Distinguish verified causes from forecasts; do not infer a deal's terms. Use local-language "
             "queries for regional research and translate the results. Extract a discovered page only for missing or "
             "conflicting evidence."

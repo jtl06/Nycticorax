@@ -1,11 +1,11 @@
 """The explicit inventory. Capabilities own schemas, handlers and admission policy."""
 from collections.abc import Collection
 
-from nycti.chat.tools import content, handlers, market, memory, research, stock_workflows
+from nycti.chat.tools import content, earnings, handlers, market, memory, research, stock_workflows
 from nycti.chat.tools.schemas import Evidence, Schedule, ToolSpec
 
 TOOL_SPECS: dict[str, ToolSpec] = {}
-for group in (stock_workflows, market, research, memory, content, handlers):
+for group in (stock_workflows, earnings, market, research, memory, content, handlers):
     for spec in group.TOOLS:
         if spec.name in TOOL_SPECS:
             raise ValueError(f"Duplicate tool: {spec.name}")

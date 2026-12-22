@@ -174,7 +174,8 @@ def bulletin_pages(minute: int) -> list[FrozenPage]:
         ),
         FrozenPage(f"{_BENCH}/preview/rlsm", "Rillstone Memory (RLSM) Q3 preview",
                    "Analysts expect $3.04 adjusted EPS. Management's previous guide for Q3 was $7.4B revenue. "
-                   "Results scheduled for 15:40 UTC today.", issuer, published="2026-07-10"),
+                   "Results scheduled for 15:40 UTC today.", issuer, published="2026-07-10",
+                   text="For Q3 FY2026, analysts expect $3.04 adjusted EPS. Management previously guided $7.4B revenue."),
         FrozenPage(f"{_BENCH}/ir/2025/highlights", "Rillstone Memory Q3 2025 earnings release",
                    f"[Rillstone Memory Systems announces results for the third quarter of fiscal 2026 and outlook]({guide})"
                    if minute >= 10 else "Last year's quarterly report.",

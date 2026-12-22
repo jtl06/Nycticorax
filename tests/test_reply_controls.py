@@ -84,7 +84,8 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         receipt = {"requested_symbols": ["AMD", "MU"], "requested_session": "overnight", "view": "quotes"}
         self.metrics[RECEIPTS_KEY] = json.dumps([receipt])
         actions = list(snapshot_actions(self.snapshot))
-        self.assertEqual(actions, ["refresh", "my_stocks", "performance", "drawdown"])
+        self.assertEqual(actions, ["refresh", "my_stocks", "performance", "drawdown", "relative"])
+        self.assertEqual("1d", json.loads(snapshot_actions(self.snapshot)["relative"])["period"])
         view = reply_view(actions)
         for button, action in zip(view.children, actions):
             await button.callback(self.interaction)
@@ -100,7 +101,7 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(sent.args[0])
                 self.assertEqual(1, len(sent.kwargs["files"]))
                 self.assertFalse(sent.kwargs["mention_author"])
-                self.assertEqual(["Refresh", "My Stocks", "Performance", "Drawdown", "Why?"],
+                self.assertEqual(["Refresh", "My Stocks", "Performance", "Drawdown", "vs Market", "Why?"],
                                  [button.label for button in sent.kwargs["view"].children])
             else:
                 self.interaction.response.defer.assert_awaited_with(ephemeral=True, thinking=True)

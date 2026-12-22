@@ -77,6 +77,7 @@ NOW = datetime(2026, 12, 15, tzinfo=timezone.utc)
 def _row(visibility: object, owner: int = 1, guild: int | None = 10, **fields: object) -> SimpleNamespace:
     values: dict[str, object] = {
         "visibility": visibility, "user_id": owner, "guild_id": guild,
+        "memory_kind": "fact", "category": "preference",
         "status": "active", "valid_from": None, "valid_until": None, "expires_at": None,
     }
     values.update(fields)
@@ -86,6 +87,11 @@ def _row(visibility: object, owner: int = 1, guild: int | None = 10, **fields: o
 _SNAPSHOT = MemoryAccess(1, 10, frozenset({MemoryVisibility.PRIVATE}), private_guild_bound=True)
 # (case name, access, row, include history, expected): rows the SQL pools should never return.
 GATE_CASES: tuple[tuple[str, MemoryAccess, SimpleNamespace, bool, bool], ...] = (
+    ("other_server_topic", MemoryAccess(1, 11),
+     _row("private", memory_kind="working", category="project"), False, False),
+    ("dm_topic_in_server", MemoryAccess(1, 10),
+     _row("private", guild=None, memory_kind="working", category="plan"), False, False),
+    ("personal_style", MemoryAccess(1, 11), _row("private", memory_kind="working"), False, True),
     ("expired_window", MemoryAccess(1, 10), _row("private", expires_at=NOW), False, False),
     ("not_yet_valid", MemoryAccess(1, 10), _row("private", valid_from=NOW + timedelta(seconds=1)), False, False),
     ("superseded_without_history", MemoryAccess(1, 10), _row("private", status="superseded"), False, False),

@@ -153,6 +153,9 @@ class Agent:
         """Only a delivered live answer can feed learning. Procedures apply stricter checks."""
         if not complete or not request.include_memories or reply.status not in {"success", "recovered"}:
             return
+        if "market_watch" in reply.successful_tools:
+            # Only /confirm can persist these terms. A proposed target isn't a preference or holding.
+            return
         ids = request.message_ids()
         memory.schedule(
             **ids, current_message=request.prompt,

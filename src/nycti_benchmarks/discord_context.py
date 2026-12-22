@@ -173,6 +173,7 @@ async def execute_benchmark_case(
         combined_metrics["benchmark_chart_caption_chars"] = len(caption.strip())
         if charts and len(reply.reports) == 1:
             combined_metrics["benchmark_chart_period"] = reply.reports[0].report.period
+            combined_metrics["benchmark_chart_view"] = reply.reports[0].report.view
         channel_content = caption or f"[{len(images)} attachment(s)]"
     combined_metrics["end_to_end_ms"] = elapsed_ms(case_started_at)
     return LiveBenchmarkExecution(answer=reply.text, metrics=combined_metrics, channel_content=channel_content,

@@ -32,10 +32,11 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 LABELS = {"refresh": "Refresh", "my_stocks": "My Stocks", "performance": "Performance", "drawdown": "Drawdown",
+          "relative": "vs Market",
           "sources": "Sources", "research": "Dig deeper", "summary": "Summarize",
           "retry": "Retry", "report": "Report", "expand": "Expand", "why": "Why?"}
 _READS = READ_ONLY_TOOL_NAMES - {"channel_ctx", "memory_search"}
-_BASKET_ACTIONS = ("refresh", "performance", "drawdown")
+_BASKET_ACTIONS = ("refresh", "performance", "drawdown", "relative")
 _MARKET_ACTIONS = {*_BASKET_ACTIONS, "my_stocks"}
 
 
@@ -63,7 +64,9 @@ def _actions(
     if status in {"fallback", "failed"}:
         return {"retry": "", "report": ""}
     actions: dict[str, str] = {}
-    if reports is None:
+    if reports is None or (isinstance(reports, list) and reports and all(
+        isinstance(r, dict) and r.get("view") == "earnings" for r in reports
+    )):
         if sources:
             actions["sources"] = "\n".join(f"<{url}>" for url in sources)
         if tools & PUBLIC_SOURCE_TOOL_NAMES:
@@ -84,7 +87,7 @@ def _actions(
             "symbols": report.get("requested_symbols"),
             "session": report.get("requested_session") if action == "refresh" else "latest",
             "view": report.get("view", "quotes") if action == "refresh" else action,
-            "period": report.get("period") or "1mo", "finish": True,
+            "period": report.get("period") or ("1d" if action == "relative" else "1mo"), "finish": True,
             "display": report.get("display", "image") if action == "refresh" else "image",
         }
         parsed = MarketReportArguments.from_payload(payload)

@@ -114,6 +114,38 @@ class MemoryConversationTests(DatabaseCase):
                 self.assertEqual(expected, [row.summary for row in hits])
                 self.assertNotIn("short answers", snapshot.rendered)
 
+    async def test_timed_focus_stays_private_expires_and_cannot_be_clipped_into_a_permanent_fact(self):
+        message = "I'm working on the Quartz release for the next 3 days."
+        await self.say(1, message, fact(message, "release_focus", "Working on Quartz", category="project",
+                                      memory_kind="fact", visibility="guild_shared", ttl_days=30))
+        mine = await self.ask(1, "what next?")
+        self.assertIn("temporary topic", mine.memory_snapshot_block)
+        self.assertIn("expires=", mine.memory_snapshot_block)
+        elsewhere = await self.ask(1, "Quartz", guild=11)
+        self.assertNotIn("Quartz", elsewhere.memory_snapshot_block)
+        self.assertFalse(elsewhere.retrieved_memories)
+        other = await self.ask(2, "Quartz", mentions=(1,))
+        self.assertNotIn("Quartz", other.memory_snapshot_block + other.mentioned_user_memories_block)
+        self.assertFalse(other.retrieved_memories)
+        await self.say(1, message, fact("I'm working on the Quartz release", "clipped", "Stale Quartz", category="project"))
+        async with self.sessions() as db:
+            note, = (await db.scalars(select(Memory))).all()
+            self.assertEqual(("private", "working", None), (note.visibility, note.memory_kind, note.source_excerpt))
+            self.assertEqual(timedelta(days=3), note.expires_at - note.valid_from)
+            blocks, matches = await self.memory.recall_for_prompt(
+                db, user_id=1, guild_id=10, query="Quartz", include_history=True, now=note.expires_at,
+            )
+            self.assertEqual(("", []), (blocks.rendered, matches))
+
+    async def test_joke_label_survives_both_prompt_paths(self):
+        message = "Our running joke is that the printer eats quarterly reports."
+        await self.say(1, message, fact(message, "printer_myth", "The printer eats quarterly reports", category="lore"))
+        self.assertIn("inside joke, not a fact", (await self.ask(2, "hi")).memory_snapshot_block)
+        self.assertIn("inside joke, not a fact", (await self.ask(2, "printer")).memories_block)
+        elsewhere = await self.ask(2, "printer", guild=11)
+        self.assertFalse(elsewhere.retrieved_memories)
+        self.assertNotIn("printer", elsewhere.memory_snapshot_block)
+
     async def test_style_requires_standing_author_evidence_even_on_feedback(self):
         for message, evidence, key in (
             ("lol nice essay", "lol nice essay", "response_length"),

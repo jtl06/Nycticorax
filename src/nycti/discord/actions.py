@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 from typing import Any
 
@@ -9,6 +10,7 @@ from discord import app_commands
 
 from nycti.chat.action_confirmation import ActionConfirmationError
 from nycti.discord.common import SERVER_ONLY_MESSAGE, respond
+from nycti.market_watches import leaderboard, personal_watches
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
     try_discord_request,
@@ -17,11 +19,11 @@ from nycti.discord.rate_limits import (
 LOGGER = logging.getLogger(__name__)
 CONFIRMATION_TIMEOUT_MESSAGE = (
     "Confirmation timed out, so the action's final status is unknown. Check the target channel or "
-    "your reminders or server emojis before requesting another action."
+    "your reminders, /alerts or server emojis before requesting another action."
 )
 CONFIRMATION_ERROR_MESSAGE = (
     "Nycti could not verify the confirmed action's final status. It may have completed; check the "
-    "target channel, your reminders, or server emojis before retrying."
+    "target channel, your reminders, /alerts or server emojis before retrying."
 )
 
 
@@ -60,6 +62,25 @@ def format_confirmation_failure(exc: Exception) -> str:
 
 
 def register_action_commands(bot: Any, *, guild: Any = None) -> None:
+    @bot.tree.command(name="alerts", description="List your watches here or cancel a one-shot alert.", guild=guild)
+    @app_commands.describe(cancel="Alert number to cancel; confirmed predictions are locked")
+    async def alerts(interaction: discord.Interaction, cancel: app_commands.Range[int, 1] | None = None) -> None:
+        if interaction.guild_id is None or interaction.channel_id is None:
+            await respond(interaction, SERVER_ONLY_MESSAGE)
+            return
+        result = await personal_watches(bot.database, guild_id=interaction.guild_id, channel_id=interaction.channel_id,
+                                        user_id=interaction.user.id, cancel=cancel, now=datetime.now(timezone.utc))
+        await respond(interaction, result)
+
+    @bot.tree.command(name="leaderboard", description="Show this channel's prediction standings.", guild=guild)
+    async def standings(interaction: discord.Interaction) -> None:
+        if interaction.guild_id is None or interaction.channel_id is None:
+            await respond(interaction, SERVER_ONLY_MESSAGE)
+            return
+        result = await leaderboard(bot.database, guild_id=interaction.guild_id, channel_id=interaction.channel_id)
+        await try_discord_request(lambda: interaction.response.send_message(
+            result, allowed_mentions=discord.AllowedMentions.none()))
+
     @bot.tree.command(name="confirm", description="Confirm one exact Nycti action proposal.", guild=guild)
     @app_commands.describe(proposal="Proposal ID shown by Nycti, such as act_abc123")
     async def confirm(interaction: discord.Interaction, proposal: str) -> None:

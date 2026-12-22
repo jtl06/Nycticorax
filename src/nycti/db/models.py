@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -279,6 +280,32 @@ class Reminder(_Row):
     remind_at: Mapped[datetime] = mapped_column(index=True)
     delivered_at: Mapped[datetime | None]
     created_at: Mapped[CreatedAt]
+
+
+class MarketWatch(_Row):
+    __tablename__ = "market_watches"
+    __table_args__ = (
+        Index("uq_open_condition", "guild_id", "channel_id", "user_id", "kind", "symbol",
+              "comparison", "target", unique=True, sqlite_where=text("status = 'open'")),
+        Index("uq_open_prediction", "guild_id", "channel_id", "user_id", "symbol",
+              unique=True, sqlite_where=text("status = 'open' AND kind = 'prediction'")),
+        _AUTOINCREMENT,
+    )
+
+    guild_id: Mapped[BigInt]
+    channel_id: Mapped[BigInt]
+    user_id: Mapped[BigInt]
+    kind: Mapped[Str32]
+    symbol: Mapped[Str32]
+    comparison: Mapped[Str32]
+    target: Mapped[Str32]  # Canonical decimal string, not a rounded floating-point threshold.
+    start_day: Mapped[date]
+    through: Mapped[date]
+    created_at: Mapped[CreatedAt]
+    checked_day: Mapped[date | None]
+    status: Mapped[str] = _label("open", index=True)
+    resolved_at: Mapped[datetime | None]
+    result: Mapped[str | None]
 
 
 class AppState(Base):

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
+from nycti.memory.lifecycle import recall_labels
 
 MAX_MEMORY_TOOL_RESULTS = 12
 MAX_MEMORY_SUMMARY_CHARS = 600
@@ -98,7 +99,7 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
         history = f"historical ({status}); " if status != "active" else ""
         lines.append(
             f"- {history}memory_id={memory.id}; owner_user_id={memory.user_id}; "
-            f"visibility={visibility}; category={memory.category}: {summary}"
+            f"visibility={visibility}; category={memory.category}{recall_labels(memory)}: {summary}"
         )
     content = "\n".join(lines)
     if len(content) > MAX_MEMORY_TOOL_CONTENT_CHARS:

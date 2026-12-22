@@ -115,6 +115,27 @@ _WORKING = _any_of(
     r"\b(?:temporar(?:y|ily)|for (?:the )?next|for \d+ (?:days?|weeks?)|until)\b",
     r"\buntil further notice\b",
 )
+_PROJECT_FOCUS = _any_of(
+    r"\b(?:i['’]m|i am|we['’]re|we are) (?:currently )?(?:working on|building|testing|planning|focusing on)\b",
+    r"\b(?:my|our) (?:current )?(?:focus|project|plan) (?:is|for)\b",
+)
+
+
+def topic_lifetime(clause: str) -> int | None:
+    """Only an author's explicitly time-bounded project can become an automatic short-term note."""
+    if not _PROJECT_FOCUS.search(clause):
+        return None
+    match = re.search(r"\bfor (?:the )?(?:next )?(\d{1,3}) (days?|weeks?)\b", clause, re.I)
+    if match:
+        days = int(match[1]) * (7 if match[2].lower().startswith("week") else 1)
+        return min(days, 30)
+    if re.search(r"\b(?:today|tonight|this afternoon|this morning)\b", clause, re.I):
+        return 1
+    if re.search(r"\b(?:this week|this weekend|for now|temporarily)\b", clause, re.I):
+        return 7
+    return None
+
+
 _RETRACTION = _any_of(
     r"\bforget\b",
     r"\b(?:i|we|my|our)\b.{0,60}\b(?:no longer|not anymore|isn't true anymore|is not true anymore)\b",
@@ -176,7 +197,8 @@ def should_skip_memory_extraction(text: str, *, correction_context: bool = False
         return False, "explicit_correction"
     if _style_request(cleaned) and response_style_keys(cleaned):
         return False, "candidate"
-    if any(pattern.search(cleaned) for pattern in (_DURABLE, _LORE, _SHARED, _RETRACTION)) or has_emoji_meaning_signal(cleaned):
+    if (any(pattern.search(cleaned) for pattern in (_DURABLE, _LORE, _SHARED, _RETRACTION))
+            or has_emoji_meaning_signal(cleaned) or topic_lifetime(cleaned)):
         return False, "candidate"
     return True, "low_value" if len(cleaned) < 5 or _LOW_VALUE.fullmatch(cleaned) else "no_durable_signal"
 

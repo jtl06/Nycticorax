@@ -3,11 +3,13 @@ from functools import lru_cache
 import math
 from pathlib import Path
 import random
+import textwrap
 
 from PIL import Image, ImageDraw
 
 from nycti.chat.contracts import render_reply_text
-from nycti.market_models import MarketAnalysis, MarketReport
+from nycti.market_analysis import BENCHMARKS
+from nycti.market_models import EarningsReport, MarketAnalysis, MarketReport
 from nycti.market_reports import DISPLAY_SESSIONS, MarketReceipt, analysis_heading, display_price
 from nycti.table_images import TableImage, TableImageExtraction, encode_png, load_font
 
@@ -77,10 +79,14 @@ def _draw_text(
     draw.text((x, y), text, font=font, fill=color)
 
 
-def render_market_report_images(report: MarketReport | MarketAnalysis, *, index: int = 1) -> list[TableImage]:
+def render_market_report_images(report: MarketReport | MarketAnalysis | EarningsReport, *, index: int = 1) -> list[TableImage]:
     if not report.rows or len(report.rows) > MAX_REPORT_ROWS:
         raise ValueError("A watchlist image requires 1-40 rows")
+    if isinstance(report, EarningsReport):
+        return [_render_earnings(report, filename=f"{IMAGE_PREFIX}{index}-1.png")]
     if isinstance(report, MarketAnalysis):
+        if report.view == "relative" and len(report.rows) <= ROWS_PER_IMAGE:
+            return [_render_relative(report, filename=f"{IMAGE_PREFIX}{index}-1.png")]
         if report.view not in {"performance", "drawdown"} or len(report.rows) > ROWS_PER_IMAGE:
             raise ValueError("Only single-page performance and drawdown charts are supported")
         return [_render_history(report, filename=f"{IMAGE_PREFIX}{index}-1.png")]
@@ -88,6 +94,57 @@ def render_market_report_images(report: MarketReport | MarketAnalysis, *, index:
         _render_page(report, offset, filename=f"{IMAGE_PREFIX}{index}-{page}.png")
         for page, offset in enumerate(range(0, len(report.rows), ROWS_PER_IMAGE), 1)
     ]
+
+
+def _render_earnings(report: EarningsReport, *, filename: str) -> TableImage:
+    row, = report.rows
+    outlook = textwrap.wrap(row.guidance, width=59)
+    image = Image.new("RGB", (WIDTH, 284 + 26 * len(outlook)), BACKGROUND)
+    draw = ImageDraw.Draw(image)
+    _draw_text(draw, f"{row.symbol}  /  {row.period}", 24, 16, 485, size=28, bold=True)
+    ah = f"AH {row.ah_percent:+.2f}%" if row.ah_percent is not None else "AH N/A"
+    draw.rounded_rectangle((520, 15, 696, 55), radius=6, fill=change_color(row.ah_percent))
+    _draw_text(draw, ah, 530, 21, 156, bold=True, right_align=True)
+    _draw_text(draw, "  |  ".join(filter(None, [row.released, row.source, "USD"])), 24, 57, 660, size=16, color=MUTED)
+    for x, title in ((253, "Reported"), (475, "Expected")):
+        _draw_text(draw, title, x, 91, 205, size=17, color=MUTED, bold=True, right_align=True)
+    for i, (label, actual, expected) in enumerate((
+        (f"{row.basis} EPS", row.eps, row.expected_eps), ("Revenue", row.revenue, row.expected_revenue),
+    )):
+        y = 120 + 54 * i
+        draw.rectangle((24, y, WIDTH - 24, y + 50), fill=NEUTRAL)
+        _draw_text(draw, label, 38, y + 10, 198, size=21)
+        for x, value in ((253, actual), (475, expected)):
+            _draw_text(draw, value, x, y + 9, 205, right_align=True, bold=x == 253)
+    _draw_text(draw, "Outlook", 24, 239, 200, size=17, bold=True, color=MUTED)
+    for i, line in enumerate(outlook):
+        _draw_text(draw, line, 24, 265 + i * 26, WIDTH - 48, size=20)
+    return encode_png(image, filename)
+
+
+def _render_relative(report: MarketAnalysis, *, filename: str) -> TableImage:
+    title, window = analysis_heading(report)
+    h = 50 if window else 68
+    image = Image.new("RGB", (WIDTH, TOP + h * len(report.rows) + 16), BACKGROUND)
+    draw = ImageDraw.Draw(image)
+    _draw_text(draw, title, 24, 16, WIDTH - 48, size=28, bold=True)
+    subtitle = f"{window or 'Dates per ticker'}  |  Difference in percentage points, excluding dividends"
+    _draw_text(draw, subtitle, 24, 54, WIDTH - 48, size=16, color=MUTED)
+    _draw_text(draw, "Ticker", 24, 82, 100, size=16, color=MUTED, bold=True)
+    for i, label in enumerate(("Return", *(f"vs {name}" for name in BENCHMARKS))):
+        _draw_text(draw, label, 139 + i * 142, 82, 120, size=16, color=MUTED, bold=True, right_align=True)
+    for index, row in enumerate(report.rows):
+        y = TOP + h * index
+        _draw_text(draw, row.symbol, 24, y + 9, 100, bold=True)
+        values = [row.percent, *((row.relative_pp or {}).get(name) for name in BENCHMARKS)]
+        for i, value in enumerate(values):
+            x = 130 + i * 142
+            draw.rectangle((x, y, x + 138, y + 47), fill=change_color(value))
+            label = "N/A" if value is None else f"{value:+.2f}" + ("%" if not i else " pp")
+            _draw_text(draw, label, x + 9, y + 10, 120, size=21, bold=not i, right_align=True)
+        if not window and row.end_date:
+            _draw_text(draw, f"{row.start_date} to {row.end_date}", 135, y + 48, 480, size=14, color=MUTED)
+    return encode_png(image, filename)
 
 
 def _render_history(report: MarketAnalysis, *, filename: str) -> TableImage:

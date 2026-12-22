@@ -24,6 +24,9 @@ class ToolSchemaContractTests(unittest.TestCase):
         samples = {
             "watchlist": {"action": "get", "finish": True},
             "market_report": {"finish": True},
+            "earnings_card": {"symbol": "AAA", "period": "Q3 FY2026", "basis": "Adjusted",
+                              "release_url": "https://example.invalid/report"},
+            "market_watch": {"kind": "price", "comparison": "below", "target": "120", "symbol": "AAA"},
             "quote": {"symbols": ["NVDA"]},
             "web": {"queries": ["company earnings"]},
             "price_hist": {"symbols": ["NVDA"]},

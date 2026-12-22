@@ -24,6 +24,7 @@ from nycti.memory.filtering import (
     response_style_evidence,
     response_style_keys,
     should_skip_memory_extraction,
+    topic_lifetime,
 )
 from nycti.memory.visibility import MemoryVisibility, validate_memory_visibility_context
 from nycti.memory.lifecycle import (
@@ -65,6 +66,8 @@ Up to 3 independent facts. For each return:
 - memory: concise standalone summary (<=320 chars); confidence: 0-1; tags: up to 8 keywords.
 - category: preference, project, plan or lore; memory_kind: fact, episode (a decision), working (only if
   explicitly temporary, with ttl_days 1-30), or lore. related_entities: durable named entities only.
+  A named project the author is working on today or this week is a private working note, not a lasting
+  identity. Keep the time qualifier in evidence. Don't save a request for help as an ongoing project.
 - predicate: stable specific snake_case attribute without its value. Reuse a known key in the same scope
   when updating the same subject. Distinguish parallel projects and different server jokes.
 - Explicit standing preferences for your replies are private preferences. Use response_length (brevity or
@@ -276,6 +279,17 @@ def _candidate(
         return None
     if operation is MemoryOperation.UPSERT and not summary:
         return None
+    duration = topic_lifetime(clause) if category in {"project", "plan"} else None
+    if duration is not None and operation == MemoryOperation.UPSERT:
+        if clause.rstrip(".!;") not in re.split(r"[.!?;]\s+|[.!;]$", author_text):
+            return None
+        visibility = MemoryVisibility.PRIVATE
+        temporary = True
+        fact = {**fact, "ttl_days": duration}
+    elif category in {"project", "plan"} and not temporary and topic_lifetime(author_text):
+        # A clipped evidence span cannot turn a temporary focus into a permanent fact.
+        if any(clause in sentence and topic_lifetime(sentence) for sentence in re.split(r"[.!?;]\s+", author_text)):
+            return None
     lifetime = _fact_lifetime(fact, category, visibility, operation, temporary)
     if lifetime is None:
         return None

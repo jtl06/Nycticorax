@@ -11,8 +11,11 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Callable
 
+from nycti.market_watches import WatchTerms
+
 
 class ActionKind(StrEnum):
+    MARKET_WATCH = "market_watch"
     CREATE_REMINDER = "create_reminder"
     SEND_CHANNEL_MESSAGE = "send_channel_message"
     IMPORT_EMOJI = "import_emoji"
@@ -40,7 +43,7 @@ class EmojiImportAction:
     animated: bool
 
 
-ActionPayload = ReminderAction | ChannelMessageAction | EmojiImportAction
+ActionPayload = ReminderAction | ChannelMessageAction | EmojiImportAction | WatchTerms
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +259,14 @@ class ActionConfirmationStore:
                 "invalid_proposal",
                 "The source message binding must be a positive Discord ID.",
             )
+        if kind == ActionKind.MARKET_WATCH:
+            if not isinstance(payload, WatchTerms):
+                raise ActionConfirmationError("invalid_proposal", "Missing exact market condition.")
+            try:
+                payload.validate(now)
+            except ValueError as exc:
+                raise ActionConfirmationError("invalid_proposal", str(exc)) from exc
+            return
         if kind == ActionKind.CREATE_REMINDER:
             if not isinstance(payload, ReminderAction):
                 raise ActionConfirmationError(
@@ -344,7 +355,11 @@ def render_action_proposal_card(proposal: ActionProposal) -> str:
         "Confirmation required",
         f"Proposal: `{proposal.proposal_id}`",
     ]
-    if proposal.kind == ActionKind.CREATE_REMINDER:
+    if proposal.kind == ActionKind.MARKET_WATCH:
+        if not isinstance(proposal.payload, WatchTerms):
+            raise TypeError("Market condition payload type mismatch.")
+        lines.append(proposal.payload.preview())
+    elif proposal.kind == ActionKind.CREATE_REMINDER:
         payload = proposal.payload
         if not isinstance(payload, ReminderAction):
             raise TypeError("Reminder proposal payload type mismatch.")

@@ -98,7 +98,7 @@ class ToolFallbackTests(unittest.TestCase):
 
 
 class AgentRunTests(unittest.TestCase):
-    GUILD_TOOL_NAMES = READ_ONLY_TOOL_NAMES | {"reminder", "report_issue", "send_msg", "watchlist"}
+    GUILD_TOOL_NAMES = READ_ONLY_TOOL_NAMES | {"reminder", "report_issue", "send_msg", "watchlist", "market_watch"}
 
     def test_answer_plan_selection_cases(self) -> None:
         guild_tools = self.GUILD_TOOL_NAMES
@@ -164,7 +164,7 @@ class AgentRunTests(unittest.TestCase):
             return select_answer_plan(request_text=request_text, guild_id=guild_id).eligible_tool_names
 
         ordinary = eligible("What is NVIDIA trading at?", 1)
-        actions = {"reminder", "report_issue", "send_msg"}
+        actions = {"reminder", "report_issue", "send_msg", "market_watch"}
         self.assertTrue(actions.issubset(ordinary))
         self.assertEqual(ordinary, eligible("Remind me tomorrow to send the report", 1))
         self.assertTrue(actions.isdisjoint(eligible("Remind me tomorrow to send the report", None)))

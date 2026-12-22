@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import delete, select
 
 from db_fakes import DatabaseCase
-from nycti.db.models import Memory, MemorySnapshot, Reminder, SchemaMigration
+from nycti.db.models import MarketWatch, Memory, MemorySnapshot, Reminder, SchemaMigration
 from nycti.db.session import MEMORY_DATA_MIGRATION
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.service import MemoryService
@@ -46,6 +46,17 @@ class RetentionMaintenanceTests(DatabaseCase):
         async with self.sessions() as session:
             self.assertEqual({None, cutoff}, set(await session.scalars(select(Reminder.delivered_at))))
             self.assertEqual({"90", "200"}, set(await session.scalars(select(Memory.summary))))
+
+    async def test_old_alerts_expire_but_open_watches_and_prediction_scores_survive(self):
+        async with self.sessions.begin() as db:
+            for symbol, kind, status in (("ONE", "price", "hit"), ("TWO", "move", "cancelled"),
+                                         ("THREE", "prediction", "miss"), ("FOUR", "price", "open")):
+                db.add(MarketWatch(guild_id=1, channel_id=2, user_id=3, kind=kind, symbol=symbol, comparison="above",
+                                   target="3", start_day=NOW.date(), through=NOW.date(), status=status,
+                                   resolved_at=NOW - timedelta(days=8) if status != "open" else None))
+        await self._run()
+        async with self.sessions() as db:
+            self.assertEqual({"THREE", "FOUR"}, set(await db.scalars(select(MarketWatch.symbol))))
 
     async def test_scrub_also_deletes_derived_text(self):
         async with self.sessions.begin() as session:

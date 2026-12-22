@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 import math
@@ -12,13 +13,16 @@ from nycti.market_data import fetch_quote_inputs, market_batch
 from nycti.market_history import fetch_price_history
 from nycti.market_models import AnalysisRow, MarketAnalysis, finite_number
 
-PERIODS = ("1w", "1mo", "3mo", "6mo", "ytd", "1y")
+PERIODS = ("1d", "1w", "1mo", "3mo", "6mo", "ytd", "1y")
+BENCHMARKS = ("SPY", "QQQ", "SOXX")
 ANALYSIS_MAX_SYMBOLS = 20
 ANALYSIS_TIMEOUT_SECONDS = 20.0
 HISTORY_REFRESH_SECONDS = 2.0
 
 
 def period_start(today: date, period: str) -> date:
+    if period == "1d":
+        return today - timedelta(days=1)
     if period == "ytd":
         return date(today.year - 1, 12, 31)
     if period == "1w":
@@ -29,7 +33,7 @@ def period_start(today: date, period: str) -> date:
     return date(year, month, min(today.day, calendar.monthrange(year, month)[1]))
 
 
-def analyze_series(symbol, series, *, view: str, start: date, end: date) -> AnalysisRow:
+def analyze_series(symbol, series, *, view: str, start: date, end: date, daily: bool = False) -> AnalysisRow:
     if series.symbol.upper() != symbol.upper() or series.interval != "1day":
         return AnalysisRow(symbol, unavailable="provider identity or interval mismatch")
     # A malformed candle invalidates the calculation instead of silently changing its range.
@@ -40,6 +44,9 @@ def analyze_series(symbol, series, *, view: str, start: date, end: date) -> Anal
             raise ValueError("duplicate dates")
         if any(not finite_number(point.close) or point.close <= 0 for _, point in points):
             raise ValueError("invalid closes")
+        if daily and len(points) >= 2:
+            # The last two trading dates, including on weekends and holidays.
+            start = points[-2][0]
         anchors = [(day, point) for day, point in points if day <= start]
         if not anchors:
             raise ValueError("comparison date missing")
@@ -47,7 +54,7 @@ def analyze_series(symbol, series, *, view: str, start: date, end: date) -> Anal
         day, latest = points[-1]
         if day <= start or (end - day).days > 7:
             raise ValueError("recent close missing")
-        if view == "performance":
+        if view in {"performance", "relative"}:
             reference, reference_day = anchor.close, anchor_day
         else:
             covered = [(day, point) for day, point in points if day >= anchor_day]
@@ -68,7 +75,7 @@ def analyze_series(symbol, series, *, view: str, start: date, end: date) -> Anal
 async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: str, primary, yahoo,
                                 now: datetime | None = None) -> MarketAnalysis:
     """`primary` serves history only; valuation deliberately reads Yahoo snapshots alone."""
-    if view not in {"performance", "drawdown", "valuation"} or period not in PERIODS:
+    if view not in {"performance", "relative", "drawdown", "valuation"} or period not in PERIODS:
         raise ValueError("Unsupported market analysis")
     if not 1 <= len(symbols) <= ANALYSIS_MAX_SYMBOLS:
         raise ValueError("Analysis supports 1-20 symbols")
@@ -98,13 +105,14 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
         )
         if result.series is None:
             return AnalysisRow(symbol, unavailable="history unavailable")
-        row = analyze_series(symbol, result.series, view=view, start=start, end=today)
+        row = analyze_series(symbol, result.series, view=view, start=start, end=today, daily=period == "1d")
         if result.provider == "twelvedata" and row.end_date < expected.isoformat():
             lagging[symbol] = row  # Includes a series missing the comparison close.
         return row
 
     deadline = asyncio.get_running_loop().time() + ANALYSIS_TIMEOUT_SECONDS
-    rows = await market_batch(symbols, one, concurrency=3, timeout=ANALYSIS_TIMEOUT_SECONDS,
+    requests = (*BENCHMARKS, *symbols) if view == "relative" else symbols
+    rows = await market_batch(requests, one, concurrency=3, timeout=ANALYSIS_TIMEOUT_SECONDS,
                               unavailable=lambda symbol, reason: AnalysisRow(symbol, unavailable=reason))
     # Optional refreshes never take a slot from a first read. Replace a whole
     # series, not just its last price: feeds can have different adjustment bases.
@@ -122,4 +130,19 @@ async def build_market_analysis(symbols: tuple[str, ...], *, view: str, period: 
             if candidate.percent is not None and candidate.end_date > prior.end_date:
                 newer[candidate.symbol] = candidate
         rows = tuple(newer.get(row.symbol, row) for row in rows)
+    if view == "relative":
+        # References belong to columns, not to the user's refresh / copy basket.
+        indexed = {row.symbol: row for row in rows}
+        rows = tuple(_relative(indexed[symbol], indexed) for symbol in symbols)
     return MarketAnalysis(rows, view, period)
+
+
+def _relative(row: AnalysisRow, indexed: dict[str, AnalysisRow]) -> AnalysisRow:
+    differences: dict[str, float | None] = {}
+    for name in BENCHMARKS:
+        ref = indexed[name]
+        comparable = (row.currency == ref.currency == "USD" and row.start_date == ref.start_date
+                      and row.end_date == ref.end_date)
+        differences[name] = (row.percent - ref.percent if comparable and row.percent is not None
+                             and ref.percent is not None else None)
+    return replace(row, relative_pp=differences)
