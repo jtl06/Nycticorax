@@ -155,6 +155,17 @@ class DebugTimingRow:
 
 
 @dataclass(slots=True)
+class PromptCacheStats:
+    calls: int
+    hits: int
+    read_tokens: int
+    write_tokens: int
+    savings_micro_usd: int
+    hit_ms: int | None
+    miss_ms: int | None
+
+
+@dataclass(slots=True)
 class UsageLogsSnapshot:
     usage_event_count: int
     prompt_tokens: int
@@ -167,6 +178,7 @@ class UsageLogsSnapshot:
     category_rows: list[UsageRow]
     tool_rows: list[ToolRow]
     debug_timing_rows: list[DebugTimingRow]
+    claude_cache: PromptCacheStats | None = None
 
 
 _Section = tuple[str | None, tuple[str, ...], list[tuple[object, ...]]]
@@ -206,6 +218,18 @@ async def build_usage_logs_snapshot(session: AsyncSession, *, since: datetime, g
         func.coalesce(func.max(Debug.latency_ms), 0), where=(Debug.part.in_(ADDITIVE_TIMING_PARTS),),
         order=func.avg(Debug.latency_ms), limit=MAX_DEBUG_TIMING_ROWS,
     )
+    # Only metered Claude turns have a signed savings value. Exclude legacy
+    # rows, provider-attempt spans, other providers and pre-settlement failures.
+    step = AgentStepEvent
+    reads = step.details["cached_prompt_tokens"].as_integer()
+    writes = step.details["cache_write_tokens"].as_integer()
+    savings = step.details["cache_savings_micro_usd"].as_integer()
+    calls, hits, read, written, net, warm, cold = await grouped(
+        step, None, func.count(step.id), func.count().filter(reads > 0),
+        total(reads), total(writes), total(savings),
+        func.avg(step.latency_ms).filter(reads > 0), func.avg(step.latency_ms).filter(reads == 0),
+        where=(step.provider == "anthropic", step.status == "ok", savings.is_not(None)), order=None, limit=1,
+    )
     return UsageLogsSnapshot(
         usage_event_count=int(totals[0]), prompt_tokens=int(totals[1]), completion_tokens=int(totals[2]),
         total_tokens=int(totals[3]), context_prompt_tokens=int(totals[4]),
@@ -216,6 +240,8 @@ async def build_usage_logs_snapshot(session: AsyncSession, *, since: datetime, g
                    for name, calls, ok, error, empty, avg in tool_rows],
         debug_timing_rows=[DebugTimingRow(str(part), int(count or 0), round(float(avg or 0.0)), int(peak or 0))
                            for part, count, avg, peak in timing_rows],
+        claude_cache=PromptCacheStats(calls, hits, read, written, net, round(warm) if warm is not None else None,
+                                     round(cold) if cold is not None else None) if calls else None,
     )
 
 
@@ -243,6 +269,11 @@ def format_usage_logs_report(snapshot: UsageLogsSnapshot, *, window_label: str, 
         f"ctx t={s.context_total_tokens:,} ({context_share}%) "
         f"p={s.context_prompt_tokens:,} c={s.context_completion_tokens:,}",
     ]
+    if cache := s.claude_cache:
+        lines.append(f"Claude cache hits={cache.hits}/{cache.calls} read={cache.read_tokens:,} "
+                     f"write={cache.write_tokens:,} net saved=${cache.savings_micro_usd / 1_000_000:.4f}")
+        lines.append(f"model avg_ms hit={cache.hit_ms if cache.hit_ms is not None else '-'} "
+                     f"miss={cache.miss_ms if cache.miss_ms is not None else '-'}")
     for title, headers, rows in sections:
         lines.extend([""] + ([title] if title else []))
         if not rows:

@@ -30,7 +30,7 @@ LATENCY_DEBUG_KEYS = (
         "status model query_count successful_query_count source_count search_failure_count "
         "extract_count extract_failure_count snippet_fallback_count model_call_count "
         "model_failure_count used_fallback total_tokens llm_ms ms"),
-    *_fields("chat", "prompt_tokens completion_tokens total_tokens"),
+    *_fields("chat", "prompt_tokens completion_tokens total_tokens cached_prompt_tokens cache_write_tokens"),
     "end_to_end_ms", "context_fetch_ms",
     *CONTEXT_PROFILE_TIMING_PARTS,
     *_fields("channel_context", "mode multiplier status fetch_count fetch_ms summary summary_tokens"),
@@ -116,6 +116,8 @@ def _code_block(body: str) -> str:
 
 def format_latency_debug_block(metrics: Mapping[str, int | str]) -> str:
     lines = ["latency_debug_ms", *(f"{key}: {metrics[key]}" for key in LATENCY_DEBUG_KEYS if key in metrics)]
+    if "chat_cache_savings_micro_usd" in metrics:
+        lines.append(f"cache_net_saved_usd: {int(metrics['chat_cache_savings_micro_usd']) / 1_000_000:+.6f}")
     chat_llm_ms = int(metrics.get("chat_llm_ms", 0))
     chat_completion_tokens = int(metrics.get("chat_completion_tokens", 0))
     if chat_llm_ms > 0 and chat_completion_tokens > 0:

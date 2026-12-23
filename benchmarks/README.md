@@ -126,7 +126,10 @@ The capped path accepts only text fixtures and never falls back. To compare
 `opus-medium`, `sonnet-medium` or `fable-low-standard`, change only the profile and report paths.
 The CLI spaces turns to reduce rate limiting; per-turn latency excludes that wait.
 Older `--fable-budget-usd` ledgers remain Fable-only and cannot be converted.
-It reserves the full output and a conservative input estimate before each call.
+It reserves the full output and a conservative input estimate (including cold
+five-minute writes) before each call. Reads and writes use the production meter
+and independently pinned rates. Ledgers from before cache pricing cannot be
+resumed under the new rates. Start a new ledger only for a new approval.
 A stop preserves completed attempts; uncertain calls retain their reservations.
 Keep the same ledger and cap on retry. This ledger is separate from the bot's
 rolling usage window. Never commit it or reuse an earlier authorization.

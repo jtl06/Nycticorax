@@ -27,7 +27,7 @@ from nycti.config import ConfigurationError, Settings
 from nycti.db.inspection import read_sqlite
 from nycti.db.models import AppState, Base
 from nycti.db.session import Database
-from nycti.llm.claude_budget import KEY, ClaudeBudget
+from nycti.llm.claude_budget import KEY, ClaudeBudget, InvalidBilling
 from nycti.llm.claude_chat import PROFILES, ClaudeChat
 from nycti.llm.client import OpenAIClient
 from nycti.llm.types import LLMChatTurn, TurnOptions
@@ -38,12 +38,13 @@ from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
 
 PROFILE = "fable-low-fast"
 MODEL = "claude-fable-5-2"
-# Independent pricing pins: changing application profiles must not expand an existing approval.
+# Independent pricing pins in nanodollars (fresh, output, 5m write, read).
+# Never adopt a ledger created before the write premium was reserved.
 REVIEWED = {
-    PROFILE: (MODEL, "low", "fast", 16, 80),
-    "fable-low-standard": (MODEL, "low", "standard", 8, 40),
-    "opus-medium": ("claude-opus-5-5", "medium", "standard", 4, 20),
-    "sonnet-medium": ("claude-sonnet-5-5", "medium", "standard", 2, 10),
+    PROFILE: (MODEL, "low", "fast", 16000, 80000, 20000, 400),
+    "fable-low-standard": (MODEL, "low", "standard", 8000, 40000, 10000, 200),
+    "opus-medium": ("claude-opus-5-5", "medium", "standard", 4000, 20000, 5000, 200),
+    "sonnet-medium": ("claude-sonnet-5-5", "medium", "standard", 2000, 10000, 2500, 100),
 }
 
 
@@ -117,15 +118,9 @@ async def _check_response(response: httpx.Response, *, model: str, speed: str) -
         raise BudgetStop(f"{model} HTTP {response.status_code}; reservation retained.{retry}")
     await response.aread()
     data = response.json()
-    usage = data["usage"]
-    if (data.get("model") != model or usage.get("speed", "standard") != speed
-            or usage.get("service_tier", "standard") != "standard"
-            or usage.get("cache_creation_input_tokens") or usage.get("cache_read_input_tokens")
-            or any((usage.get("server_tool_use") or {}).values())):
+    usage = data.get("usage")
+    if (data.get("model") != model or not isinstance(usage, dict) or usage.get("speed", "standard") != speed):
         raise _AuditRequired("Unexpected Claude route or usage; audit the ledger before resuming.")
-    if (usage["input_tokens"] > len(response.request.content) + 2048
-            or usage["output_tokens"] > json.loads(response.request.content)["max_tokens"]):
-        raise _AuditRequired("Usage exceeded the reservation bounds; stop and audit the ledger.")
 
 
 class _CappedClaude(ClaudeChat):
@@ -140,6 +135,9 @@ class _CappedClaude(ClaudeChat):
         except asyncio.CancelledError:
             self.disabled = True  # An outer wait_for may turn cancellation into a recovery attempt.
             raise
+        except InvalidBilling as exc:
+            # The adapter checks all three input buckets and the write TTL before settlement.
+            raise _AuditRequired(f"{exc}; audit the ledger before resuming.") from None
         except Exception as exc:
             raise BudgetStop(f"Claude request failed ({type(exc).__name__}); check the ledger.") from None
         if turn is None or self.disabled:
@@ -158,7 +156,7 @@ class _FixtureAgent(Agent):
             return await super().respond(request)
         finally:
             # The suite is sequential. Never carry signed tool history across attempts.
-            chat.tool_turns.clear()
+            chat.clear_history()
 
 
 @asynccontextmanager
@@ -186,7 +184,7 @@ async def capped_claude_agent(
     if any(Path(str(path) + suffix) in outputs for suffix in ("", "-wal", "-shm", "-journal")):
         raise BudgetStop("Ledger and SQLite sidecars must be separate from all report files.")
     settings = _settings(path, profile)
-    model, _, speed, _, _ = REVIEWED[settings.anthropic_chat_profile]
+    model, _, speed, *_ = REVIEWED[settings.anthropic_chat_profile]
     if profile is None:  # Fable-only approvals cannot be broadened by changing CLI flags.
         approval_key, approval = "benchmark:fable:v1", json.dumps([cap, PROFILE, REVIEWED[PROFILE]])
     else:

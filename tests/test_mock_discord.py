@@ -78,6 +78,19 @@ class ScriptedIncidentTests(unittest.TestCase):
         self.assertNotIn("AURX $965B", request)
         self.assertIn("AURX $965B", initial_request("mock-rank-3"))
 
+    def test_claude_cache_write_then_shared_hits_and_tool_followups(self):
+        cold = self.executions["mock-pay-1"].metrics
+        self.assertEqual((1024, 0, -4096), (cold["chat_cache_write_tokens"], cold["chat_cached_prompt_tokens"],
+                                            cold["chat_cache_savings_micro_usd"]))
+        warm = self.executions["mock-pay-2"].metrics
+        self.assertEqual((0, 1024, 15974), (warm["chat_cache_write_tokens"], warm["chat_cached_prompt_tokens"],
+                                             warm["chat_cache_savings_micro_usd"]))
+        ranking = self.executions["mock-rank-2"].metrics
+        self.assertEqual(3, ranking["agent_model_turn_count"])
+        self.assertEqual(3 * 1024, ranking["chat_cached_prompt_tokens"])
+        self.assertEqual(3 * 1124, ranking["chat_prompt_tokens"])
+        self.assertEqual(3 * 15974, ranking["chat_cache_savings_micro_usd"])
+
     def test_ranking_distinguishes_market_from_watchlist_and_close_from_live(self):
         ranking = self.executions["mock-rank-2"]
         web, page = json.loads(ranking.metrics["_diagnostic_tool_fixtures_json"])

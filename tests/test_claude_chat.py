@@ -11,7 +11,8 @@ from nycti.chat.loop_messages import append_assistant_tool_call_message
 from nycti.config import Settings, ConfigurationError
 from nycti.db.session import Database
 from nycti.llm.claude_budget import ClaudeBudget, WINDOW
-from nycti.llm.claude_chat import ClaudeChat
+from nycti.llm.claude_chat import ClaudeChat, PROFILES
+from nycti.prompts import get_system_prompt
 from nycti.runtime import open_runtime
 
 
@@ -98,6 +99,65 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await chat.complete_chat_turn(**self.kwargs), "overflow")
         self.fallback.complete_chat_turn.assert_awaited_once_with(**self.kwargs)
         self.assertEqual(len(requests), 2)
+
+    async def test_cache_only_static_prefix_and_settle_all_token_buckets(self):
+        calls = []
+        # An initial write, a fully cached prompt, and a partial hit plus a small write.
+        usage = iter([(80, 1000, 0), (0, 0, 1000), (50, 100, 900)])
+
+        def respond(req):
+            calls.append(json.loads(req.content))
+            fresh, write, read = next(usage)
+            return httpx.Response(200, json={
+                "model": "claude-fable-5-2", "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": fresh, "output_tokens": 10, "speed": "fast",
+                          "cache_creation_input_tokens": write, "cache_read_input_tokens": read,
+                          "cache_creation": {"ephemeral_5m_input_tokens": write, "ephemeral_1h_input_tokens": 0}},
+            })
+
+        for name, total, read, write, cost, delta in (
+            ("A", 1080, 0, 1000, 22080, -4000), ("B", 1000, 1000, 0, 1200, 15600),
+            ("C", 1050, 900, 100, 3960, 13640),
+        ):
+            messages = [{"role": "system", "content": get_system_prompt()},
+                        {"role": "system", "content": "Request-specific notes " + name},
+                        {"role": "user", "content": "Memory, timestamp and message " + name}]
+            turn = await self.chat(respond).complete_chat_turn(**(self.kwargs | {"messages": messages}))
+            emitted = turn.usage
+            self.assertEqual((total, total+10, read, write, cost / 1e6, delta), (
+                emitted.prompt_tokens, emitted.total_tokens, emitted.cached_prompt_tokens,
+                emitted.cache_write_tokens, emitted.estimated_cost_usd, emitted.cache_savings_micro_usd))
+            body = calls[-1]
+            self.assertEqual({"type": "text", "text": get_system_prompt(),
+                              "cache_control": {"type": "ephemeral", "ttl": "5m"}}, body["system"][0])
+            self.assertEqual(1, json.dumps(body).count('"cache_control":'))
+            self.assertEqual(messages[1]["content"], body["system"][1]["text"])
+            self.assertEqual(messages[2]["content"], body["messages"][0]["content"][0]["text"])
+        self.assertIsNotNone(await self.budget.reserve(180_000_000 - 27240))
+        self.assertIsNone(await self.budget.reserve(1))
+
+    def test_fractional_microdollars_round_up_once_per_call(self):
+        for profile, cold, warm in (("fable-low-fast", 20, 4), ("fable-low-standard", 10, 2),
+                                    ("opus-medium", 5, 2), ("sonnet-medium", 3, 1)):
+            rates = PROFILES[profile]
+            self.assertEqual(cold, rates.reserve_cost(1, 0, cacheable=True))
+            self.assertEqual(warm, rates.charge(0, 0, read=10))
+            self.assertEqual(1, rates.charge(0, 0, read=1))
+        self.assertEqual(3, PROFILES["sonnet-medium"].charge(0, 0, write=1, read=5))
+
+    async def test_malformed_cache_usage_keeps_full_hold_without_retry(self):
+        self.kwargs["messages"][0]["content"] = get_system_prompt()
+        for bad in ({"cache_read_input_tokens": -1}, {"cache_creation_input_tokens": 0.1},
+                    {"cache_read_input_tokens": True}, {"cache_read_input_tokens": 200000},
+                    {"cache_creation_input_tokens": 1, "cache_creation": {"ephemeral_1h_input_tokens": 1}},
+                    {"cache_creation_input_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 1}}):
+            chat = self.chat(lambda _: httpx.Response(200, json={
+                "usage": {"input_tokens": 1, "output_tokens": 10, **bad},
+                "stop_reason": "end_turn", "content": [{"type": "text", "text": "wrong"}],
+            }))
+            self.assertEqual("overflow", await chat.complete_chat_turn(**self.kwargs))
+        self.assertIsNone(await self.budget.reserve(180_000_000 - 100000))
 
     async def test_refreshing_evidence_only_drops_thinking_bound_to_the_edited_prefix(self):
         requests = []

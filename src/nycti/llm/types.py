@@ -19,6 +19,8 @@ class LLMUsage:
     attempt: int = 1
     cached_prompt_tokens: int = 0
     reasoning_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_savings_micro_usd: int | None = None
 
 
 @dataclass(slots=True)
@@ -117,6 +119,8 @@ class ParsedTurn:
     refusal: str = ""
     incomplete_details: dict[str, object] = field(default_factory=dict)
     response_output_items: list[dict[str, object]] = field(default_factory=list)
+    cache_write_tokens: int = 0
+    cache_savings_micro_usd: int | None = None
 
     def to_turn(
         self, *, feature: str, provider: str, requested_model: str,
@@ -128,6 +132,7 @@ class ParsedTurn:
             feature, self.model, self.prompt_tokens, self.completion_tokens, self.total_tokens, cost_usd,
             provider=provider, requested_model=requested_model, attempt=len(attempts),
             cached_prompt_tokens=self.cached_prompt_tokens, reasoning_tokens=self.reasoning_tokens,
+            cache_write_tokens=self.cache_write_tokens, cache_savings_micro_usd=self.cache_savings_micro_usd,
         )
         return LLMChatTurn(
             text=self.text, raw_text=self.text, usage=usage, tool_calls=self.tool_calls,

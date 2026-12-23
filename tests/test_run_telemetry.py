@@ -1,4 +1,5 @@
 from db_fakes import DatabaseCase
+from datetime import datetime, timedelta, timezone
 from nycti.feedback_store import load_run_telemetry
 import json
 from types import SimpleNamespace
@@ -12,9 +13,35 @@ from nycti.chat.tool_io import ToolStatus
 from nycti.chat.tool_io import RequestScope
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.agent_trace import diagnostic_json, steps_json, tool_fixtures_json
+from nycti.usage import usage_logs_report
 
 
 class AgentRunTelemetryTests(DatabaseCase):
+    async def test_cache_report_only_counts_metered_claude_turns_in_guild(self):
+        writer = AgentRunTelemetryWriter(self.database)
+        for guild in (1, 2):
+            run = AgentRun(messages=[], metrics={})
+            for provider, reads, writes, saved, latency in (
+                ("anthropic", 0, 1000, -4000, 900),
+                ("anthropic", 1000, 100, 15200, 300),
+                ("anthropic", 500, 0, 7800, 500),
+                ("openai", 2000, 0, 99999, 20),
+            ):
+                run.add_step_record(state=AgentStep.MODEL, feature="chat_reply", provider=provider, status="ok",
+                                    latency_ms=latency, details={"cached_prompt_tokens": reads,
+                                    "cache_write_tokens": writes, "cache_savings_micro_usd": saved})
+            for feature in ("chat_reply_provider_attempt", "chat_reply"):
+                run.add_step_record(state=AgentStep.MODEL, feature=feature, provider="anthropic",
+                                    status="ok", details={"cached_prompt_tokens": 0})
+            writer.submit(run.freeze(), scope=RequestScope(guild_id=guild, user_id=3))
+        await writer.close()
+        now = datetime.now(timezone.utc)
+        report = await usage_logs_report(self.database, since=now - timedelta(hours=1), guild_id=1, window_label="1h")
+        self.assertIn("Claude cache hits=2/3 read=1,500 write=1,100 net saved=$0.0190", report)
+        self.assertIn("model avg_ms hit=400 miss=900", report)
+        self.assertNotIn("Claude cache", await usage_logs_report(
+            self.database, since=now + timedelta(hours=1), guild_id=1, window_label="later"))
+
     def test_diagnostic_message_serialization_omits_image_payloads(self) -> None:
         rendered = diagnostic_json(
             [

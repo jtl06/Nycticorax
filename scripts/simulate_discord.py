@@ -8,14 +8,20 @@ from pathlib import Path
 import socket
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
+
+import httpx
 
 from nycti.agent import Agent
 from nycti.chat.contracts import EvidenceMode
 from nycti.chat.orchestrator import ChatOrchestrator
+from nycti.llm.claude_budget import ClaudeBudget
+from nycti.llm.claude_chat import ClaudeChat
 from nycti.llm.tool_calls import LLMToolCall
+from nycti.prompts import get_system_prompt
 from nycti_benchmarks.contracts import LiveBenchmarkSuiteResult
 from nycti_benchmarks.discord_context import run_agent_suite
+from nycti_benchmarks.mock_discord import MockGuild
 from nycti_benchmarks.review import _read, rescore
 from nycti_benchmarks.simulation import compare_runs, offline_settings, simulate_market_watches, timed_probes, turn
 from nycti_benchmarks.suite import load_live_benchmark_manifest
@@ -115,12 +121,45 @@ async def scripted_checks() -> LiveBenchmarkSuiteResult:
              "adjusted EPS $3.85 +/- $0.10.", finish=True),
         call("market_report", view="relative", period="ytd", finish=True),
     ]
-    model = SimpleNamespace(complete_chat_turn=AsyncMock(side_effect=decisions))
-    return await run_agent_suite(
-        offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
-        case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1"],
-        repeats=1, evidence_mode=EvidenceMode.INTERNAL,
-    )
+    # Mock the wire, not the turn, so the real Claude adapter and budget run.
+    # Simulate a burst within one TTL. Token counts are fixtures, not measurements.
+    prefixes: set[str] = set()
+    responses = iter(enumerate(decisions))
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        index, decision = next(responses)
+        data = json.loads(request.content)
+        assert data["system"] == [{"type": "text", "text": get_system_prompt(),
+                                   "cache_control": {"type": "ephemeral", "ttl": "5m"}}]
+        assert request.content.count(b'"cache_control":') == 1
+        prefix = json.dumps([data.get("tools"), data["system"]])
+        hit = prefix in prefixes
+        prefixes.add(prefix)
+        content = [{"type": "tool_use", "id": f"sim-{index}-{i}", "name": call.name,
+                    "input": json.loads(call.arguments)} for i, call in enumerate(decision.tool_calls)]
+        return httpx.Response(200, json={
+            "model": data["model"], "content": content or [{"type": "text", "text": decision.text}],
+            "stop_reason": "tool_use" if content else "end_turn",
+            "usage": {"input_tokens": 100, "output_tokens": 20, "speed": "fast",
+                      "cache_creation_input_tokens": 0 if hit else 1024, "cache_read_input_tokens": 1024 if hit else 0},
+        })
+
+    async with MockGuild() as guild, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        config: Any = SimpleNamespace(settings=SimpleNamespace(
+            anthropic_chat_profile="fable-low-fast", anthropic_api_key="disabled"))
+        model = ClaudeChat(config, budget=ClaudeBudget(guild.db, 10), http=http)
+
+        async def reset(_attempt):
+            model.clear_history()
+
+        batch = await run_agent_suite(
+            offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
+            case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1"],
+            repeats=1, evidence_mode=EvidenceMode.INTERNAL, on_attempt=reset,
+        )
+        if batch.observer_errors or next(responses, None) is not None:
+            raise ValueError("Incomplete scripted Claude replay")
+        return batch
 
 
 async def replay(path: Path) -> list[dict]:

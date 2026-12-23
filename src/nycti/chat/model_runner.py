@@ -85,6 +85,9 @@ async def call_agent_model(
         details={
             "max_tokens": max_tokens, "tool_calls": len(turn.tool_calls), "finish_reason": turn.finish_reason,
             "native_tools": bool(tools), "cached_prompt_tokens": usage.cached_prompt_tokens,
+            **({"cache_write_tokens": usage.cache_write_tokens,
+                "cache_savings_micro_usd": usage.cache_savings_micro_usd}
+               if usage.cache_savings_micro_usd is not None else {}),
             "reasoning_tokens": usage.reasoning_tokens, "refusal": bool(turn.refusal),
             "incomplete_details": turn.incomplete_details, "answer_profile": str(plan.profile) if plan else "",
             "reasoning_effort_override": effort,

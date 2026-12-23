@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23 - Claude prompt caching
+- Reuse the tools and system prompt for five minutes, keeping Discord context and memories outside the shared cache.
+- /logs shows cache hits, tokens read and written, estimated net savings and average model time on hits and misses.
+- Count cold writes and discounted reads in spending limits. The offline Discord simulator now checks the real Claude adapter.
+
 ## 2026-12-22 - Market cards, alerts and predictions
 - Ask for an earnings card to see reported EPS and revenue, estimates, outlook and release-day AH when verified. Open Sources for the underlying pages.
 - Click vs Market for a private comparison against SPY, QQQ and SOXX, or ask for any supported period. Gaps are percentage points, not percent changes.

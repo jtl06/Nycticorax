@@ -93,6 +93,9 @@ def project_step(
         ("visible_output", max(step.completion_tokens - reasoning, 0)),
     ):
         increment_metric(metrics, f"chat_{key}_tokens", count)
+    if "cache_savings_micro_usd" in step.details:
+        for field in ("cache_write_tokens", "cache_savings_micro_usd"):
+            increment_metric(metrics, f"chat_{field}", step.details[field])
     metrics["active_chat_model"] = step.active_model
     metrics["active_chat_provider"] = step.provider or "unknown"
 

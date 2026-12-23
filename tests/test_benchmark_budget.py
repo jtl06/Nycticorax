@@ -18,6 +18,7 @@ import httpx
 
 from nycti.llm.claude_budget import KEY
 from nycti.llm.claude_chat import PROFILES
+from nycti.prompts import get_system_prompt
 from nycti.replay import ReplayRequest
 from nycti_benchmarks.budget import BudgetStop, MODEL, PROFILE, capped_claude_agent, microdollars
 from nycti_benchmarks.contracts import (
@@ -48,7 +49,9 @@ def response(**changes):
 
 
 def hold(request):
-    return (len(request.content) + 2048) * 16 + json.loads(request.content)["max_tokens"] * 80
+    data = json.loads(request.content)
+    rate = 20 if b'"cache_control":' in request.content else 16
+    return (len(request.content) + 2048) * rate + data["max_tokens"] * 80
 
 
 class BudgetTests(unittest.IsolatedAsyncioTestCase):
@@ -170,6 +173,44 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([2400, 2400], self.charges())
         self.assertEqual(6, len(self.requests))
 
+    async def test_cache_write_premium_reserved_even_on_hits_and_reconciled_on_restart(self):
+        opts = TURN | {"messages": [{"role": "system", "content": get_system_prompt()}, *TURN["messages"]]}
+
+        def cached(req):
+            self.assertIn(b'"cache_control":', req.content)
+            self.assertEqual(hold(req), self.charges()[-1])
+            return response(usage={"input_tokens": 10, "output_tokens": 10, "speed": "fast",
+                                   "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000})
+
+        async with self.runtime(reply=cached) as agent:
+            await agent.orchestrator.llm_client.complete_chat_turn(**opts)
+        self.assertEqual([3360], self.charges())
+        cap = hold(self.requests[0]) - 1
+        self.path = self.path.with_name("cold.db")
+        async with self.runtime(cap, reply=cached) as agent:
+            with self.assertRaises(BudgetStop):
+                await agent.orchestrator.llm_client.complete_chat_turn(**opts)
+        self.assertEqual(1, len(self.requests))
+        self.assertFalse(self.charges())
+
+    async def test_unexpected_ttl_or_combined_overflow_locks_ledger(self):
+        for read, breakdown in ((100, {"ephemeral_1h_input_tokens": 5000}),
+                                (5000, {"ephemeral_5m_input_tokens": 5000})):
+            self.path = self.path.with_name(f"unknown-{read}.db")
+            def reply(request):
+                return response(usage={"input_tokens": 1, "output_tokens": 10, "speed": "fast",
+                                       "cache_read_input_tokens": read, "cache_creation_input_tokens": 5000,
+                                       "cache_creation": breakdown})
+
+            with self.assertRaises(BudgetStop):
+                async with self.runtime(reply=reply) as agent:
+                    await agent.orchestrator.llm_client.complete_chat_turn(**(TURN | {"messages": [
+                        {"role": "system", "content": get_system_prompt()}, *TURN["messages"]]}))
+            self.assertEqual([hold(self.requests[-1])], self.charges())
+            with self.assertRaises(BudgetStop):
+                async with self.runtime():
+                    self.fail("ambiguous billing must block further spend")
+
     async def test_ambiguous_calls_keep_the_entire_hold_and_abort(self):
         def timeout(request):
             raise httpx.ReadTimeout("offline")
@@ -179,7 +220,7 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             lambda r: response(usage={"input_tokens": 10, "output_tokens": 1}),
             lambda r: response(usage={"input_tokens": 10, "output_tokens": 9000, "speed": "fast"}),
             lambda r: response(usage={"input_tokens": True, "output_tokens": 1, "speed": "fast"}),
-            lambda r: response(usage={"input_tokens": 2, "output_tokens": 1, "speed": "fast", "cache_read_input_tokens": 5}),
+            lambda r: response(usage={"input_tokens": 2, "output_tokens": 1, "speed": "fast", "cache_read_input_tokens": -1}),
         )):
             self.path = self.path.with_name(f"abort-{index}.db")
             with self.subTest(index=index), self.assertRaises(BudgetStop):
@@ -187,6 +228,14 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
                     await run_agent_suite(agent, SUITE, mode="fixtures", case_id=None, repeats=2)
             self.assertEqual(index + 1, len(self.requests))
             self.assertEqual([hold(self.requests[-1])], self.charges())
+
+    async def test_cache_charge_without_a_requested_breakpoint_still_aborts(self):
+        usage = {"input_tokens": 2, "output_tokens": 1, "speed": "fast", "cache_read_input_tokens": 5}
+        with self.assertRaises(BudgetStop):
+            async with self.runtime(reply=lambda _: response(usage=usage)) as agent:
+                await agent.orchestrator.llm_client.complete_chat_turn(**TURN)
+        self.assertNotIn(b'"cache_control":', self.requests[0].content)
+        self.assertEqual([hold(self.requests[0])], self.charges())
 
     async def test_unknown_billing_prevents_resume_even_if_the_hold_was_small(self):
         with self.assertRaises(BudgetStop):

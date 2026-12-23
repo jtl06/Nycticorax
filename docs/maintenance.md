@@ -20,6 +20,26 @@ bot for local work. Never share tokens, database files or incident bundles.
 - `DISCORD_INVOCATION_MODES` defaults to `mention_reply`. Add `,explicit_name` for
   messages starting with `DISCORD_INVOCATION_NAME`. Remove any retired modes before startup.
 
+## Claude caching
+
+Nycti sets one explicit five-minute breakpoint at the end of the packaged
+system prompt, after the ordered tool definitions. Dynamic instructions, time,
+Discord messages, memory and tool evidence come later. Exact tool continuations
+can reuse already prepared messages locally within one reply. There are no
+warm-up requests. Changing the tools, prompt, model or speed can cause a miss.
+
+The guard reserves for a cold write plus maximum output. It settles fresh,
+written and read inputs at their separate [Claude rates](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+including the [speed multiplier](https://platform.claude.com/docs/en/build-with-claude/fast-mode).
+Prompt totals include all three buckets once. Costs round up once per call to
+the nearest microdollar. The rolling guard does not reset on a billing date.
+
+In `/logs`, hits count metered Claude calls with any read. Read and write
+counts are tokens. Net saved compares with the same uncached input, including
+write premiums, so it can be negative. Times are average model-turn milliseconds
+with and without a hit, not a controlled latency comparison. Older records
+without cache accounting are excluded. `/show debug:true` gives per-reply totals.
+
 ## Investigate a reply
 
 Start with `/logs` for aggregate timing and `/show debug:true` for an individual
