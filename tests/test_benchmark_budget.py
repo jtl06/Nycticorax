@@ -74,10 +74,11 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             encoded, = db.execute("SELECT value FROM app_state WHERE key=?", (KEY,)).fetchone()
         return [charge for _, charge in json.loads(encoded).values()]
 
-    async def test_three_models_share_one_cap_and_cannot_adopt_a_different_approval(self):
+    async def test_reviewed_models_share_one_cap_and_cannot_adopt_a_different_approval(self):
         for name, model, effort, speed, cost in (
             ("fable-low-fast", MODEL, "low", "fast", 2400),
             ("fable-low-standard", MODEL, "low", "standard", 1200),
+            ("opus-5-6-medium", "claude-opus-5-6", "medium", "standard", 600),
             ("opus-medium", "claude-opus-5-5", "medium", "standard", 600),
             ("sonnet-medium", "claude-sonnet-5-5", "medium", "standard", 300),
         ):
@@ -95,12 +96,12 @@ class BudgetTests(unittest.IsolatedAsyncioTestCase):
             async with self.runtime(profile=name, reply=reply) as agent:
                 await agent.orchestrator.llm_client.complete_chat_turn(**(TURN | {"model": model}))
             self.assertIn(cost, self.charges())
-        self.assertEqual([2400, 1200, 600, 300], self.charges())
+        self.assertEqual([2400, 1200, 600, 600, 300], self.charges())
         for options in ({}, {"profile": "unknown"}, {"profile": "opus-medium", "cap": 3_000_000}):
             with self.assertRaises(BudgetStop):
                 async with self.runtime(**options):
                     self.fail("Invalid profile or changed approval accepted")
-        self.assertEqual(4, len(self.requests))
+        self.assertEqual(5, len(self.requests))
 
     async def test_standard_speed_profile_rejects_fast_response_and_locks_shared_ledger(self):
         with self.assertRaises(BudgetStop):

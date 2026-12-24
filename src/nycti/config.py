@@ -144,7 +144,9 @@ class Settings:
     anthropic_chat_profile: str = ""
 
     def __post_init__(self) -> None:
-        if self.anthropic_chat_profile not in ("", "opus-medium", "sonnet-medium", "fable-low-fast", "fable-low-standard"):
+        if self.anthropic_chat_profile not in (
+            "", "opus-5-6-medium", "opus-medium", "sonnet-medium", "fable-low-fast", "fable-low-standard",
+        ):
             raise ConfigurationError("Invalid ANTHROPIC_CHAT_PROFILE")
         if self.anthropic_chat_profile and (not self.anthropic_api_key or self.anthropic_credit_usd <= 0):
             raise ConfigurationError("Claude requires ANTHROPIC_API_KEY and positive ANTHROPIC_CREDIT")

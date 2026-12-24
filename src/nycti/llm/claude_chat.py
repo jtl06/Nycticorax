@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 # Fresh input, output, five-minute write, read (nanodollars/token, including speed).
 PROFILES = {
+    "opus-5-6-medium": ClaudeProfile("claude-opus-5-6", "medium", "standard", 4000, 20000, 5000, 200),
     "opus-medium": ClaudeProfile("claude-opus-5-5", "medium", "standard", 4000, 20000, 5000, 200),
     "sonnet-medium": ClaudeProfile("claude-sonnet-5-5", "medium", "standard", 2000, 10000, 2500, 100),
     "fable-low-fast": ClaudeProfile("claude-fable-5-2", "low", "fast", 16000, 80000, 20000, 400),

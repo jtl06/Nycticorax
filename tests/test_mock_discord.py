@@ -79,17 +79,25 @@ class ScriptedIncidentTests(unittest.TestCase):
         self.assertIn("AURX $965B", initial_request("mock-rank-3"))
 
     def test_claude_cache_write_then_shared_hits_and_tool_followups(self):
-        cold = self.executions["mock-pay-1"].metrics
-        self.assertEqual((1024, 0, -4096), (cold["chat_cache_write_tokens"], cold["chat_cached_prompt_tokens"],
-                                            cold["chat_cache_savings_micro_usd"]))
-        warm = self.executions["mock-pay-2"].metrics
-        self.assertEqual((0, 1024, 15974), (warm["chat_cache_write_tokens"], warm["chat_cached_prompt_tokens"],
-                                             warm["chat_cache_savings_micro_usd"]))
-        ranking = self.executions["mock-rank-2"].metrics
-        self.assertEqual(3, ranking["agent_model_turn_count"])
-        self.assertEqual(3 * 1024, ranking["chat_cached_prompt_tokens"])
-        self.assertEqual(3 * 1124, ranking["chat_prompt_tokens"])
-        self.assertEqual(3 * 15974, ranking["chat_cache_savings_micro_usd"])
+        fast = asyncio.run(scripted_checks(profile="fable-low-fast"))
+        self.assertTrue(fast.passed)
+        for batch, model, write_premium, read_saving in (
+            (self.batch, "claude-opus-5-6", 1024, 3891),
+            (fast, "claude-fable-5-2", 4096, 15974),
+        ):
+            with self.subTest(model=model):
+                metrics = {a.case.case_id: a.execution.metrics for a in batch.attempts}
+                cold, warm = metrics["mock-pay-1"], metrics["mock-pay-2"]
+                self.assertEqual(model, cold["active_chat_model"])
+                self.assertEqual((1024, 0, -write_premium), (cold["chat_cache_write_tokens"],
+                    cold["chat_cached_prompt_tokens"], cold["chat_cache_savings_micro_usd"]))
+                self.assertEqual((0, 1024, read_saving), (warm["chat_cache_write_tokens"],
+                    warm["chat_cached_prompt_tokens"], warm["chat_cache_savings_micro_usd"]))
+                ranking = metrics["mock-rank-2"]
+                self.assertEqual(3, ranking["agent_model_turn_count"])
+                self.assertEqual(3 * 1024, ranking["chat_cached_prompt_tokens"])
+                self.assertEqual(3 * 1124, ranking["chat_prompt_tokens"])
+                self.assertEqual(3 * read_saving, ranking["chat_cache_savings_micro_usd"])
 
     def test_ranking_distinguishes_market_from_watchlist_and_close_from_live(self):
         ranking = self.executions["mock-rank-2"]

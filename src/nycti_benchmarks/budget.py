@@ -43,6 +43,7 @@ MODEL = "claude-fable-5-2"
 REVIEWED = {
     PROFILE: (MODEL, "low", "fast", 16000, 80000, 20000, 400),
     "fable-low-standard": (MODEL, "low", "standard", 8000, 40000, 10000, 200),
+    "opus-5-6-medium": ("claude-opus-5-6", "medium", "standard", 4000, 20000, 5000, 200),
     "opus-medium": ("claude-opus-5-5", "medium", "standard", 4000, 20000, 5000, 200),
     "sonnet-medium": ("claude-sonnet-5-5", "medium", "standard", 2000, 10000, 2500, 100),
 }

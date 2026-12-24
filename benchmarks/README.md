@@ -123,7 +123,8 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
 
 `internal` matches Discord; the default `cited` tests the evidence contract.
 The capped path accepts only text fixtures and never falls back. To compare
-`opus-medium`, `sonnet-medium` or `fable-low-standard`, change only the profile and report paths.
+`opus-5-6-medium` (Opus 5.6), `opus-medium` (Opus 5.5), `sonnet-medium` or
+`fable-low-standard`, change only the profile and report paths.
 The CLI spaces turns to reduce rate limiting; per-turn latency excludes that wait.
 Older `--fable-budget-usd` ledgers remain Fable-only and cannot be converted.
 It reserves the full output and a conservative input estimate (including cold

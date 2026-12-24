@@ -11,8 +11,9 @@ bot for local work. Never share tokens, database files or incident bundles.
 - `OPENAI_DAILY_TOKEN_BUDGETS` takes comma-separated `model=limit` entries.
   Configure `OPENAI_DAILY_TOKEN_FALLBACK_MODEL` when using it. Local limits do not
   establish eligibility for provider credits.
-- Leave `ANTHROPIC_CHAT_PROFILE` blank to disable. `opus-medium`, `sonnet-medium`,
-  `fable-low-standard` and `fable-low-fast`
+- Leave `ANTHROPIC_CHAT_PROFILE` blank to disable. `opus-5-6-medium` uses
+  `claude-opus-5-6` at medium effort and standard speed. This profile and the
+  alternatives `opus-medium` (Opus 5.5), `sonnet-medium`, `fable-low-standard` and `fable-low-fast`
   route eligible foreground text, selected context and tool results to Anthropic.
   Set `ANTHROPIC_API_KEY` and `ANTHROPIC_CREDIT` in whole dollars. All profiles
   share a rolling 32-day limit of 90% of that credit. Inconclusive calls retain

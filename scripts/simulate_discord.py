@@ -89,7 +89,7 @@ def offline_agent(model: Any) -> Agent:
                  orchestrator=ChatOrchestrator(settings=settings, llm_client=model, tool_runner=unused))
 
 
-async def scripted_checks() -> LiveBenchmarkSuiteResult:
+async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkSuiteResult:
     """Exercise synthetic replies and the real tools. Only live runs test model judgment."""
     def call(tool: str, **args: Any):
         return turn("chat_reply", "", [LLMToolCall(tool, tool, json.dumps(args))])
@@ -140,13 +140,13 @@ async def scripted_checks() -> LiveBenchmarkSuiteResult:
         return httpx.Response(200, json={
             "model": data["model"], "content": content or [{"type": "text", "text": decision.text}],
             "stop_reason": "tool_use" if content else "end_turn",
-            "usage": {"input_tokens": 100, "output_tokens": 20, "speed": "fast",
+            "usage": {"input_tokens": 100, "output_tokens": 20, "speed": data.get("speed", "standard"),
                       "cache_creation_input_tokens": 0 if hit else 1024, "cache_read_input_tokens": 1024 if hit else 0},
         })
 
     async with MockGuild() as guild, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
         config: Any = SimpleNamespace(settings=SimpleNamespace(
-            anthropic_chat_profile="fable-low-fast", anthropic_api_key="disabled"))
+            anthropic_chat_profile=profile, anthropic_api_key="disabled"))
         model = ClaudeChat(config, budget=ClaudeBudget(guild.db, 10), http=http)
 
         async def reset(_attempt):
