@@ -92,7 +92,7 @@ async def open_runtime(settings: Settings, *, transport: LLMTransport | None = N
             from nycti.llm.claude_budget import WINDOW, ClaudeBudget
             from nycti.llm.claude_chat import ClaudeChat
 
-            budget = ClaudeBudget(database, settings.anthropic_credit_usd)
+            budget = ClaudeBudget(database, settings.anthropic_credit_usd, cap_usd=settings.anthropic_spend_cap_usd)
             http = await stack.enter_async_context(httpx.AsyncClient())
             foreground = partial(ClaudeChat, client, budget=budget, http=http)
             LOGGER.info(

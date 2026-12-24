@@ -16,8 +16,12 @@ bot for local work. Never share tokens, database files or incident bundles.
   alternatives `opus-medium` (Opus 5.5), `sonnet-medium`, `fable-low-standard` and `fable-low-fast`
   route eligible foreground text, selected context and tool results to Anthropic.
   Set `ANTHROPIC_API_KEY` and `ANTHROPIC_CREDIT` in whole dollars. All profiles
-  share a rolling 32-day limit of 90% of that credit. Inconclusive calls retain
-  their reservations. Set a workspace limit too: other apps are not counted.
+  share a rolling 32-day limit of 90% of that credit. To lower that limit, set
+  `ANTHROPIC_SPEND_CAP_USD` in whole dollars (e.g. 80; blank keeps 90%, zero
+  sends every call to the fallback). Changing profiles or lowering the cap
+  preserves previous spend. Inconclusive calls retain their reservations.
+  This guard excludes separate benchmark ledgers, other apps and fallback
+  provider charges. Set a workspace limit too.
 - `DISCORD_INVOCATION_MODES` defaults to `mention_reply`. Add `,explicit_name` for
   messages starting with `DISCORD_INVOCATION_NAME`. Remove any retired modes before startup.
 

@@ -71,6 +71,34 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await new.reserve(90_000_000))
         self.assertIsNone(await new.reserve(1))
 
+    async def test_lower_cap_keeps_prior_spend_across_profile_change(self):
+        ticket = await self.budget.reserve(40_000_000)
+        await self.budget.settle(ticket, 35_000_000)
+        settings = Settings.from_env({
+            "DISCORD_TOKEN": "test", "OPENAI_API_KEY": "test", "DATABASE_URL": self.settings.database_url,
+            "ANTHROPIC_API_KEY": "dummy", "ANTHROPIC_CHAT_PROFILE": "opus-5-6-medium",
+            "ANTHROPIC_CREDIT": "200", "ANTHROPIC_SPEND_CAP_USD": "80",
+        })
+        async with open_runtime(settings) as runtime:
+            chat = runtime.foreground_factory()
+            self.assertEqual("claude-opus-5-6", chat.model)
+            budget = chat.budget
+            budget.clock = lambda: self.now
+            self.assertEqual(80_000_000, budget.limit)
+            self.assertIsNone(await budget.reserve(45_000_001))
+            self.assertIsNotNone(await budget.reserve(45_000_000))
+            self.assertIsNone(await budget.reserve(1))
+            self.now += WINDOW
+            self.assertIsNotNone(await budget.reserve(80_000_000))
+
+    def test_dollar_cap_can_only_lower_the_credit_guard(self):
+        self.assertEqual(180_000_000, ClaudeBudget(self.db, 200, cap_usd=250).limit)
+        self.assertEqual(0, ClaudeBudget(self.db, 200, cap_usd=0).limit)
+        for value in ("-1", "80.5", "free"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigurationError, "ANTHROPIC_SPEND_CAP_USD"):
+                Settings.from_env({"DISCORD_TOKEN": "test", "OPENAI_API_KEY": "test",
+                                   "DATABASE_URL": "sqlite://", "ANTHROPIC_SPEND_CAP_USD": value})
+
     async def test_fast_tool_roundtrip_and_settlement(self):
         requests = []
         def respond(request):

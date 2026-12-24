@@ -1,7 +1,8 @@
 # Changelog
 
 ## 2026-12-24 - Claude Opus 5.6
-- Main text replies use Opus 5.6 at medium effort and standard speed. Prompt caching, the rolling spending cap and the fallback route stay in place.
+- Main text replies use Opus 5.6 at medium effort and standard speed. Prompt caching and the fallback route stay in place.
+- A separate dollar ceiling can lower the rolling Claude budget without resetting previous usage.
 
 ## 2026-12-23 - Claude prompt caching
 - Reuse the tools and system prompt for five minutes, keeping Discord context and memories outside the shared cache.

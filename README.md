@@ -91,6 +91,8 @@ switching. Run one replica. Nycti does not make automatic backups.
 - `OPENAI_EMBEDDING_MODEL` adds semantic retrieval. `OPENAI_VISION_MODEL` configures
   an optional image-summary step. Set `EMOJI_AUTO_IMPORT_LIMIT=0` to disable managed emoji imports.
 - Set `ANTHROPIC_CHAT_PROFILE=opus-5-6-medium` for Claude Opus 5.6 at standard speed.
+  `ANTHROPIC_SPEND_CAP_USD=80` limits the bot's Claude usage to $80 per rolling 32 days
+  or 90% of `ANTHROPIC_CREDIT`, whichever is lower.
   Claude can reuse the static tools and system prompt for five minutes.
   `/logs` shows cache usage and net savings. Model fallback, spending limits and private diagnostics are in
   [operations](docs/maintenance.md). Messages and selected context go to configured providers.

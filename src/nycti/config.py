@@ -141,6 +141,7 @@ class Settings:
     maintenance_mode: bool = _env(False, key="NYCTI_MAINTENANCE_MODE")
     anthropic_api_key: str = ""
     anthropic_credit_usd: int = _env(0, key="ANTHROPIC_CREDIT")
+    anthropic_spend_cap_usd: int | None = _env(None, parse=int)
     anthropic_chat_profile: str = ""
 
     def __post_init__(self) -> None:
@@ -150,6 +151,9 @@ class Settings:
             raise ConfigurationError("Invalid ANTHROPIC_CHAT_PROFILE")
         if self.anthropic_chat_profile and (not self.anthropic_api_key or self.anthropic_credit_usd <= 0):
             raise ConfigurationError("Claude requires ANTHROPIC_API_KEY and positive ANTHROPIC_CREDIT")
+        cap = self.anthropic_spend_cap_usd
+        if cap is not None and (not _is_int(cap) or cap < 0):
+            raise ConfigurationError("ANTHROPIC_SPEND_CAP_USD must be a nonnegative whole dollar amount.")
         interval = self.resource_profile_interval_seconds
         if not _is_int(interval) or (interval != 0 and not 60 <= interval <= 3600):
             raise ConfigurationError("RESOURCE_PROFILE_INTERVAL_SECONDS must be 0 or between 60 and 3600.")

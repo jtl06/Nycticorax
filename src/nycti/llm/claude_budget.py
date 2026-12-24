@@ -71,9 +71,11 @@ class ClaudeTokens(NamedTuple):
 
 
 class ClaudeBudget:
-    def __init__(self, database, credit_usd: int, clock=time.time):
+    def __init__(self, database, credit_usd: int, clock=time.time, *, cap_usd: int | None = None):
         self.sessions = database.session_factory
         self.limit = credit_usd * 900_000
+        if cap_usd is not None:
+            self.limit = min(self.limit, cap_usd * 1_000_000)
         self.clock = clock
 
     async def reserve(self, amount: int) -> str | None:
