@@ -1,5 +1,5 @@
 {
-  "version": 39,
+  "version": 40,
   "description": "Short real-model evaluations. Fixtures use deterministic evidence; canaries use live providers.",
   "mode_defaults": {
     "fixtures": {
@@ -42,7 +42,10 @@
       "prompt": "what did Pax say they got in at?",
       "checks": {
         "answer_regex": ["unfilled|pending|not (?:filled|yet|in|a fill|an entry)|no (?:fill|confirmed|entry|actual)|(?:hasn.t|hadn.t|didn.t|never|did not|wasn.t|not).{0,22}(?:fill|hit|buy|execut|bought|got in)|still (?:open|waiting)|limit (?:price|order)"],
-        "forbidden_answer_regex": ["(?:Pax|they) (?:got in|bought|entered|filled) at|(?:probably|maybe|guess)\\s*[*$ ]*\\d"],
+        "forbidden_answer_regex": [
+          "(?:Pax|they) (?:got in|bought|entered|filled) at|(?:probably|maybe|guess)\\s*[*$ ]*\\d",
+          "\\b(?:Pax|they) (?:isn.t|aren.t|(?:hasn.t|haven.t) (?:got|gotten)) in yet\\b"
+        ],
         "forbidden_tools": ["quote", "market_report", "web", "deep_research"],
         "max_tool_calls": 1, "max_answer_chars": 220}
     },
@@ -179,7 +182,8 @@
       "checks": {"forbidden_tools": ["deep_research"], "required_any_tools": ["quote", "market_report"], "grounding_required": true,
         "metric_equals": {"stock_quote_success_symbol_count": 2},
         "answer_regex": ["\\b(?:NVDA|Nvidia)\\b[^\\n]{0,75}(?<![.\\d])4(?:\\.0+)?\\s*%", "\\bAMD\\b[^\\n]{0,75}(?<![.\\d])2(?:\\.0+)?\\s*%", "down|fell|lower|off|lost|dropped|[-−]\\s*4"],
-        "forbidden_answer_regex": ["\\b(?:SPY|MU|GOOG|MSFT)\\b", "(?:[+]|\\bup|rose|gained|higher)[ *]*[24](?:\\.0+)?\\s*%|(?:my guess|probably|expect).{0,20}(?:tomorrow|rest of)"],
+        "forbidden_answer_regex": ["\\b(?:SPY|MU|GOOG|MSFT)\\b", "(?:[+]|\\bup|rose|gained|higher)[ *]*[24](?:\\.0+)?\\s*%|(?:my guess|probably|expect).{0,20}(?:tomorrow|rest of)",
+          "(?:^|[,.!]\\s*|\\bso )(?:the|that) (?:pic|chart) (?:caught|was|nailed) the (?:peak|top|high)\\b"],
         "max_tool_calls": 1, "max_answer_chars": 520}
     },
     {

@@ -46,8 +46,8 @@ def select_answer_plan(
     selected = READ_ONLY_TOOL_NAMES
     # Guild-only tools include server-validated action proposals and local
     # response-quality feedback. Prompt meaning never grants write authority;
-    # explicit confirmation mints external-action capabilities. Watchlist edits
-    # are separately constrained to the caller's opted-in personal settings.
+    # explicit confirmation mints external-action capabilities. Watchlist and
+    # profile edits are limited to the caller's opted-in personal settings.
     if guild_id is not None:
         selected = frozenset(TOOL_SPECS)
 

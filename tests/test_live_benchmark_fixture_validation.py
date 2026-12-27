@@ -6,12 +6,13 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.market_receipts import RECEIPTS_KEY
 from nycti_benchmarks.contracts import LiveBenchmarkExecution, LiveBenchmarkStatus
 from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
-from nycti_benchmarks.review import review_cards
+from nycti_benchmarks.review import review_cards, review_pairs
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest
 
 _NVIDIA_URL = (
@@ -32,6 +33,40 @@ def run(
 
 
 class LiveBenchmarkFixtureValidationTests(unittest.TestCase):
+    def test_blind_pairs_keep_generated_history_and_reject_unmatched_inputs(self):
+        def row(model, number, *, prior=None, requester="Pax"):
+            bot = {"author": "Nycti", "content": prior, "minutes_ago": 1}
+            return {
+                "case_id": f"hidden-{number}", "scenario_id": "hidden", "scenario_turn": number,
+                "scenario_reply_turn": number - 1, "attempt_index": 1, "manifest_version": 1,
+                "fixture_context": {}, "prompt": "which one?", "answer": f"{model}-{number}",
+                "synthetic_discord": {"requester": requester, "reply_chain": [bot] if prior else [],
+                                      "recent_messages": []},
+                "status": "fail", "metrics": {"active_chat_model": "hidden-" + model},
+            }
+
+        first = [row("one", 1), row("one", 2, prior="one-1")]
+        second = [row("two", 2, prior="two-1"), row("two", 1)]
+
+        def compare(rows, reveal=False):
+            with patch("nycti_benchmarks.review._read", side_effect=[first, rows]):
+                return review_pairs(Path("a"), Path("b"), reveal=reveal)
+
+        cards, key = compare(second), compare(second, reveal=True)
+        self.assertNotIn("hidden", str(cards))
+        self.assertNotIn("fail", str(cards))
+        for side in ("A", "B"):
+            self.assertEqual(cards[0][side]["answer"], cards[1][side]["discord"]["reply_chain"][0]["content"])
+            for pair, answer in zip(key, cards, strict=True):
+                source = pair[side]
+                original = (first, second)[source["source"] - 1][source["trace_row"] - 1]
+                self.assertEqual(original["answer"], answer[side]["answer"])
+        for bad in (second[:1], second * 2, [*second[:1], second[1] | {"status": "skip"}],
+                    [row("two", 2, prior="a changed seed"), second[1]],
+                    [second[0], row("two", 1, requester="Nova")]):
+            with self.assertRaises(ValueError):
+                compare(bad)
+
     def test_review_keeps_the_evidence_without_leaking_case_or_score_labels(self):
         row = dict(prompt="what changed?", answer="Down 4%.", fixture_context={}, synthetic_discord={},
                    metrics={"_diagnostic_tool_fixtures_json": [{"tool": "quote", "content": "96"}],

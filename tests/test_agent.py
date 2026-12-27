@@ -1,4 +1,5 @@
 import asyncio
+import json
 from time import perf_counter
 from dataclasses import replace
 from types import SimpleNamespace
@@ -6,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from tool_fakes import tool_outcome
-from nycti.chat.tool_io import RequestScope
+from nycti.chat.tool_io import RequestScope, WriteReceipts
 from nycti.agent import AgentRequest
 from nycti.context_assembly import AssembledContext
 from nycti.replay import ReplayRequest
@@ -82,14 +83,105 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                     procedures.schedule_from_reply.assert_not_called()
                     self.assertEqual(reply.metrics, {})
 
-    async def test_watch_proposal_does_not_become_a_personal_preference_or_procedure(self):
+    async def test_settings_and_proposals_do_not_become_preferences_or_procedures(self):
         agent, _ = build_application(self.runtime)
         self.addAsyncCleanup(agent.close)
-        memory, procedures = Mock(), Mock()
-        reply = AgentReply("Confirm", {}, StopReason.FINAL_TEXT, "success", successful_tools=frozenset({"market_watch"}))
-        agent.after_delivery(self.request, reply, complete=True, memory=memory, procedures=procedures)
-        memory.schedule.assert_not_called()
-        procedures.schedule_from_reply.assert_not_called()
+        for tool in ("market_watch", "profile_update"):
+            memory, procedures = Mock(), Mock()
+            reply = AgentReply("Confirmed", {}, StopReason.FINAL_TEXT, "success", successful_tools=frozenset({tool}))
+            agent.after_delivery(self.request, reply, complete=True, memory=memory, procedures=procedures)
+            memory.schedule.assert_not_called()
+            procedures.schedule_from_reply.assert_not_called()
+
+    async def test_profile_writes_are_bound_to_real_request_and_return_only_committed_receipts(self):
+        agent, services = build_application(self.runtime)
+        self.addAsyncCleanup(agent.close)
+        agent.orchestrator.telemetry_writer = None  # Single in-memory SQLite connection.
+        await self.database.init_models()
+        memory = services.memory
+        original = "- Title: Captain Compass\n- Prefers paper maps"
+        async with self.database.session_factory.begin() as db:
+            for user in (1, 2):
+                await memory.set_enabled(db, user, True)
+                await memory.apply_personal_profile_update(db, user_id=user, profile_md=original)
+
+        self.llm.complete_chat_turn.return_value = _turn("Done, I deleted it.")
+        no_write = await agent.respond(replace(self.request, prompt="remove that from my profile"))
+        self.assertEqual("failed", no_write.status)
+        self.assertNotIn("deleted", no_write.text)
+        self.assertIn("/memory profile:true", no_write.text)
+
+        async def edit(prompt, action, *, old=None, new=None, user=1):
+            request = replace(self.request, prompt=prompt, user_id=user, writes=WriteReceipts(),
+                              context_lines=["Nycti: Welcome, Captain Compass!", "Pax: Add 'likes trains' to my profile."])
+            args = json.dumps({"action": action, "old_text": old, "new_text": new})
+            self.llm.complete_chat_turn.return_value = _turn("", LLMToolCall("edit", "profile_update", args))
+            reply = await agent.respond(request)
+            self.assertNotIn("Captain Compass", reply.text)
+            self.assertNotIn("paper maps", reply.text)
+            if reply.status == "success":
+                self.assertEqual(request.writes.latest.direct_reply, reply.text)
+            else:
+                self.assertIsNone(request.writes.latest)
+            async with self.database.session() as db:
+                self.assertEqual(original, await memory.get_personal_profile_md(db, 2))
+                return reply.text, await memory.get_personal_profile_md(db, user)
+
+        for prompt, action, args in (
+            ("hi", "remove", {"old": "Captain Compass"}),
+            ("remove that from Pax's profile", "remove", {"old": "Captain Compass"}),
+            ("don't delete that from my profile", "remove", {"old": "Captain Compass"}),
+            ("can you edit my profile?", "remove", {"old": "Captain Compass"}),
+            ("remove that from my profile", "remove", {"old": "Prefers paper maps"}),
+            ("remove that from my profile", "add", {"new": "that"}),
+            ("add likes maps to my profile", "add", {"new": "likes trains"}),
+            ("add @Someone to my profile", "add", {"new": "@Someone"}),
+            ("add my password is hidden to my profile", "add", {"new": "my password is hidden"}),
+        ):
+            with self.subTest(prompt=prompt):
+                text, profile = await edit(prompt, action, **args)
+                self.assertIn("unchanged", text)
+                self.assertEqual(original, profile)
+
+        self.assertEqual(("Removed that from your profile.", "- Prefers paper maps"),
+                         await edit("can u remove that from my profile?", "remove", old="Captain Compass"))
+        self.assertEqual(("Removed that from your profile.", ""),
+                         await edit("delete Prefers paper maps from my profile", "remove", old="Prefers paper maps"))
+        self.assertEqual(("Added to your profile.", "likes maps"),
+                         await edit("add likes maps to my profile", "add", new="likes maps"))
+        self.assertEqual(("Updated your profile.", "likes trains"),
+                         await edit("replace maps with trains in my profile", "replace", old="maps", new="trains"))
+        denied, empty = await edit("add likes maps to my profile", "add", user=3, new="likes maps")
+        self.assertIn("unchanged", denied)
+        self.assertEqual("", empty)
+
+    async def test_profile_edit_rechecks_opt_in_and_original_note_after_the_model_call(self):
+        agent, services = build_application(self.runtime)
+        agent.orchestrator.telemetry_writer = None
+        self.addAsyncCleanup(agent.close)
+        await self.database.init_models()
+        memory = services.memory
+        for opt_out in (False, True):
+            async with self.database.session_factory.begin() as db:
+                await memory.set_enabled(db, 1, True)
+                await memory.apply_personal_profile_update(db, user_id=1, profile_md="likes maps")
+
+            async def concurrent_change(**kwargs):
+                async with self.database.session_factory.begin() as db:
+                    if opt_out:
+                        await memory.set_enabled(db, 1, False)
+                    else:
+                        await memory.apply_personal_profile_update(db, user_id=1, profile_md="likes maps and trains")
+                return _turn("", LLMToolCall("edit", "profile_update", '{"action":"remove","old_text":"likes maps"}'))
+
+            self.llm.complete_chat_turn.side_effect = concurrent_change
+            request = replace(self.request, prompt="remove likes maps from my profile", writes=WriteReceipts())
+            reply = await agent.respond(request)
+            self.assertIn("Profile unchanged", reply.text)
+            self.assertIsNone(request.writes.latest)
+            async with self.database.session() as db:
+                note = await memory.get_personal_profile_md(db, 1)
+                self.assertEqual("likes maps" if opt_out else "likes maps and trains", note)
 
     async def test_discord_feedback_receipt_belongs_to_one_run(self):
         bot = NyctiBot(self.runtime)

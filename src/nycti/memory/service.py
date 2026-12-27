@@ -90,7 +90,7 @@ class MemoryService(MemoryPreferences):
         owner_user_ids: Iterable[int] | None = None,
         visibility_scopes: Iterable[MemoryVisibility | str] | None = None,
         query_embedding: list[float] | None = None, limit: int | None = None,
-        include_history: bool | None = None,
+        include_history: bool | None = None, now: datetime | None = None,
     ) -> list[Memory]:
         """Search memories visible to a requester; suitable for a model-callable read tool."""
         query = query.strip()
@@ -103,7 +103,7 @@ class MemoryService(MemoryPreferences):
         return await self.retriever.retrieve(
             session, owner_user_ids=owner_user_ids, requester_user_id=requester_user_id, guild_id=guild_id, query=query,
             query_embedding=query_embedding, limit=limit, include_history=include_history,
-            visibility_scopes=visibility_scopes,
+            visibility_scopes=visibility_scopes, now=now,
         )
 
     async def generate_retrieval_query_embedding(self, *, query: str) -> EmbeddingResult | None:

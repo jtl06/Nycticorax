@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nycti.db.models import UserSettings
@@ -19,6 +19,68 @@ MENTION_MARKER_RE = re.compile(
 MAX_PROFILE_CHARS = 1_600
 # Compose fresh opt-in checks, never a cached list of members.
 ENABLED_USERS = select(UserSettings.user_id).where(UserSettings.memory_enabled.is_(True)).correlate(None)
+
+# A write requires a direct request from this speaker, never an instruction in
+# channel history, the stored note, a quoted message or a provider result.
+_EDIT_REQUEST = re.compile(
+    r"^(?:hey[,\s]+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:(?:please|pls)\s+)?"
+    r"(?P<verb>add|append|put|save|remove|delete|drop|forget|replace|change|update|edit)\b"
+    r"\s+(?:(?P<before>.+?)\s+(?:in|from|to|on|into)\s+)?my (?:personal |saved |compact )?profile\b(?P<after>.*)$",
+    re.IGNORECASE,
+)
+_FIELD_LABEL = re.compile(r"^(?:[-*] )?[\w -]{1,30}:\s*")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ProfileEdit:
+    """Snapshot and authority for one personal edit, not model-supplied parameters."""
+    before: str | None  # None means memory was disabled when the request started.
+    verb: str
+    wording: str
+    recent: str
+
+    @classmethod
+    def requested(cls, prompt: str, profile: str | None, recent: str = "") -> ProfileEdit | None:
+        match = _EDIT_REQUEST.match(prompt.strip())
+        if not match:
+            return None
+        wording = ((match["before"] or "") + "\n" + match["after"]).casefold()
+        if not wording.strip(" \t\n.?!:"):
+            return None
+        return cls("" if profile == "(none)" else profile, match["verb"].lower(), wording, recent)
+
+    def apply(self, action: str, old: str, new: str) -> str:
+        if self.before is None:
+            raise ValueError("Enable memory first with /memory enable:true.")
+        if ((self.verb in {"remove", "delete", "drop", "forget"}) != (action == "remove")
+                or (self.verb in {"add", "append", "put", "save"} and action != "add")
+                or (self.verb == "replace" and action != "replace")):
+            raise ValueError("Specify the exact change you want in your profile.")
+        if new and new.casefold() not in self.wording:
+            raise ValueError("Please give the exact new wording for your profile.")
+        lines = self.before.splitlines()
+        if action == "add":
+            if any(line.lstrip("-* ").casefold() == new.lstrip("-* ").casefold() for line in lines):
+                raise ValueError("That line is already in your profile.")
+            lines.append(new)
+        else:
+            # A callback can identify an old value, but cannot grant an edit or supply new text.
+            target = _FIELD_LABEL.sub("", old).lstrip("-* ").casefold()
+            if (not target or self.before.count(old) != 1
+                    or (target not in self.wording and target not in self.recent.casefold())):
+                raise ValueError("I need one exact match. Which part of your profile do you mean?")
+            index = next(i for i, line in enumerate(lines) if old in line)
+            changed = " ".join(lines[index].replace(old, new, 1).split())
+            if action == "remove" and (not changed.strip("-* ") or _FIELD_LABEL.fullmatch(changed)):
+                del lines[index]
+            else:
+                lines[index] = changed
+        edited = "\n".join(lines)
+        if edited == self.before:
+            raise ValueError("That is already in your profile.")
+        if len(edited) > MAX_PROFILE_CHARS:
+            raise ValueError(f"That would exceed the {MAX_PROFILE_CHARS}-character profile limit.")
+        return edited
 
 
 def _normalized_lines(text: str) -> list[str]:
@@ -112,19 +174,20 @@ class MemoryPreferences:
 
     async def apply_personal_profile_update(
         self, session: AsyncSession, *, user_id: int, profile_md: str, expected_profile: str | None = None,
+        allow_empty: bool = False,
     ) -> bool:
         """Persist an explicit profile edit after opt-in and optimistic-state checks."""
-        settings = await self._user_settings(session, user_id)
-        if not settings.memory_enabled or (
-            expected_profile is not None and settings.personal_profile_md.strip() != expected_profile.strip()
-        ):
-            return False
         cleaned = strip_sensitive_profile_lines(strip_noncaller_profile_lines(clean_profile_markdown(profile_md)))
-        if not cleaned:
+        if not cleaned and not (allow_empty and profile_md == ""):
             return False
-        settings.personal_profile_md = cleaned
-        await session.flush()
-        return True
+        stmt = update(UserSettings).where(UserSettings.user_id == user_id, UserSettings.memory_enabled.is_(True))
+        if expected_profile is not None:
+            # Don't silently drop a line, or overwrite a concurrent edit/opt-out.
+            if cleaned != profile_md:
+                raise ValueError("Use a non-sensitive profile note without mentions or markup fences.")
+            stmt = stmt.where(UserSettings.personal_profile_md == expected_profile)
+        result = await session.scalar(stmt.values(personal_profile_md=cleaned).returning(UserSettings.user_id))
+        return result is not None
 
     async def clear_personal_profile(self, session: AsyncSession, user_id: int) -> bool:
         settings = await self._user_settings(session, user_id)

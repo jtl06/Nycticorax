@@ -16,7 +16,7 @@ from nycti.chat.tool_eligibility import (
 from inspect import iscoroutinefunction, signature
 from nycti.chat.tools.registry import TOOL_SPECS, build_chat_tools
 
-GUILD_TOOL_NAMES = {"reminder", "report_issue", "send_msg", "watchlist", "market_watch"}
+GUILD_TOOL_NAMES = {"reminder", "report_issue", "send_msg", "watchlist", "market_watch", "profile_update"}
 
 
 class AgentTraceTests(unittest.TestCase):

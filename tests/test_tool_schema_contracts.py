@@ -23,6 +23,7 @@ class ToolSchemaContractTests(unittest.TestCase):
     def test_every_parser_accepts_null_for_its_optional_schema_fields(self):
         samples = {
             "watchlist": {"action": "get", "finish": True},
+            "profile_update": {"action": "remove", "old_text": "An old title"},
             "market_report": {"finish": True},
             "earnings_card": {"symbol": "AAA", "period": "Q3 FY2026", "basis": "Adjusted",
                               "release_url": "https://example.invalid/report"},
@@ -65,6 +66,10 @@ class ToolSchemaContractTests(unittest.TestCase):
             ("watchlist", '{"action":"replace","symbols":null}'),
             ("watchlist", '{"action":"reset","user_id":"123"}'),
             ("watchlist", '{"action":"replace","symbols":["A"],"symbols":["B"]}'),
+            ("profile_update", '{"action":"remove","old_text":"old","user_id":2}'),
+            ("profile_update", '{"action":"remove","old_text":"old","new_text":"new"}'),
+            ("profile_update", '{"action":"replace","old_text":"old","new_text":null}'),
+            ("profile_update", '{"action":"add","new_text":"one\\ntwo"}'),
             ("send_msg", '{"channel":"alerts","message":{"nested":"value"}}'),
             ("send_msg", '{"channel":"a","channel":"b","message":"go"}'),
             ("reminder", '{"message":"check","remind_at":false}'),

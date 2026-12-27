@@ -23,6 +23,7 @@ from nycti.formatting import (
     NO_IMAGE_ANALYSIS, append_debug_block, build_multimodal_user_content, format_memory_debug_block,
     format_thinking_block, should_include_images_in_chat_request, strip_think_blocks,
 )
+from nycti.memory.profile import ProfileEdit
 from nycti.progress import ResponseProgressReporter
 from nycti.prompts import build_user_prompt, get_system_prompt
 from nycti.replay import ReplayRequest
@@ -121,6 +122,9 @@ class Agent:
         }
         recent = request.recent_context(self.settings.channel_context_limit) or "(no recent context)"
         context, messages = await self._prepare(request, recent, metrics, replay.prepared if replay else None)
+        note = context.personal_profile_block if context.memory_enabled else None
+        if edit := ProfileEdit.requested(request.prompt, note, recent):
+            scope = replace(scope, profile_edit=edit)
         conversation = Conversation(
             chat_model=model, messages=messages, scope=scope,
             request_text=request.prompt, request_context_text=recent,
@@ -153,8 +157,8 @@ class Agent:
         """Only a delivered live answer can feed learning. Procedures apply stricter checks."""
         if not complete or not request.include_memories or reply.status not in {"success", "recovered"}:
             return
-        if "market_watch" in reply.successful_tools:
-            # Only /confirm can persist these terms. A proposed target isn't a preference or holding.
+        if reply.successful_tools & {"market_watch", "profile_update"}:
+            # Do not learn a proposed trade or re-extract text the user just removed.
             return
         ids = request.message_ids()
         memory.schedule(

@@ -111,7 +111,11 @@ to [the registry](../src/nycti/chat/tools/registry.py).
   recheck opt-in and apply corrections to the contributor's own rows. Prompt and
   tool recall share [ranking](../src/nycti/memory/retriever.py) over
   [visible rows](../src/nycti/memory/queries.py). [Preferences](../src/nycti/memory/profile.py)
-  bind each settings snapshot to its owner.
+  bind each settings snapshot to its owner. A chat profile edit needs a direct
+  first-person request. The server matches one existing phrase from the request
+  or recent conversation and accepts new wording only from the current message.
+  The write checks opt-in and the original note atomically. Only the caller's
+  compact note changes; the turn isn't passed to background memory learning.
   The compact user and server views fill in other current facts. Specific server
   conventions use the latest visible confirmation, without rewriting other owners.
   Only explicit history queries can include closed facts. Expired notes stay hidden.

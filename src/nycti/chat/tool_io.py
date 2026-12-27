@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from nycti.llm.types import LLMResult, LLMUsage, TextModel
     from nycti.market_models import MarketResult
     from nycti.market_reports import MarketReceipt
+    from nycti.memory.profile import ProfileEdit
 
 
 class Evidence(Enum):
@@ -120,6 +121,7 @@ class RequestScope:
     reply_report_symbols: tuple[str, ...] = ()
     isolated: IsolatedUserData | None = None
     as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
+    profile_edit: ProfileEdit | None = None
     writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)
     web_reads: dict[tuple, SearchRead] = field(default_factory=dict, repr=False, compare=False)
     # Actual provider excerpts only: never the model-supplied extract focus or search query.

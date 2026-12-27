@@ -98,7 +98,7 @@ class ToolFallbackTests(unittest.TestCase):
 
 
 class AgentRunTests(unittest.TestCase):
-    GUILD_TOOL_NAMES = READ_ONLY_TOOL_NAMES | {"reminder", "report_issue", "send_msg", "watchlist", "market_watch"}
+    GUILD_TOOL_NAMES = frozenset(TOOL_SPECS)
 
     def test_answer_plan_selection_cases(self) -> None:
         guild_tools = self.GUILD_TOOL_NAMES

@@ -31,6 +31,7 @@ SEND_CHANNEL_MESSAGE_TOOL_NAME = "send_msg"
 PYTHON_EXEC_TOOL_NAME = "calc"
 DEEP_RESEARCH_TOOL_NAME = "deep_research"
 MEMORY_SEARCH_TOOL_NAME = "memory_search"
+PROFILE_UPDATE_TOOL_NAME = "profile_update"
 REPORT_RESPONSE_ISSUE_TOOL_NAME = "report_issue"
 
 

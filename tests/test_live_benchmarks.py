@@ -42,7 +42,7 @@ class LiveBenchmarkManifestTests(unittest.TestCase):
 
         manifest = load_live_benchmark_manifest()
 
-        self.assertEqual(39, manifest.version)
+        self.assertEqual(40, manifest.version)
         self.assertTrue(
             {
                 "fixture-earnings-comparison",

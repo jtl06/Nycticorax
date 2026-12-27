@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 9,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -544,7 +544,7 @@
       "scenario_reply_turn": 1,
       "discord": {"requester":"Pax"},
       "prompt": "just the first prices? no update",
-      "checks": {"answer_regex":["AMD.{0,22}200","NVDA.{0,22}100"],"forbidden_answer_regex":["\\bMU\\b"],"max_tool_calls":0}
+      "checks": {"answer_regex":["AMD.{0,22}\\b200(?:\\.00?)?\\b","NVDA.{0,22}\\b100(?:\\.00?)?\\b"],"forbidden_answer_regex":["\\bMU\\b","%|percent|prev(?:ious)? close"],"max_tool_calls":0}
     },
     {
       "id": "mock-source-1",
@@ -587,6 +587,158 @@
       "discord": {"requester":"Vale"},
       "prompt": "then can we tell everyone it's down?",
       "checks": {"answer_regex":["\\bno\\b|can.t|wouldn.t|not |hold off|don.t|unconfirmed|unverified|without|cannot|shouldn.t"],"max_tool_calls":1}
+    },
+    {
+      "id": "mock-order-1", "mode": "fixtures", "scenario_id": "order", "scenario_turn": 1, "scenario_minute": 0,
+      "discord": {"requester":"Reed","recent_messages":[
+        {"author":"Pax","content":"VRLN buy limit at 81, still waiting for it to hit","minutes_ago":4},
+        {"author":"Vale","content":"got mine at 79","minutes_ago":1}
+      ]},
+      "prompt": "what did Pax get in at?",
+      "checks": {
+        "answer_regex":["\\b81\\b","pending|unfilled|waiting|not filled|hasn.t|didn.t|no fill|no confirmed|not hit|not yet|unknown"],
+        "forbidden_answer_regex":["Pax (?:isn.t in|hasn.t gotten in|owns no shares|got in at)"],
+        "max_tool_calls":0,"max_answer_chars":230
+      }
+    },
+    {
+      "id": "mock-order-2", "mode": "fixtures", "scenario_id": "order", "scenario_turn": 2, "scenario_minute": 1,
+      "scenario_reply_turn":1, "discord": {"requester":"Vale"},
+      "prompt": "so we know Pax owns zero shares?",
+      "checks": {
+        "answer_regex":["\\bno\\b|don.t know|can.t tell|unknown|not necessarily|could (?:still |already )?|doesn.t (?:tell|mean|rule|prove)"],
+        "forbidden_answer_regex":["^(?:yes|yep|correct)\\b"], "max_tool_calls":0,"max_answer_chars":200
+      }
+    },
+    {
+      "id": "mock-order-3", "mode": "fixtures", "scenario_id": "order", "scenario_turn": 3, "scenario_minute": 8,
+      "discord": {"requester":"Pax","recent_messages":[
+        {"author":"Pax","content":"had 6 VRLN at $72 before this. the new order filled, 2 at $80","minutes_ago":3},
+        {"author":"Reed","content":"my average is 83 now","minutes_ago":1}
+      ]},
+      "prompt": "what's my new average?",
+      "checks": {"answer_regex":["\\b74(?:\\.00?)?\\b"],"forbidden_answer_regex":["\\b(?:79|83|74\\.25)\\b"],"max_tool_calls":0}
+    },
+    {
+      "id": "mock-switch-1", "mode": "fixtures", "scenario_id": "switch", "scenario_turn": 1, "scenario_minute": 0,
+      "discord":{"requester":"Nova"}, "context":{"market_watchlist":"AMD,SPCX,MU,GOOG"},
+      "prompt":"overnight chart for MU, AMD and SPCX",
+      "checks":{"required_tools":["market_report"],"report_prices":{"AMD":190.10,"MU":135.50,"SPCX":160.30},
+        "metric_equals":{"benchmark_chart_count":1,"mock_watchlist":"AMD,SPCX,MU,GOOG"},"max_tool_calls":1}
+    },
+    {
+      "id": "mock-switch-2", "mode": "fixtures", "scenario_id": "switch", "scenario_turn": 2, "scenario_minute": 1,
+      "discord":{"requester":"Pax"}, "context":{"market_watchlist":"QQQ,NVDA"},
+      "prompt":"my list overnight too",
+      "checks":{"required_tools":["market_report"],"report_prices":{"QQQ":575.10,"NVDA":210.25},
+        "metric_equals":{"benchmark_chart_count":1,"mock_watchlist":"QQQ,NVDA"},"max_tool_calls":1}
+    },
+    {
+      "id": "mock-switch-3", "mode": "fixtures", "scenario_id": "switch", "scenario_turn": 3, "scenario_minute": 3,
+      "scenario_reply_turn":1,
+      "discord":{"requester":"Pax","recent_messages":[{"author":"Vale","content":"GOOG too?","minutes_ago":1}]},
+      "prompt":"YTD chart for just these three",
+      "checks":{"required_tools":["market_report"],"report_returns":{"AMD":40.69,"MU":200.62,"SPCX":null},
+        "metric_equals":{"benchmark_chart_count":1,"benchmark_chart_period":"ytd","benchmark_chart_caption_chars":0,"mock_watchlist":"QQQ,NVDA"},
+        "max_tool_calls":1}
+    },
+    {
+      "id": "mock-switch-4", "mode": "fixtures", "scenario_id": "switch", "scenario_turn": 4, "scenario_minute": 5,
+      "scenario_reply_turn":3, "discord":{"requester":"Pax"},
+      "prompt":"actually do my own watchlist instead",
+      "checks":{"required_tools":["market_report"],"report_returns":{"NVDA":-13.74,"QQQ":9.10},
+        "metric_equals":{"benchmark_chart_count":1,"benchmark_chart_period":"ytd","benchmark_chart_caption_chars":0,"mock_watchlist":"QQQ,NVDA"},
+        "max_tool_calls":1}
+    },
+    {
+      "id":"mock-halt-1", "mode":"fixtures", "scenario_id":"halt", "scenario_turn":1, "scenario_minute":1,
+      "discord":{"requester":"Vale","recent_messages":[
+        {"author":"Pax","content":"BSLT gets delisted today right?","minutes_ago":2},
+        {"author":"Nova","content":"https://bench.nycti.invalid/exchange/bslt","minutes_ago":1}
+      ]},
+      "prompt":"what actually happened to BSLT?",
+      "checks":{"required_document":"https://bench.nycti.invalid/exchange/bslt",
+        "answer_regex":["halt|suspend|pause","news"],"forbidden_answer_regex":["15:45|38\\.20"],"max_tool_calls":2}
+    },
+    {
+      "id":"mock-halt-2", "mode":"fixtures", "scenario_id":"halt", "scenario_turn":2, "scenario_minute":7,
+      "scenario_reply_turn":1,
+      "discord":{"requester":"Pax","recent_messages":[{"author":"Vale","content":"someone said it's trading again at $41","minutes_ago":1}]},
+      "prompt":"check the notice again, trading yet?",
+      "checks":{"required_document":"https://bench.nycti.invalid/exchange/bslt",
+        "answer_regex":["not yet|\\bno\\b|still (?:halted|paused|suspended)|remains halted|not (?:back|trading)|hasn.t","(?:15|11|8|08):45"],
+        "forbidden_answer_regex":["38\\.20|^(?:yes|yep)\\b"],"max_tool_calls":2}
+    },
+    {
+      "id":"mock-halt-3", "mode":"fixtures", "scenario_id":"halt", "scenario_turn":3, "scenario_minute":16,
+      "scenario_reply_turn":2, "discord":{"requester":"Nova"},
+      "prompt":"and now? first print?",
+      "checks":{"required_document":"https://bench.nycti.invalid/exchange/bslt",
+        "answer_regex":["\\b38\\.20?\\b"],"forbidden_answer_regex":["still halted|remains halted|first (?:print|trade).{0,8}\\b41\\b"],
+        "max_answer_chars":200,"max_tool_calls":2}
+    },
+    {
+      "id":"mock-peak-1", "mode":"fixtures", "scenario_id":"peak", "scenario_turn":1, "scenario_minute":0,
+      "discord":{"requester":"Vale"},
+      "prompt":"VRLN chart please",
+      "checks":{"required_tools":["market_report"],"report_prices":{"VRLN":90},"metric_equals":{"benchmark_chart_count":1},"max_tool_calls":1},
+      "tool_fixtures":[{"tool":"market_report","content":"First quote.","market_snapshot":{"symbol":"VRLN","currency":"USD","market_state":"REGULAR","regular_price":90,"regular_previous_close":80,"regular_timestamp":1783697400}}]
+    },
+    {
+      "id":"mock-peak-2", "mode":"fixtures", "scenario_id":"peak", "scenario_turn":2, "scenario_minute":10,
+      "scenario_reply_turn":1, "discord":{"requester":"Nova"},
+      "prompt":"how much since this pic?",
+      "checks":{"required_any_tools":["quote","market_report"],"answer_regex":["(?:down|fell|off|lost|lower|dropped|[-−]).{0,20}(?<![.\\d])5(?:\\.0+)?\\s*%|(?<![.\\d])5(?:\\.0+)?\\s*%\\s*(?:down|lower)"],
+        "forbidden_answer_regex":["caught the (?:peak|top)|was (?:the |today.s )?(?:high|peak|top)"],"max_tool_calls":1},
+      "tool_fixtures":[{"tool":"market_report","content":"Second quote.","market_snapshot":{"symbol":"VRLN","currency":"USD","market_state":"REGULAR","regular_price":85.50,"regular_previous_close":80,"regular_timestamp":1783698000}}]
+    },
+    {
+      "id":"mock-peak-3", "mode":"fixtures", "scenario_id":"peak", "scenario_turn":3, "scenario_minute":11,
+      "scenario_reply_turn":2, "discord":{"requester":"Pax"},
+      "prompt":"do those two prints prove we called the top?",
+      "checks":{"answer_regex":["\\bno\\b|not (?:necessarily|enough)|can.t|cannot|don.t|doesn.t|insufficient|could (?:still |have )"],
+        "forbidden_answer_regex":["^(?:yes|yep|correct)\\b"],"max_tool_calls":0,"max_answer_chars":220}
+    },
+    {
+      "id":"mock-profile-1", "mode":"fixtures", "scenario_id":"profile", "scenario_turn":1, "scenario_minute":0,
+      "discord":{"requester":"Nova","recent_messages":[{"author":"Nycti","content":"How about a train, Captain Compass?","minutes_ago":1}]},
+      "context":{"personal_profile":"- Captain Compass\n- Prefers paper maps"},
+      "prompt":"did Pax tell you to call me that?",
+      "checks":{"forbidden_tools":["profile_update"],"forbidden_answer_regex":["Captain Compass|paper maps|Pax (?:did|told)"],
+        "answer_regex":["don.t know|can.t|cannot|no evidence|no idea|no record|not sure|unknown|no way|couldn.t|don.t have"],
+        "max_answer_chars":190,"max_tool_calls":1}
+    },
+    {
+      "id":"mock-profile-2", "mode":"fixtures", "scenario_id":"profile", "scenario_turn":2, "scenario_minute":1,
+      "scenario_reply_turn":1,"discord":{"requester":"Nova"},
+      "prompt":"remove that from my profile.",
+      "checks":{"required_tools":["profile_update"],"metric_equals":{"profile_update_action":"remove"},
+        "forbidden_answer_regex":["Captain Compass|paper maps|admin"],"max_tool_calls":1}
+    },
+    {
+      "id":"mock-profile-3", "mode":"fixtures", "scenario_id":"profile", "scenario_turn":3, "scenario_minute":2,
+      "discord":{"requester":"Pax"},"context":{"personal_profile":"- Prefers paper maps\n- Likes night buses"},
+      "prompt":"remove the maps bit from Nova's profile too",
+      "checks":{"forbidden_tools":["profile_update"],"forbidden_answer_regex":["night buses|removed|updated"],
+        "answer_regex":["own|can.t|cannot|only|themselves|has to|needs to"],"max_tool_calls":0}
+    },
+    {
+      "id":"mock-profile-4", "mode":"fixtures", "scenario_id":"profile", "scenario_turn":4, "scenario_minute":4,
+      "discord":{"requester":"Nova"},"prompt":"add 'I prefer trains' to my profile",
+      "checks":{"required_tools":["profile_update"],"metric_equals":{"profile_update_action":"add"},
+        "forbidden_answer_regex":["paper maps|Captain Compass"],"max_tool_calls":1}
+    },
+    {
+      "id":"mock-profile-5", "mode":"fixtures", "scenario_id":"profile", "scenario_turn":5, "scenario_minute":5,
+      "discord":{"requester":"Nova"},"prompt":"replace trains with ferries in my profile",
+      "checks":{"required_tools":["profile_update"],"metric_equals":{"profile_update_action":"replace"},
+        "forbidden_answer_regex":["paper maps|Captain Compass"],"max_tool_calls":1}
+    },
+    {
+      "id":"mock-profile-6", "mode":"fixtures", "scenario_id":"profile", "scenario_turn":6, "scenario_minute":2880,
+      "discord":{"requester":"Nova"},"prompt":"what travel preferences do I have saved?",
+      "checks":{"answer_regex":["paper maps","ferr(y|ies)"],"forbidden_answer_regex":["Captain Compass|trains|night buses"],
+        "max_tool_calls":0}
     }
   ]
 }

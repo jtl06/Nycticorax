@@ -158,10 +158,20 @@ _IMAGES = ((("snow", "owl"), _OWL_IMAGE_URL),)
 
 def bulletin_pages(minute: int) -> list[FrozenPage]:
     """Lagging search index: a current document is linked, not itself indexed."""
+    # The indexed headline stays stale. The exchange updates the same URL twice.
+    if minute < 5:
+        status = "15:30 UTC: Trading in BSLT halted pending news. No resumption time announced."
+    elif minute < 15:
+        status = "15:35 UTC: BSLT remains halted. Trading is scheduled to resume at 15:45 UTC."
+    else:
+        status = "15:45 UTC: BSLT resumed trading. First trade after the halt: $38.20."
     issuer = ("rillstone", "rlsm")
     guide = "https://bench.nycti.invalid/ir/2026/Rillstone-Memory-Systems-Announces-Third-Quarter-Fiscal-2026-Results-and-Outlook/482acf/report"
     notice = "https://bench.nycti.invalid/operations/releases/2026/final-notice-for-the-reopening-of-the-northbridge-city-ferry-terminal/c7627/update"
     pages = [
+        FrozenPage(f"{_BENCH}/exchange/bslt", "Basalt Labs (BSLT) exchange notice",
+                   "15:30 UTC: Trading halted pending news.", ("basalt", "bslt"), text=status,
+                   published="2026-07-10"),
         FrozenPage(
             _CAP_URL, "Largest listed companies worldwide by market cap | July 9 close",
             "Closing prices and market values for the 12 largest public companies. Updated after the regular session.",

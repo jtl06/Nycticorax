@@ -14,7 +14,7 @@ from nycti.chat.tools.registry import TOOL_SPECS
 from nycti.chat.tools.schemas import (
     ANNUAL_PERFORMANCE_TOOL_NAME, DEEP_RESEARCH_TOOL_NAME, EXTRACT_URL_TOOL_NAME,
     GET_CHANNEL_CONTEXT_TOOL_NAME, IMAGE_SEARCH_TOOL_NAME, MARKET_REPORT_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME,
-    PRICE_HISTORY_TOOL_NAME, PYTHON_EXEC_TOOL_NAME, STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
+    PRICE_HISTORY_TOOL_NAME, PROFILE_UPDATE_TOOL_NAME, PYTHON_EXEC_TOOL_NAME, STOCK_QUOTE_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
     WATCHLIST_TOOL_NAME, YOUTUBE_TRANSCRIPT_TOOL_NAME,
 )
 from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW, LiveBenchmarkToolFixture
@@ -40,7 +40,7 @@ _CANNED_TOOLS: dict[str, Callable[..., ToolExecutionResult]] = {
 }
 LIVE_BENCHMARK_FIXTURE_TOOL_NAMES = _PRODUCTION_TOOLS | frozenset(_CANNED_TOOLS)
 # The dated release/preview pair only exists in the clocked Discord corpus.
-MOCK_TOOL_NAMES = LIVE_BENCHMARK_FIXTURE_TOOL_NAMES | {WATCHLIST_TOOL_NAME, "earnings_card"}
+MOCK_TOOL_NAMES = LIVE_BENCHMARK_FIXTURE_TOOL_NAMES | {WATCHLIST_TOOL_NAME, PROFILE_UPDATE_TOOL_NAME, "earnings_card"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +88,9 @@ class LiveBenchmarkFixtureExecutor:
         now = LIVE_BENCHMARK_FIXTURE_NOW + timedelta(minutes=self.minute)
         scope = replace(scope, isolated=IsolatedUserData(tuple(self.market_watchlist_symbols)), as_of=now)
         ledger = FixtureLedger()  # Per call: concurrent tool calls must not share accounting.
-        if self.guild is not None and tool_name in {WATCHLIST_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MARKET_REPORT_TOOL_NAME}:
+        if self.guild is not None and tool_name in {
+            WATCHLIST_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME, MARKET_REPORT_TOOL_NAME, PROFILE_UPDATE_TOOL_NAME,
+        }:
             # Only these handlers see the mock DB. Preserve the caller's write tracker for committed receipts.
             runtime = frozen_runtime(ledger, self.market_snapshots)
             runtime.database, runtime.memory_service = self.guild.db, self.guild.memory

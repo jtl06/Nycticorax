@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import unittest
 
-from nycti.chat.tool_io import ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolStatus
 from nycti.chat.tools.memory import memory_search
 from nycti.chat.tools.memory import MemorySearchToolArguments
 
@@ -66,7 +66,7 @@ class ModelCallableMemorySearchTests(unittest.IsolatedAsyncioTestCase):
                 owner_user_ids=None,
                 visibility_scopes=("private", "guild_shared"),
             ),
-            SimpleNamespace(user_id=10, guild_id=99),
+            RequestScope(user_id=10, guild_id=99),
         )
 
         self.assertEqual(ToolStatus.OK, result.status)
@@ -87,7 +87,7 @@ class ModelCallableMemorySearchTests(unittest.IsolatedAsyncioTestCase):
                 owner_user_ids=(20,),
                 visibility_scopes=("private",),
             ),
-            SimpleNamespace(user_id=10, guild_id=99),
+            RequestScope(user_id=10, guild_id=99),
         )
 
         self.assertEqual(ToolStatus.EMPTY, result.status)

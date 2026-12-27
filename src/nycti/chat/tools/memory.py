@@ -5,8 +5,9 @@ from dataclasses import dataclass
 
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
-from nycti.chat.tool_io import ToolExecutionResult, ToolStatus
+from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.memory.lifecycle import recall_labels
+from nycti.memory.profile import MAX_PROFILE_CHARS
 
 MAX_MEMORY_TOOL_RESULTS = 12
 MAX_MEMORY_SUMMARY_CHARS = 600
@@ -71,6 +72,7 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
                 owner_user_ids=owner_user_ids,
                 visibility_scopes=visibility_scopes,
                 query_embedding=getattr(embedding_result, "embedding", None),
+                now=context.as_of,
             )
             await session.commit()
     except ValueError as exc:
@@ -112,7 +114,58 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
     return ToolExecutionResult(content, ToolStatus.OK, metrics=metrics)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProfileUpdateArguments(ToolInput):
+    action: str = argument(choices=("add", "remove", "replace"))
+    old_text: str = argument("Exact unique text from one profile line; null to add.", maximum=MAX_PROFILE_CHARS, default="")
+    new_text: str = argument("New wording from the current request; null to remove.", maximum=MAX_PROFILE_CHARS, default="")
+    strict_json = True
+
+    def __post_init__(self) -> None:
+        if bool(self.old_text) != (self.action != "add") or bool(self.new_text) != (self.action != "remove"):
+            raise ValueError("Missing or conflicting profile edit arguments")
+        if any(len(text.splitlines()) > 1 for text in (self.old_text, self.new_text)):
+            raise ValueError("Only one line may change")
+
+
+async def update_profile(runtime, payload: ProfileUpdateArguments, context: RequestScope) -> ToolExecutionResult:
+    def unchanged(reason: str) -> ToolExecutionResult:
+        message = "Profile unchanged. " + reason
+        return ToolExecutionResult(message, ToolStatus.ERROR, receipt=message, terminal=True)
+
+    edit = context.profile_edit
+    if edit is None:
+        return unchanged("Please specify an edit to your own profile.")
+    async with runtime.database.session() as session:
+        try:
+            updated = edit.apply(payload.action, payload.old_text, payload.new_text)
+            accepted = await runtime.memory_service.apply_personal_profile_update(
+                session, user_id=context.user_id, profile_md=updated, expected_profile=edit.before,
+                allow_empty=payload.action == "remove",
+            )
+        except ValueError as exc:
+            return unchanged(str(exc))
+        if not accepted:
+            return unchanged("Your note changed or memory was disabled. Check `/memory profile:true` privately.")
+        message = {"add": "Added to your profile.", "remove": "Removed that from your profile.",
+                   "replace": "Updated your profile."}[payload.action]
+        result = ToolExecutionResult(message, ToolStatus.OK, {"profile_update_action": payload.action},
+                                     receipt=message, terminal=True)
+        await context.writes.commit(session.commit(), result,
+                                    unverified="I couldn't verify the edit. Check `/memory profile:true`.")
+        return result
+
+
 TOOLS = (
+    spec.ToolSpec(
+        name=spec.PROFILE_UPDATE_TOOL_NAME, schedule=spec.Schedule.SETTINGS,
+        description=(
+            "On an explicit request to edit my profile, add, remove or replace one exact phrase or line. "
+            "Resolve 'that' from visible conversation. Preserve unrelated details; ask if ambiguous. Caller only, "
+            "memory opt-in required. Never claim edits without a receipt. For private rewrites use /memory profile_text."
+        ),
+        handler=update_profile, available=spec.scoped, read_only=False, once_per_run=True, timeout_seconds=8,
+    ),
     spec.ToolSpec(
         name=spec.MEMORY_SEARCH_TOOL_NAME,
         description=(

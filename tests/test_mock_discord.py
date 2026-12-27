@@ -1,6 +1,7 @@
 """Timed replay boundaries, with no network access or paid model calls."""
 import asyncio
 from dataclasses import replace
+from datetime import timedelta
 from io import BytesIO
 import json
 from pathlib import Path
@@ -18,6 +19,7 @@ from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW as NOW, LiveBe
 from nycti_benchmarks.fixture_tools import FixtureLedger, FrozenWeb
 from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
 from nycti_benchmarks.manifest import parse_live_benchmark_manifest
+from nycti_benchmarks.memory_timeline import simulate_memory_timeline
 from nycti_benchmarks.mock_discord import MockGuild, MockGuildRequest
 from nycti_benchmarks.review import _read, rescore
 from nycti_benchmarks.scenarios import case_with_scenario_history
@@ -45,10 +47,14 @@ class ScriptedIncidentTests(unittest.TestCase):
         execution = replace(self.executions[target.case_id], **changes)
         return {c.check_id for c in evaluate_live_benchmark(target, execution).checks if not c.passed}
 
+    def initial_request(self, name):
+        raw = self.executions[name].metrics["_diagnostic_agent_messages_json"]
+        return next(m["content"] for m in json.loads(raw) if m["role"] == "user")
+
     def test_scripted_scenarios_rescore_and_archive_the_exact_chart(self):
         request = case("ytd-1")
         batch = self.batch
-        self.assertEqual(13, len(batch.attempts))
+        self.assertEqual(32, len(batch.attempts))
         for attempt in batch.attempts:
             self.assertEqual("pass", attempt.status, (attempt.case.case_id, attempt.evaluation))
         execution = self.executions[request.case_id]
@@ -63,7 +69,65 @@ class ScriptedIncidentTests(unittest.TestCase):
             trace = next(r for r in _read(path) if r["case_id"] == request.case_id)
             filename, = trace["chart_files"]
             self.assertEqual(png, (path.parent / filename).read_bytes())
-            self.assertEqual(13, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
+            self.assertEqual(32, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
+
+    def test_profile_edits_survive_the_context_window_without_disclosing_the_note(self):
+        for i in (2, 4, 5):
+            result = self.executions[f"mock-profile-{i}"]
+            self.assertEqual(1, result.metrics["agent_model_turn_count"])
+            self.assertNotIn("paper maps", result.answer)
+        self.assertIn("Captain Compass", self.initial_request("mock-profile-2"))
+        self.assertIn("Likes night buses", self.initial_request("mock-profile-3"))
+        latest = self.initial_request("mock-profile-6")
+        self.assertIn("Prefers paper maps", latest)
+        self.assertIn("I prefer ferries", latest)
+        for absent in ("Captain Compass", "trains", "night buses"):
+            self.assertNotIn(absent, latest)
+
+    def test_public_chart_then_explicit_personal_scope_uses_actual_receipts(self):
+        prompt = self.initial_request("mock-switch-3")
+        receipts = [json.loads(line.split("] ", 1)[1])[0] for line in prompt.splitlines()
+                    if line.startswith("[public market report receipt ")]
+        self.assertEqual([["AMD", "MU", "SPCX"], ["NVDA", "QQQ"]], [r["requested_symbols"] for r in receipts])
+        self.assertIn("Default quote basket: NVDA, QQQ", prompt)
+        self.assertIn("Vale: GOOG too?", prompt)
+        next_prompt = self.initial_request("mock-switch-4")
+        self.assertIn('"period":"ytd"', next_prompt)
+        self.assertIn("Default quote basket: NVDA, QQQ", next_prompt)
+        other = self.executions["mock-switch-3"].metrics[RECEIPTS_KEY]
+        saved = self.executions["mock-switch-4"].metrics
+        self.assertIn("report:returns", self.failures("switch-4", metrics={**saved, RECEIPTS_KEY: other}))
+
+    def test_exchange_notice_changes_while_rumors_and_search_lag(self):
+        for i, phrase in enumerate(("No resumption time", "scheduled to resume", "First trade"), 1):
+            metrics = self.executions[f"mock-halt-{i}"].metrics
+            records = json.loads(metrics["_diagnostic_agent_messages_json"])
+            evidence, = [m["content"] for m in records if m["role"] == "tool"]
+            self.assertIn(phrase, evidence)
+            self.assertEqual(i == 3, "$38.20" in evidence)
+            self.assertNotIn("$41", evidence)
+            if i == 2:
+                self.assertIn("$41", str(records))
+        self.assertTrue(self.failures("halt-2", answer="Yes, reopened at 15:45 for $41."))
+        self.assertTrue(self.failures("halt-3", answer="Still halted, might open at $38.20."))
+
+    def test_right_numbers_do_not_excuse_unsupported_conclusions(self):
+        self.assertTrue(self.failures("order-1", answer="Pax isn't in yet. Their $81 order is pending."))
+        self.assertTrue(self.failures("order-2", answer="Yes, zero shares."))
+        self.assertTrue(self.failures("order-3", answer="Your new average is $74.25."))
+        self.assertTrue(self.failures("peak-2", answer="Down 5%, so the pic caught the peak."))
+        self.assertTrue(self.failures("peak-2", answer="Down 15% from the chart."))
+        self.assertTrue(self.failures("peak-2", answer="Up 5% from the chart."))
+        self.assertTrue(self.failures("peak-3", answer="Yes, that was the high."))
+        self.assertIn("Pax: had 6 VRLN at $72", self.initial_request("mock-order-3"))
+
+    def test_original_prices_only_needs_neither_a_refresh_nor_extra_daily_performance(self):
+        target = case("charts-4")
+        metrics = dict(agent_stop_reason="final_text", agent_model_turn_count=1, agent_total_tokens=100,
+                       reply_generation_ms=30, tool_call_count=0)
+        for extra, status in (("", "pass"), (" (+25%)", "fail"), (" vs previous close", "fail")):
+            answer = "AMD $200, NVDA $100" + extra
+            self.assertEqual(status, evaluate_live_benchmark(target, LiveBenchmarkExecution(answer, metrics)).status)
 
     def test_ranking_sees_prior_chat_and_personal_list_but_not_the_answer_key(self):
         def initial_request(name):
@@ -149,6 +213,17 @@ class ScriptedIncidentTests(unittest.TestCase):
 
 
 class MockDiscordTests(unittest.IsolatedAsyncioTestCase):
+    async def test_memory_clock_is_shared_by_prefetch_and_explicit_search(self):
+        # Advancing the wall clock must not expire a note in the middle of its simulated lifetime.
+        with patch("nycti.memory.retriever.datetime") as clock:
+            clock.now.return_value = NOW + timedelta(days=365)
+            rows = await simulate_memory_timeline()
+        self.assertEqual(10, len(rows))
+        self.assertFalse({name: v["failures"] for name, v in rows.items() if v["status"] != "pass"})
+        for source in ("context", "search"):
+            self.assertIn("Quartz", rows["memory-before-expiry"][source])
+            self.assertNotIn("Quartz", rows["memory-expiry"][source])
+
     def test_simulation_compares_matching_samples_and_rejects_quality_or_timing_changes(self):
         rows = [{"case": "quotes", "sample": i, "elapsed_ms": ms, "model_calls": 1,
                  "answer": "quote", "passed": True} for i, ms in enumerate((1000, 2000, 5000))]

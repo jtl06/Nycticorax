@@ -46,12 +46,13 @@ class MemoryRetriever:
         visibility_scopes: Iterable[MemoryVisibility | str] | None = None,
         limit: int | None = None,
         include_history: bool = False,
+        now: datetime | None = None,
     ) -> list[Memory]:
         """Rank the requester-visible candidates; only selected rows record a retrieval."""
         owners = None if owner_user_ids is None else tuple(dict.fromkeys(int(owner) for owner in owner_user_ids))
         access = MemoryAccess(requester_user_id, guild_id, normalize_visibility_scopes(visibility_scopes), owners)
         _, selected = await self.load_ranked(
-            session, access, now=datetime.now(timezone.utc), query=query.strip(), query_embedding=query_embedding,
+            session, access, now=now or datetime.now(timezone.utc), query=query.strip(), query_embedding=query_embedding,
             limit=limit, include_history=include_history,
         )
         return selected

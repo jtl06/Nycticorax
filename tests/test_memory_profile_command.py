@@ -4,9 +4,20 @@ import unittest
 from unittest.mock import AsyncMock
 
 from nycti.discord.memory import register_memory_commands
+from nycti.memory.profile import ProfileEdit
 
 
 class ProfileCommandTests(unittest.IsolatedAsyncioTestCase):
+    def test_chat_patches_cannot_delete_multiple_matches_or_truncate_an_existing_note(self):
+        for prompt, original, patch in (
+            ("remove tea from my profile", "I like tea\nEvening tea", ("remove", "tea", "")),
+            ("add tea to my profile", "- tea", ("add", "", "tea")),
+            ("add tea to my profile", "x" * 1599, ("add", "", "tea")),
+            ("replace tea with mint in my profile", "tea", ("add", "", "mint")),
+        ):
+            with self.subTest(prompt=prompt), self.assertRaises(ValueError):
+                ProfileEdit.requested(prompt, original).apply(*patch)
+
     def setUp(self):
         self.commands = {}
         def command(*, name, **_kwargs):

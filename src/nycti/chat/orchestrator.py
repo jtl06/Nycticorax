@@ -25,6 +25,7 @@ from nycti.chat.run_state import AgentRun, CorrectionKind
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.chat.tool_fallback import fallback_text, looks_like_raw_tool_dump
 from nycti.chat.tool_flow import ToolSession
+from nycti.chat.tools.schemas import PROFILE_UPDATE_TOOL_NAME
 from nycti.chat.tool_runner import ToolRunner
 from nycti.chat.execution_plan import Conversation, resolve_execution_plan
 from nycti.progress import ResponseProgressPhase, ResponseProgressReporter, advance_response_progress
@@ -75,7 +76,17 @@ class ChatOrchestrator:
             progress=progress, request=request,
         )
         try:
-            return run.finish(await engine.execute()), engine.reasoning
+            text = await engine.execute()
+            if (scope.profile_edit and PROFILE_UPDATE_TOOL_NAME in plan.answer.eligible_tool_names
+                    and PROFILE_UPDATE_TOOL_NAME not in run.successful_tools):
+                # A model's acknowledgement cannot stand in for a committed personal edit.
+                if any(o.call.name == PROFILE_UPDATE_TOOL_NAME and o.result.receipt for o in run.outcomes):
+                    text = ""  # The server already supplied the refusal or uncertain write receipt.
+                else:
+                    text = "I couldn't verify that edit. Check `/memory profile:true` privately and specify the exact text."
+                run.final_status = "failed"
+                run.final_failure_reason = run.final_failure_reason or "profile_edit_unverified"
+            return run.finish(text), engine.reasoning
         except asyncio.CancelledError:
             run.stop_reason = StopReason.CANCELLED
             run.final_status = "cancelled"

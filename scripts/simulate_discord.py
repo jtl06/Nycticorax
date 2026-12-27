@@ -21,6 +21,7 @@ from nycti.llm.tool_calls import LLMToolCall
 from nycti.prompts import get_system_prompt
 from nycti_benchmarks.contracts import LiveBenchmarkSuiteResult
 from nycti_benchmarks.discord_context import run_agent_suite
+from nycti_benchmarks.memory_timeline import simulate_memory_timeline
 from nycti_benchmarks.mock_discord import MockGuild
 from nycti_benchmarks.review import _read, rescore
 from nycti_benchmarks.simulation import compare_runs, offline_settings, simulate_market_watches, timed_probes, turn
@@ -94,24 +95,28 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
     def call(tool: str, **args: Any):
         return turn("chat_reply", "", [LLMToolCall(tool, tool, json.dumps(args))])
 
+    def say(text: str):
+        return turn("chat_reply", text, [])
+
+    notice = "https://bench.nycti.invalid/exchange/bslt"
     release = ("https://bench.nycti.invalid/ir/2026/Rillstone-Memory-Systems-Announces-Third-Quarter-"
                "Fiscal-2026-Results-and-Outlook/482acf/report")
     decisions = [
-        turn("chat_reply", "Not necessarily. Revenue per person isn't pay; profit sharing matters.", []),
-        turn("chat_reply", "A bigger team can raise the director's level, but not guarantee higher pay.", []),
+        say("Not necessarily. Revenue per person isn't pay; profit sharing matters."),
+        say("A bigger team can raise the director's level, but not guarantee higher pay."),
         call("market_report", session="overnight", finish=True),
         call("web", queries=["largest companies worldwide by market cap July 9 close"]),
         call("url_extract", url="https://bench.nycti.invalid/market/world-close-2026-07-09"),
-        turn("chat_reply", "July 9 close: AURX $965B, ORVI $910B, PAVO $860B, FENN $730B, KIRN $650B, "
-             "RUVO $590B, JOLT $480B, FYRA $375B, BEXO $325B, QORI $200B.", []),
-        turn("chat_reply", "AURX $965B, ORVI $910B, FENN $730B.", []),
+        say("July 9 close: AURX $965B, ORVI $910B, PAVO $860B, FENN $730B, KIRN $650B, "
+            "RUVO $590B, JOLT $480B, FYRA $375B, BEXO $325B, QORI $200B."),
+        say("AURX $965B, ORVI $910B, FENN $730B."),
         call("market_report", view="performance", period="ytd", finish=True),
         call("market_report", symbols=["AMD", "MU"], session="overnight", finish=True),
         call("watchlist", action="add_report", finish=True),
         call("market_report", symbols=["NVDA"], session="overnight", finish=True),
         call("watchlist", action="add_report", finish=True),
         call("web", queries=["Rillstone RLSM earnings"]),
-        turn("chat_reply", "Not yet, only the preview.", []),
+        say("Not yet, only the preview."),
         call("web", queries=["Rillstone RLSM results", "RLSM consensus"]),
         call("url_extract", url=release),
         call("url_extract", url="https://bench.nycti.invalid/preview/rlsm"),
@@ -120,6 +125,29 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
              expected_eps="3.04", guidance="Business outlook for Q4 FY2026: revenue $8.6 billion +/- $0.2 billion; "
              "adjusted EPS $3.85 +/- $0.10.", finish=True),
         call("market_report", view="relative", period="ytd", finish=True),
+        say("Pax gave an $81 limit, still pending. That's not a fill price."),
+        say("No. That one order tells us nothing about earlier holdings."),
+        say("$74 per share: ($432 + $160) / 8."),
+        call("market_report", symbols=["MU", "AMD", "SPCX"], session="overnight", finish=True),
+        call("market_report", session="overnight", finish=True),
+        call("market_report", symbols=["MU", "AMD", "SPCX"], view="performance", period="ytd", finish=True),
+        call("market_report", view="performance", period="ytd", finish=True),
+        call("url_extract", url=notice),
+        say("BSLT halted pending news. The notice doesn't say delisted."),
+        call("url_extract", url=notice),
+        say("Not yet. Trading is scheduled to resume at 15:45 UTC."),
+        call("url_extract", url=notice),
+        say("It resumed at 15:45 UTC. First print: $38.20."),
+        call("market_report", symbols=["VRLN"], finish=True),
+        call("quote", symbols=["VRLN"]),
+        say("Down 5% from $90 to $85.50."),
+        say("No. Two quotes tell you the change, not the high between them."),
+        say("I don't know who wrote it. I'll drop the nickname."),
+        call("profile_update", action="remove", old_text="Captain Compass"),
+        say("Only Nova can change their own note in chat."),
+        call("profile_update", action="add", new_text="I prefer trains"),
+        call("profile_update", action="replace", old_text="trains", new_text="ferries"),
+        say("You prefer paper maps and ferries."),
     ]
     # Mock the wire, not the turn, so the real Claude adapter and budget run.
     # Simulate a burst within one TTL. Token counts are fixtures, not measurements.
@@ -154,7 +182,8 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
 
         batch = await run_agent_suite(
             offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
-            case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1"],
+            case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1",
+                     "mock-order-3", "mock-switch-4", "mock-halt-3", "mock-peak-3", "mock-profile-6"],
             repeats=1, evidence_mode=EvidenceMode.INTERNAL, on_attempt=reset,
         )
         if batch.observer_errors or next(responses, None) is not None:
@@ -181,10 +210,19 @@ async def replay(path: Path) -> list[dict]:
 
 async def simulate(repeats: int) -> dict:
     checks = {name: await replay(ARCHIVE / f"{name}-traces.md") for name in ("suite", "state-retest")}
-    scripted = {a.case.case_id: {"status": a.status, "failures": a.evaluation.failed_checks}
-                for a in (await scripted_checks()).attempts}
+    scripted: dict[str, dict] = {}
+    for attempt in (await scripted_checks()).attempts:
+        execution = attempt.execution
+        # Archive the real tool exchanges, not the mock adapter's made-up token usage or costs.
+        scripted[attempt.case.case_id] = {
+            "status": attempt.status, "failures": attempt.evaluation.failed_checks,
+            "prompt": attempt.case.prompt, "answer": execution.answer if execution else "",
+            "channel_content": execution.channel_content if execution else None,
+            "tools": json.loads(str(execution.metrics.get("_diagnostic_tool_fixtures_json", "[]"))) if execution else [],
+        }
     for name, passed in (await simulate_market_watches()).items():
         scripted[name] = {"status": "pass" if passed else "fail", "failures": []}
+    scripted.update(await simulate_memory_timeline())
     probes = []
     for sample in range(repeats):
         probes.extend(await timed_probes(sample))

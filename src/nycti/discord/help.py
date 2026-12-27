@@ -32,6 +32,8 @@ def format_help_message(page: int = 1) -> str:
             "- `/memory enable:<true|false>`: enable or disable memory\n"
             "- `/memory forget:<id> [userid:<id>]`: delete one memory by ID; `userid` is admin-only\n"
             "- `/memory profile:<true> [userid:<id>]`: view the compact profile note; `userid` is admin-only\n"
+            "- With memory on, ask to add, replace or remove a phrase in your profile in chat.\n"
+            "- `/memory profile_text:<note>`: privately replace your profile note\n"
             "- `/memory clear_profile:<true> [userid:<id>]`: clear the compact profile note; `userid` is admin-only\n"
             "- ask naturally in chat for reminders\n"
             "- `/reminders`, `/reminders_all`, `/forget_reminder`\n"

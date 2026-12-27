@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-27 - Personal profile edits
+- With memory on, ask Nycti to add, change or remove a detail from your own profile. Chat receipts don't repeat the note.
+- Check your profile privately with /memory profile:true. A stale edit won't overwrite a newer note.
+
+## 2026-12-27 - Offline conversation checks
+- Memory search now uses the same replay clock as the initial context. Live lookups still use real time.
+- Test 90 days of memory changes, trading halts, unfilled orders and chart follow-ups without API calls.
+- Compare matching saved conversations side by side without seeing the models or grades.
+
 ## 2026-12-24 - Claude Opus 5.6
 - Main text replies use Opus 5.6 at medium effort and standard speed. Prompt caching and the fallback route stay in place.
 - A separate dollar ceiling can lower the rolling Claude budget without resetting previous usage.
