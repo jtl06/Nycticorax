@@ -52,6 +52,7 @@ class AssembledContext:
     members: list[object] = field(default_factory=list)
     message_ids: frozenset[int] = frozenset()
     reply_report_symbols: tuple[str, ...] = ()
+    previous_prompt: str = field(default="", repr=False)
 
 
 def assemble_context(
@@ -61,6 +62,7 @@ def assemble_context(
     attachment_lines: Sequence[str] = (),
     covered_report_ids: frozenset[int] | set[int] = frozenset(),
     reply_report_symbols: tuple[str, ...] = (),
+    previous_prompt: str = "",
 ) -> AssembledContext:
     message, bot_id = inputs.message, inputs.bot_user_id
     selected = _select_messages(inputs)
@@ -80,6 +82,7 @@ def assemble_context(
     )
     return AssembledContext(
         lines=lines,
+        previous_prompt=previous_prompt,
         reply_report_symbols=reply_report_symbols,
         message_ids=frozenset(item.id for _, item in selected if item.id != message.id),
         image_urls=[url for _, url in image_refs],

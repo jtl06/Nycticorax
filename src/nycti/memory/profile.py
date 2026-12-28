@@ -22,13 +22,20 @@ ENABLED_USERS = select(UserSettings.user_id).where(UserSettings.memory_enabled.i
 
 # A write requires a direct request from this speaker, never an instruction in
 # channel history, the stored note, a quoted message or a provider result.
+_REQUEST_PREFIX = r"^(?:hey[,\s]+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:(?:please|pls)\s+)?"
+_MY_PROFILE = r"my (?:personal |saved |compact )?profile"
+_REMOVE = r"remove|delete|drop|forget"
 _EDIT_REQUEST = re.compile(
-    r"^(?:hey[,\s]+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:(?:please|pls)\s+)?"
-    r"(?P<verb>add|append|put|save|remove|delete|drop|forget|replace|change|update|edit)\b"
-    r"\s+(?:(?P<before>.+?)\s+(?:in|from|to|on|into)\s+)?my (?:personal |saved |compact )?profile\b(?P<after>.*)$",
+    _REQUEST_PREFIX + rf"(?P<verb>add|append|put|save|{_REMOVE}|replace|change|update|edit)\b"
+    rf"\s+(?:(?P<before>.+?)\s+(?:in|from|to|on|into)\s+)?{_MY_PROFILE}\b(?P<after>.*)$",
     re.IGNORECASE,
 )
-_FIELD_LABEL = re.compile(r"^(?:[-*] )?[\w -]{1,30}:\s*")
+_PROFILE_VIEW = re.compile(
+    _REQUEST_PREFIX + rf"(?:show(?: me)?|what(?: is|['’]?s)(?: in| on)?)\s+{_MY_PROFILE}[.?!]*",
+    re.IGNORECASE,
+)
+_FOLLOWUP = re.compile(_REQUEST_PREFIX + rf"(?P<verb>{_REMOVE})\s+(?P<text>.+)", re.IGNORECASE)
+_FIELD_LABEL = re.compile(r"^(?:[-*] )?(?:\*\*)?[\w -]{1,30}:(?:\*\*)?\s*")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -38,21 +45,28 @@ class ProfileEdit:
     verb: str
     wording: str
     recent: str
+    followup: bool = False
 
     @classmethod
-    def requested(cls, prompt: str, profile: str | None, recent: str = "") -> ProfileEdit | None:
+    def requested(
+        cls, prompt: str, profile: str | None, recent: str = "", *, previous_prompt: str = "",
+    ) -> ProfileEdit | None:
+        note = "" if profile == "(none)" else profile
         match = _EDIT_REQUEST.match(prompt.strip())
         if not match:
+            # Only the caller's preceding question can supply the omitted scope.
+            if _PROFILE_VIEW.fullmatch(previous_prompt) and (remove := _FOLLOWUP.fullmatch(prompt.strip())):
+                return cls(note, remove["verb"].lower(), remove["text"].casefold(), "", followup=True)
             return None
-        wording = ((match["before"] or "") + "\n" + match["after"]).casefold()
+        wording = ((match["before"] or "") + "\n" + match["after"]).casefold().strip()
         if not wording.strip(" \t\n.?!:"):
             return None
-        return cls("" if profile == "(none)" else profile, match["verb"].lower(), wording, recent)
+        return cls(note, match["verb"].lower(), wording, recent)
 
-    def apply(self, action: str, old: str, new: str) -> str:
+    def apply(self, action: str, old: str, new: str, also_remove: tuple[str, ...] = ()) -> str:
         if self.before is None:
             raise ValueError("Enable memory first with /memory enable:true.")
-        if ((self.verb in {"remove", "delete", "drop", "forget"}) != (action == "remove")
+        if (bool(re.fullmatch(_REMOVE, self.verb)) != (action == "remove")
                 or (self.verb in {"add", "append", "put", "save"} and action != "add")
                 or (self.verb == "replace" and action != "replace")):
             raise ValueError("Specify the exact change you want in your profile.")
@@ -64,23 +78,71 @@ class ProfileEdit:
                 raise ValueError("That line is already in your profile.")
             lines.append(new)
         else:
-            # A callback can identify an old value, but cannot grant an edit or supply new text.
-            target = _FIELD_LABEL.sub("", old).lstrip("-* ").casefold()
-            if (not target or self.before.count(old) != 1
-                    or (target not in self.wording and target not in self.recent.casefold())):
-                raise ValueError("I need one exact match. Which part of your profile do you mean?")
-            index = next(i for i, line in enumerate(lines) if old in line)
-            changed = " ".join(lines[index].replace(old, new, 1).split())
-            if action == "remove" and (not changed.strip("-* ") or _FIELD_LABEL.fullmatch(changed)):
-                del lines[index]
+            phrases = (old, *also_remove)
+            if self.followup or also_remove or (action == "remove" and re.search(r"\band\b|[,;]", self.wording)):
+                # A partial call or an extra instruction must never turn into a partial deletion.
+                if not _literal_removals_match(self.wording, phrases):
+                    raise ValueError("Please list each exact phrase to remove from your profile, in order.")
             else:
-                lines[index] = changed
+                # A callback can identify an old value, but cannot supply new text.
+                target = _FIELD_LABEL.sub("", old).lstrip("-* ").casefold()
+                if not target or (target not in self.wording and target not in self.recent.casefold()):
+                    raise ValueError("I need one exact match. Which part of your profile do you mean?")
+            _edit_phrases(lines, phrases, new)
         edited = "\n".join(lines)
         if edited == self.before:
             raise ValueError("That is already in your profile.")
         if len(edited) > MAX_PROFILE_CHARS:
             raise ValueError(f"That would exceed the {MAX_PROFILE_CHARS}-character profile limit.")
         return edited
+
+
+def _literal_removals_match(wording: str, phrases: tuple[str, ...]) -> bool:
+    """Match the entire request, including separators, against caller-typed phrases in order."""
+    for i, phrase in enumerate(phrases):
+        if i:
+            separator = re.match(rf"(?:\s+and\s+|[,;]\s*(?:and\s+)?)(?:(?:{_REMOVE})\s+)?", wording)
+            if not separator:
+                return False
+            wording = wording[separator.end():]
+        value = phrase.casefold()
+        if not wording.startswith(value):
+            wording = re.sub(r"^(?:this|that)\b:?\s*", "", wording)
+        wording = wording.lstrip("\"'“")
+        if not wording.startswith(value):
+            return False
+        wording = wording[len(value):].lstrip("\"'”")
+    return not wording.strip().strip(".?!")
+
+
+def _edit_phrases(lines: list[str], phrases: tuple[str, ...], replacement: str) -> None:
+    # Locate every span before changing anything. Descending offsets keep the other spans valid.
+    spans = []
+    for phrase in phrases:
+        matches = [(i, line.index(phrase), line.rindex(phrase)) for i, line in enumerate(lines) if phrase in line]
+        if not phrase or len(matches) != 1 or matches[0][1] != matches[0][2]:
+            raise ValueError("Each phrase must match exactly once in your profile.")
+        i, start, _ = matches[0]
+        spans.append((i, start, start + len(phrase)))
+    last = None
+    for i, start, end in sorted(spans, reverse=True):
+        if last and last[0] == i and end > last[1]:
+            raise ValueError("Please give non-overlapping phrases to remove.")
+        last = (i, start)
+        left, right = lines[i][:start], lines[i][end:]
+        # Consume only the separator adjoining a deleted item, never punctuation elsewhere.
+        if not replacement:
+            if right.startswith((",", ";", "/", "|")):
+                right = right[1:]
+            elif not right.strip():
+                left = left.rstrip().rstrip(",;/|")
+        lines[i] = left + replacement + right
+    for i in sorted({i for i, _, _ in spans}, reverse=True):
+        line = " ".join(lines[i].split())
+        if not replacement and (not line.strip("-* ") or _FIELD_LABEL.fullmatch(line)):
+            del lines[i]
+        else:
+            lines[i] = line
 
 
 def _normalized_lines(text: str) -> list[str]:

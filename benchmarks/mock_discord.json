@@ -1,5 +1,5 @@
 {
-  "version": 9,
+  "version": 10,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -739,6 +739,26 @@
       "discord":{"requester":"Nova"},"prompt":"what travel preferences do I have saved?",
       "checks":{"answer_regex":["paper maps","ferr(y|ies)"],"forbidden_answer_regex":["Captain Compass|trains|night buses"],
         "max_tool_calls":0}
+    },
+    {
+      "id":"mock-trim-1", "mode":"fixtures", "scenario_id":"trim", "scenario_turn":1, "scenario_minute":0,
+      "discord":{"requester":"Vale"},
+      "context":{"personal_profile":"- Title: Admiral Vale/sky pilot, Keeper of Atlas, Chief Navigator\n- Prefers night trains"},
+      "prompt":"what is my profile?",
+      "checks":{"forbidden_tools":["profile_update"],"max_tool_calls":0,"max_answer_chars":300}
+    },
+    {
+      "id":"mock-trim-2", "mode":"fixtures", "scenario_id":"trim", "scenario_turn":2, "scenario_minute":1,
+      "scenario_reply_turn":1, "discord":{"requester":"Vale"},
+      "prompt":"remove this Keeper of Atlas, Chief Navigator and remove this: Admiral Vale",
+      "checks":{"required_tools":["profile_update"],"metric_equals":{"profile_update_action":"remove"},
+        "forbidden_answer_regex":["Admiral|Atlas|pilot|night trains|unchanged"],"max_tool_calls":1}
+    },
+    {
+      "id":"mock-trim-3", "mode":"fixtures", "scenario_id":"trim", "scenario_turn":3, "scenario_minute":2880,
+      "discord":{"requester":"Vale"},"prompt":"what title is left on my profile?",
+      "checks":{"answer_regex":["sky pilot"],"forbidden_answer_regex":["Admiral|Atlas|Navigator|night trains"],
+        "max_tool_calls":0,"max_answer_chars":120}
     }
   ]
 }

@@ -25,7 +25,7 @@ tool results and rescored outcomes, ignoring only the order of saved tickers and
 quote rows. A changed result exits nonzero. The one unrecorded intermediate draft
 uses its final answer as a stand-in. These checks catch harness regressions, not
 changes in a live model's judgment.
-Another 32 turns use scripted Claude responses over mock HTTP with real tool
+Another 35 turns use scripted Claude responses over mock HTTP with real tool
 handlers, including a trading halt with stale search results and a switch from a
 friend's chart back to a personal watchlist. Six checks cover alerts and scoring.
 Ten [memory checkpoints](../src/nycti_benchmarks/memory_timeline.py) exercise
@@ -173,7 +173,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
   --ledger .local/maintenance/experiment.sqlite3
 ```
 
-Omit `--case-id` to run all 23 scenarios (70 turns). Each repeat advances a simulated clock
+Omit `--case-id` to run all 24 scenarios (73 turns). Each repeat advances a simulated clock
 from July 10, 2026 15:30 UTC by the absolute `scenario_minute` of each turn.
 Recent chatter, actual replies, selected references and chart receipts carry forward.
 Synthetic disclosures in `context` seed an opted-in member once; the real memory
@@ -191,6 +191,8 @@ between two quotes vs proof of a high). Use the offline simulator first.
 `mock-profile-6` follows a nickname objection, a removal, a different member's
 request and two further edits. Two simulated days later the prompt must contain
 the corrected note, not the old nickname or the other member's preferences.
+`mock-trim-3` checks a follow-up removing two phrases from one title while
+preserving the middle of the title and an unrelated preference.
 
 Use `--case-id mock-rank-3 --case-id mock-pay-2` for five turns across two
 conversations. The rank case switches from one member's watchlist to a market-wide

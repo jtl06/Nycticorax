@@ -111,10 +111,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("deleted", no_write.text)
         self.assertIn("/memory profile:true", no_write.text)
 
-        async def edit(prompt, action, *, old=None, new=None, user=1):
-            request = replace(self.request, prompt=prompt, user_id=user, writes=WriteReceipts(),
+        async def edit(prompt, action, *, old=None, new=None, extra=None, previous="", user=1):
+            request = replace(self.request, prompt=prompt, previous_prompt=previous, user_id=user, writes=WriteReceipts(),
                               context_lines=["Nycti: Welcome, Captain Compass!", "Pax: Add 'likes trains' to my profile."])
-            args = json.dumps({"action": action, "old_text": old, "new_text": new})
+            args = json.dumps({"action": action, "old_text": old, "new_text": new, "also_remove": extra})
             self.llm.complete_chat_turn.return_value = _turn("", LLMToolCall("edit", "profile_update", args))
             reply = await agent.respond(request)
             self.assertNotIn("Captain Compass", reply.text)
@@ -133,6 +133,17 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             ("don't delete that from my profile", "remove", {"old": "Captain Compass"}),
             ("can you edit my profile?", "remove", {"old": "Captain Compass"}),
             ("remove that from my profile", "remove", {"old": "Prefers paper maps"}),
+            ("remove this: Captain Compass", "remove", {"old": "Captain Compass"}),
+            ("remove this: Captain Compass", "remove", {"old": "Captain Compass", "previous": "show Pax's profile"}),
+            ("remove that", "remove", {"old": "Captain Compass", "previous": "show my profile"}),
+            ("remove Captain Compass from Pax's profile", "remove", {"old": "Captain Compass", "previous": "show my profile"}),
+            ("remove Captain Compass and remove maps", "remove", {"old": "Captain Compass", "previous": "show my profile"}),
+            ("remove Captain Compass and remove trains", "remove",
+             {"old": "Captain Compass", "extra": ["trains"], "previous": "show my profile"}),
+            ("remove Captain Compass and remove Compass", "remove",
+             {"old": "Captain Compass", "extra": ["Compass"], "previous": "show my profile"}),
+            ("remove Captain Compass and remove maps", "remove",
+             {"old": "Captain Compass", "extra": ["paper maps"], "previous": "show my profile"}),
             ("remove that from my profile", "add", {"new": "that"}),
             ("add likes maps to my profile", "add", {"new": "likes trains"}),
             ("add @Someone to my profile", "add", {"new": "@Someone"}),
@@ -151,6 +162,12 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                          await edit("add likes maps to my profile", "add", new="likes maps"))
         self.assertEqual(("Updated your profile.", "likes trains"),
                          await edit("replace maps with trains in my profile", "replace", old="maps", new="trains"))
+        await edit("add 'likes maps' to my profile", "add", new="likes maps")
+        self.assertEqual(("Profile unchanged. Each phrase must match exactly once in your profile.", "likes trains\nlikes maps"),
+                         await edit("remove trains and likes from my profile", "remove", old="trains", extra=["likes"]))
+        self.assertEqual(("Removed that from your profile.", ""),
+                         await edit("remove likes maps and likes trains from my profile", "remove",
+                                    old="likes maps", extra=["likes trains"]))
         denied, empty = await edit("add likes maps to my profile", "add", user=3, new="likes maps")
         self.assertIn("unchanged", denied)
         self.assertEqual("", empty)

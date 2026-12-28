@@ -54,7 +54,7 @@ class ScriptedIncidentTests(unittest.TestCase):
     def test_scripted_scenarios_rescore_and_archive_the_exact_chart(self):
         request = case("ytd-1")
         batch = self.batch
-        self.assertEqual(32, len(batch.attempts))
+        self.assertEqual(35, len(batch.attempts))
         for attempt in batch.attempts:
             self.assertEqual("pass", attempt.status, (attempt.case.case_id, attempt.evaluation))
         execution = self.executions[request.case_id]
@@ -69,7 +69,7 @@ class ScriptedIncidentTests(unittest.TestCase):
             trace = next(r for r in _read(path) if r["case_id"] == request.case_id)
             filename, = trace["chart_files"]
             self.assertEqual(png, (path.parent / filename).read_bytes())
-            self.assertEqual(32, rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
+            self.assertEqual(len(batch.attempts), rescore(path, Path("benchmarks/mock_discord.json"))["passed"])
 
     def test_profile_edits_survive_the_context_window_without_disclosing_the_note(self):
         for i in (2, 4, 5):
@@ -83,6 +83,14 @@ class ScriptedIncidentTests(unittest.TestCase):
         self.assertIn("I prefer ferries", latest)
         for absent in ("Captain Compass", "trains", "night buses"):
             self.assertNotIn(absent, latest)
+
+    def test_profile_followup_removes_both_phrases_but_not_the_middle_or_other_lines(self):
+        result = self.executions["mock-trim-2"]
+        self.assertEqual(1, result.metrics["agent_model_turn_count"])
+        self.assertEqual("Removed that from your profile.", result.answer)
+        later = self.initial_request("mock-trim-3")
+        self.assertIn("- Title: sky pilot\n- Prefers night trains", later)
+        self.assertNotRegex(later, "Admiral|Keeper|Navigator")
 
     def test_public_chart_then_explicit_personal_scope_uses_actual_receipts(self):
         prompt = self.initial_request("mock-switch-3")

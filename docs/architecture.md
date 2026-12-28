@@ -112,8 +112,11 @@ to [the registry](../src/nycti/chat/tools/registry.py).
   tool recall share [ranking](../src/nycti/memory/retriever.py) over
   [visible rows](../src/nycti/memory/queries.py). [Preferences](../src/nycti/memory/profile.py)
   bind each settings snapshot to its owner. A chat profile edit needs a direct
-  first-person request. The server matches one existing phrase from the request
-  or recent conversation and accepts new wording only from the current message.
+  first-person request. After a profile lookup the same caller can omit "my
+  profile" on the next turn within five minutes. Discord IDs and reply links,
+  not rendered transcript text, establish that context. Such removals and
+  batched removals require every exact phrase in the current request. Explicit
+  single edits can refer to a visible phrase; new wording must be caller-supplied.
   The write checks opt-in and the original note atomically. Only the caller's
   compact note changes; the turn isn't passed to background memory learning.
   The compact user and server views fill in other current facts. Specific server

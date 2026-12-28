@@ -30,8 +30,9 @@ changes.
   depth to save a private preference. Shared conventions stay in the server.
   Inspect notes with `/memories` and delete one with `/memory forget:<id>`.
 - With memory on, ask "add 'I prefer trains' to my profile", "replace trains
-  with ferries in my profile" or "remove that from my profile". Chat edits
-  target one phrase or line in your own compact note. View it privately with
+  with ferries in my profile" or "remove that from my profile". To remove
+  several phrases, list them together: "remove Captain and Navigator from
+  my profile". Each must match once or nothing changes. View it privately with
   `/memory profile:true`, replace it with `/memory profile_text:<note>`, or
   clear it with `/memory clear_profile:true`. This does not erase chat history.
 - Reply "bad bot" to flag a mistake.

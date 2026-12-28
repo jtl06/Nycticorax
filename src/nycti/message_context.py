@@ -8,7 +8,7 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
 import discord
@@ -18,6 +18,7 @@ from nycti.context_assembly import (
     AssembledContext,
     ContextAssemblyInput,
     assemble_context,
+    author_id,
     expand_user_mentions,
     format_message_line,
     is_within_recent_context_window,
@@ -113,6 +114,7 @@ class MessageContextCollector:
         assembled = assemble_context(
             inputs, report_receipts=receipts, attachment_lines=attachment_task.result(),
             covered_report_ids=set(baskets), reply_report_symbols=symbols,
+            previous_prompt=_previous_prompt(inputs),
         )
         _record(metrics, "ctx_msg_format_ms", stage)
         _record(metrics, "ctx_discord_ms", started_at)
@@ -365,6 +367,25 @@ def _order_key(message: object) -> tuple[datetime, int]:
     message_id = getattr(message, "id", 0)
     created_at = message_created_at(message) or datetime.min.replace(tzinfo=timezone.utc)
     return created_at, message_id if isinstance(message_id, int) else 0
+
+
+def _previous_prompt(inputs: ContextAssemblyInput) -> str:
+    """Only a recent, uninterrupted caller -> Nycti -> same caller exchange."""
+    if len(inputs.recent) < 2 or inputs.bot_user_id is None:
+        return ""
+    previous, answer = inputs.recent[-2:]
+    current = inputs.message
+    if (author_id(previous) is None or author_id(previous) != author_id(current)
+            or author_id(answer) != inputs.bot_user_id or getattr(previous, "edited_at", None)):
+        return ""
+    for item, parent in ((current, answer), (answer, previous)):
+        reference = getattr(item, "reference", None)
+        if reference is not None and reference.message_id != parent.id:
+            return ""
+    start, end = message_created_at(previous), message_created_at(current)
+    if not start or not end or not timedelta(0) <= end - start <= timedelta(minutes=5):
+        return ""
+    return clean_trigger_content(previous, bot_user_id=inputs.bot_user_id)
 
 
 def clean_trigger_content(

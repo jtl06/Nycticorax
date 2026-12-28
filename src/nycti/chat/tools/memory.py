@@ -117,15 +117,23 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ProfileUpdateArguments(ToolInput):
     action: str = argument(choices=("add", "remove", "replace"))
-    old_text: str = argument("Exact unique text from one profile line; null to add.", maximum=MAX_PROFILE_CHARS, default="")
+    old_text: str = argument("First exact unique phrase in the profile; null to add.", maximum=MAX_PROFILE_CHARS, default="")
     new_text: str = argument("New wording from the current request; null to remove.", maximum=MAX_PROFILE_CHARS, default="")
+    also_remove: tuple[str, ...] = argument(
+        "For multiple removals only: all remaining exact phrases in request order.", maximum=7, default=(),
+    )
     strict_json = True
 
     def __post_init__(self) -> None:
         if bool(self.old_text) != (self.action != "add") or bool(self.new_text) != (self.action != "remove"):
             raise ValueError("Missing or conflicting profile edit arguments")
-        if any(len(text.splitlines()) > 1 for text in (self.old_text, self.new_text)):
-            raise ValueError("Only one line may change")
+        if self.also_remove and self.action != "remove":
+            raise ValueError("Only removals may include additional phrases")
+        for text in self.also_remove:
+            if not isinstance(text, str) or not text or text != text.strip() or len(text) > MAX_PROFILE_CHARS:
+                raise ValueError("Expected one nonempty phrase per item")
+        if any(len(text.splitlines()) > 1 for text in (self.old_text, self.new_text, *self.also_remove)):
+            raise ValueError("A phrase cannot span lines")
 
 
 async def update_profile(runtime, payload: ProfileUpdateArguments, context: RequestScope) -> ToolExecutionResult:
@@ -135,10 +143,10 @@ async def update_profile(runtime, payload: ProfileUpdateArguments, context: Requ
 
     edit = context.profile_edit
     if edit is None:
-        return unchanged("Please specify an edit to your own profile.")
+        return unchanged("For example: remove [exact text] from my profile.")
     async with runtime.database.session() as session:
         try:
-            updated = edit.apply(payload.action, payload.old_text, payload.new_text)
+            updated = edit.apply(payload.action, payload.old_text, payload.new_text, payload.also_remove)
             accepted = await runtime.memory_service.apply_personal_profile_update(
                 session, user_id=context.user_id, profile_md=updated, expected_profile=edit.before,
                 allow_empty=payload.action == "remove",
@@ -160,9 +168,10 @@ TOOLS = (
     spec.ToolSpec(
         name=spec.PROFILE_UPDATE_TOOL_NAME, schedule=spec.Schedule.SETTINGS,
         description=(
-            "On an explicit request to edit my profile, add, remove or replace one exact phrase or line. "
-            "Resolve 'that' from visible conversation. Preserve unrelated details; ask if ambiguous. Caller only, "
-            "memory opt-in required. Never claim edits without a receipt. For private rewrites use /memory profile_text."
+            "Add, replace or remove text in the caller's own profile on explicit request, including a follow-up. "
+            "Remove all named phrases in ONE call (old_text then also_remove), never rewrite the line. "
+            "Resolve 'that' from visible conversation. Preserve unrelated details; ask if ambiguous. "
+            "Memory opt-in required. Never claim edits without a receipt. For private rewrites use /memory profile_text."
         ),
         handler=update_profile, available=spec.scoped, read_only=False, once_per_run=True, timeout_seconds=8,
     ),

@@ -14,6 +14,16 @@ the retest. The three expected misses were an unnecessary quote request,
 volunteering the requester's own private preference when asked about someone
 else, and extra chart details. These are old answers, not new outputs.
 
+## Profile follow-up
+
+The [second offline run](profile-followup.json) adds three synthetic turns
+to mock Discord v10. After a profile lookup, the same caller names two parts
+of a title to delete without restating "my profile". One tool call removes
+both. The test inspects the actual prompt two simulated days later to verify
+the middle of the title and a separate preference survived in SQLite.
+All 35 scripted turns and 16 other checks passed. The archived replay results
+were unchanged. This checks the handler, not live model tool selection. Cost: $0.
+
 ## What the earlier checks missed
 
 Reviewed 72 paired turns (24 questions, three repeats), hiding model names and

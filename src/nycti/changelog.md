@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-27 - Personal profile edits
+- After asking to see your profile, you can name multiple phrases to remove in one follow-up. Nycti removes all of them or none.
 - With memory on, ask Nycti to add, change or remove a detail from your own profile. Chat receipts don't repeat the note.
 - Check your profile privately with /memory profile:true. A stale edit won't overwrite a newer note.
 

@@ -1,7 +1,7 @@
 import asyncio
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -124,6 +124,32 @@ def _author(name: str = "MemberC", **fields: object) -> SimpleNamespace:
 
 
 class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
+    async def test_followup_context_requires_the_same_member_and_immediate_bot_reply(self):
+        user = _author("Nova", id=7)
+        other = _author("Nova", id=8)
+        channel = _FakeHistoryChannel([], channel_id=1)
+        question = _message(10, "<@123> what is my profile?", channel, author=user)
+        answer = _message(11, "Your title...", channel, author=BOT_MENTION,
+                          reference=SimpleNamespace(message_id=10, resolved=question))
+        channel.messages.extend([question, answer])
+        bot = _FakeBot()
+        bot.user = BOT_MENTION
+        collector = _collector(bot)
+
+        async def previous(author=user, *, minutes=1, reply_to=None):
+            ref = SimpleNamespace(message_id=reply_to.id, resolved=reply_to) if reply_to else None
+            message = _message(13, "remove this: Captain", channel, author=author, reference=ref,
+                               created_at=NOW + timedelta(minutes=minutes))
+            return (await collector.collect(message)).previous_prompt
+
+        self.assertEqual("what is my profile?", await previous())
+        self.assertEqual("what is my profile?", await previous(reply_to=answer))
+        self.assertFalse(await previous(other))
+        self.assertFalse(await previous(minutes=6))
+        self.assertFalse(await previous(reply_to=question))
+        channel.messages.append(_message(12, "Nycti: your profile", channel, author=other))
+        self.assertFalse(await previous())
+
     async def test_only_a_direct_reply_to_one_visible_bot_report_can_supply_a_copy(self):
         guild = SimpleNamespace(id=1)
         channel = _FakeHistoryChannel([], channel_id=10, guild=guild)

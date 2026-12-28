@@ -46,6 +46,7 @@ class AgentRequest:
     channel_id: int | None = None
     source_message_id: int | None = None
     context_lines: list[str] = field(default_factory=list)
+    previous_prompt: str = ""
     context_message_ids: frozenset[int] = frozenset()
     reply_report_symbols: tuple[str, ...] = ()
     mentioned_user_ids: list[int] = field(default_factory=list)
@@ -109,7 +110,7 @@ class Agent:
                 prompt=replay.prompt, user_id=scope.user_id, user_name=replay.actor, user_global_name=replay.actor,
                 context_lines=list(replay.lines), image_attachment_urls=list(replay.image_attachment_urls),
                 image_context_lines=list(replay.image_context_lines), request_started_at=replay.request_started_at,
-                include_memories=False, writes=scope.writes,
+                include_memories=False, writes=scope.writes, previous_prompt=replay.previous_prompt,
             )
         else:
             replay = None
@@ -123,7 +124,7 @@ class Agent:
         recent = request.recent_context(self.settings.channel_context_limit) or "(no recent context)"
         context, messages = await self._prepare(request, recent, metrics, replay.prepared if replay else None)
         note = context.personal_profile_block if context.memory_enabled else None
-        if edit := ProfileEdit.requested(request.prompt, note, recent):
+        if edit := ProfileEdit.requested(request.prompt, note, recent, previous_prompt=request.previous_prompt):
             scope = replace(scope, profile_edit=edit)
         conversation = Conversation(
             chat_model=model, messages=messages, scope=scope,
