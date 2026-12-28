@@ -18,6 +18,8 @@ from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
 from nycti.formatting import format_discord_message_link
 from nycti.market_watches import WatchTerms, save_watch
 from nycti.market_monitor import check_starting_quote
+from nycti.procedures.skills import SkillChange, apply_skill
+from nycti.page_watches import PageTerms, save_page_watch
 from nycti.timezones import get_timezone
 
 MAX_REMINDER_TEXT_CHARS = 500
@@ -35,6 +37,7 @@ class ActionService:
     reminder_service: Any
     action_confirmations: ActionConfirmationStore = field(default_factory=ActionConfirmationStore)
     yahoo: Any = None
+    tavily: Any = None
     _claimed_action_keys: set[str] = field(default_factory=set, init=False)
 
     async def propose_reminder(
@@ -165,6 +168,18 @@ class ActionService:
             channel_id=channel_id,
             user_id=user_id,
         )
+        if proposal.kind == ActionKind.PAGE_WATCH and isinstance(proposal.payload, PageTerms):
+            if not await self.authorized_channel(guild_id, channel_id, user_id):
+                return "Watch not saved: channel permissions changed."
+            return await save_page_watch(self, proposal.payload, user_id=user_id, guild_id=guild_id,
+                                         channel_id=channel_id, now=capability.confirmed_at)
+        if proposal.kind == ActionKind.PERSONAL_SKILL and isinstance(proposal.payload, SkillChange):
+            if not await self.authorized_channel(guild_id, channel_id, user_id):
+                return "Method unchanged: channel permissions changed."
+            try:
+                return await apply_skill(self.database, proposal.payload, guild_id, user_id)
+            except ValueError as exc:
+                return f"Method unchanged: {exc}"
         if proposal.kind == ActionKind.MARKET_WATCH and isinstance(proposal.payload, WatchTerms):
             if not await self.authorized_channel(guild_id, channel_id, user_id):
                 return "Watch not saved: channel permissions changed."

@@ -133,6 +133,26 @@ class TurnEngine:
     progress: ResponseProgressReporter | None
     reasoning: list[str] = field(default_factory=list, init=False)
 
+    def _steer(self, *, close: bool = False) -> bool:
+        updates = self.tools.scope.updates
+        if updates is None:
+            return False
+        if close:
+            updates.closed = True
+        pending = updates.take()
+        if not pending:
+            return False
+        run = self.run
+        increment_metric(run.metrics, "request_update_count", len(pending))
+        run.reply_from = len(run.outcomes)
+        self.reasoning.clear()
+        for text in pending:
+            run.messages.append({"role": "user", "content": (
+                "Update from the same requester while you were working. Adapt the pending answer; "
+                "earlier reads are available but their charts won't be sent automatically.\n" + text
+            )})
+        return True
+
     async def execute(self) -> str:
         """Only work can loop. Recovery and continuation are bounded, tool-free exits."""
         run = self.run
@@ -145,6 +165,7 @@ class TurnEngine:
                 run.stop_reason = StopReason.FINAL_ANSWER_WINDOW
                 break
             await advance_response_progress(self.progress, ResponseProgressPhase.MODEL)
+            self._steer()
             tokens = self.budget.tool_followup_tokens if run.outcomes else self.budget.reply_tokens
             try:
                 turn = await self._call(Turn.WORK, tokens, run.messages)
@@ -156,8 +177,19 @@ class TurnEngine:
                 run.stop_reason = StopReason.PROVIDER_ERROR
                 break
 
+            # Never dispatch a superseded draft, especially one that proposed a write.
+            if self._steer():
+                continue
             if turn.tool_calls:
-                if await self.tools.handle(turn):
+                complete = await self.tools.handle(turn)
+                if self._steer():
+                    if complete:
+                        run.stop_reason, run.final_status = None, "running"
+                    continue
+                if complete:
+                    self._steer(close=True)
+                    if not self.tools.scope.writes.uncertain:
+                        increment_metric(run.metrics, "server_rendered_reply_count")
                     await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
                     return prepare_answer_for_delivery(run, "", metrics=run.metrics)
             elif unusable_answer(turn.text):
@@ -165,9 +197,11 @@ class TurnEngine:
             elif not request_answer_repair(run, turn, metrics=run.metrics):
                 run.stop_reason = StopReason.FINAL_TEXT
                 run.final_status = "success"
+                self._steer(close=True)
                 await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
                 return await self._finish(turn, tokens)
 
+        self._steer(close=True)
         return await self._recover()
 
     async def _call(self, phase: Turn, tokens: int, messages: list[dict[str, object]]) -> LLMChatTurn:

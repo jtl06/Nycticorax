@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-28 - Corrections, personal methods and page alerts
+- Mention Nycti again or reply to its progress message to steer your pending answer.
+- Undo your own saved profile or watchlist change within two minutes, before another settings edit.
+- With memory on, ask Nycti to learn a reusable format. Review the steps with /confirm. Your feedback can pause it.
+- Ask for one ping when a public page announces something. Check the page and event with /confirm; manage it with /alerts.
+
 ## 2026-12-28 - Conversational requests
 - Clarify a profile edit in your own words. Nycti checks the edit against your saved note, not the wording of the request.
 - The model chooses when to check quotes, search, and recall older facts. Normal chat no longer forces another lookup based on keywords.

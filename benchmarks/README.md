@@ -30,6 +30,8 @@ changes in a live model's judgment.
 Another 41 turns use scripted Claude responses over mock HTTP with real tool
 handlers, including a trading halt with stale search results and a switch from a
 friend's chart back to a personal watchlist. Six checks cover alerts and scoring.
+Ten more checks exercise corrections during a model call, owner-only Undo,
+personal method confirmation and retrieval, and quiet one-shot page alerts.
 Ten [memory checkpoints](../src/nycti_benchmarks/memory_timeline.py) exercise
 the writer, prompt and search over 90 simulated days, including corrections,
 joke labels, expiry and opt-out. Extraction decisions are scripted, not inferred.

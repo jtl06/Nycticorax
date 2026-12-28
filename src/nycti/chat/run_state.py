@@ -45,6 +45,7 @@ class AgentRun:
     tool_attempts: Counter[tuple[str, str]] = field(default_factory=Counter)
     evidence_guidance_message: dict[str, object] | None = field(default=None, repr=False)
     outcomes: list[ToolOutcome] = field(default_factory=list)
+    reply_from: int = 0  # Keep prior reads as evidence, not as output for a superseding request.
     step_records: list[AgentStepRecord] = field(default_factory=list)
     usage_records: list[LLMUsage] = field(default_factory=list)
     final_status: str = "running"
@@ -101,7 +102,7 @@ class AgentRun:
     def finish(self, text: str) -> AgentReply:
         # Only server-authored blocks can turn into attachments. Older reports remain as text.
         blocks: dict[str, str | MarketReceipt] = {}
-        for outcome in self.outcomes:
+        for outcome in self.outcomes[self.reply_from:]:
             if outcome.result.receipt:
                 blocks.setdefault(outcome.result.direct_reply, outcome.result.receipt)
         retained = [key for key, value in blocks.items() if isinstance(value, MarketReceipt)]

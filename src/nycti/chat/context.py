@@ -21,6 +21,7 @@ from nycti.memory.lifecycle import recall_labels
 from nycti.memory.visibility import is_member_fact
 from nycti.memory.watchlists import watchlist_order
 from nycti.procedures.service import format_procedure_matches
+from nycti.procedures.skills import skill_names
 from nycti.timing import elapsed_ms
 
 T = TypeVar("T")
@@ -45,6 +46,7 @@ class PreparedChatContext:
     memory_retrieval_ms: int = 0
     procedure_memory_block: str = ""
     procedure_memory_ids: tuple[int, ...] = ()
+    personal_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +129,9 @@ class ChatContextBuilder:
                 session, guild_id=guild_id,
             ))
         procedures: list[Any] = []
+        skills: tuple[str, ...] = ()
+        if memory_relevant and guild_id and (owner := getattr(settings, "settings_id", None)):
+            skills = await _timed(metrics, "ctx_skills_ms", skill_names(session, guild_id, owner))
         if guild_id is not None and self.procedure_memory_service is not None:
             procedures = await _timed(metrics, "ctx_procedure_ms", self.procedure_memory_service.retrieve(
                 session, guild_id=guild_id, query=prompt, limit=1,
@@ -183,6 +188,7 @@ class ChatContextBuilder:
             memory_retrieval_ms=retrieval_ms + embedding_ms,
             procedure_memory_block=format_procedure_matches(procedures),
             procedure_memory_ids=tuple(match.procedure_id for match in procedures),
+            personal_skills=skills,
         )
         if metrics is not None:
             metrics["ctx_prepare_format_ms"] = elapsed_ms(format_started_at)

@@ -90,7 +90,9 @@ class DiscordResponseProgress:
         circuit_breaker: DiscordRateLimitCircuitBreaker = DISCORD_OUTBOUND_CIRCUIT_BREAKER,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         emojis: dict[str, str] | None = None,
+        on_publish: Callable[[int], None] | None = None,
     ) -> None:
+        self._on_publish = on_publish
         self._emojis = emojis
         self._source_message = source_message
         self._delay_seconds = max(delay_seconds, 0.0)
@@ -244,6 +246,8 @@ class DiscordResponseProgress:
             return None
 
         self._message = message
+        if self._on_publish and getattr(message, "id", None):
+            self._on_publish(message.id)
         last_rendered = rendered
         last_edit_at = time.monotonic()
         while not self._stopped.is_set():

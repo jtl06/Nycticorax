@@ -126,7 +126,7 @@ class MemorySnapshot(_Timestamps, Base):
 
 
 class ProcedureMemory(_Timestamps, _Row):
-    """A generalized, guild-scoped tool-use playbook learned from successful runs."""
+    """A method, either guild-scoped or explicitly taught by one opted-in member."""
 
     __tablename__ = "procedure_memories"
     __table_args__ = (
@@ -136,6 +136,7 @@ class ProcedureMemory(_Timestamps, _Row):
     )
 
     guild_id: Mapped[IndexedDiscordId]
+    owner_settings_id: Mapped[int | None]  # Null for shared procedures. Never part of the recipe.
     task_key: Mapped[Str64]
     task_pattern: Mapped[str]
     steps: Mapped[StringList]
@@ -306,6 +307,26 @@ class MarketWatch(_Row):
     status: Mapped[str] = _label("open", index=True)
     resolved_at: Mapped[datetime | None]
     result: Mapped[str | None]
+
+
+class PageWatch(_Row):
+    """A confirmed, one-shot public page condition. Never retain page content."""
+    __tablename__ = "page_watches"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "channel_id", "user_id", "url", "event"),
+        _AUTOINCREMENT,
+    )
+
+    guild_id: Mapped[BigInt]
+    channel_id: Mapped[BigInt]
+    user_id: Mapped[BigInt]
+    url: Mapped[str]
+    event: Mapped[str]
+    seen: Mapped[StringList]
+    interval_minutes: Mapped[int]
+    next_check: Mapped[datetime] = mapped_column(index=True)
+    expires_at: Mapped[datetime]
+    reviews: Mapped[Counter]
 
 
 class AppState(Base):

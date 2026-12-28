@@ -51,7 +51,8 @@ class ScriptedModel:
         self.calls: list[dict[str, object]] = []
 
     async def complete_chat_turn(self, **kwargs) -> LLMChatTurn:
-        self.calls.append(kwargs)
+        # The turn loop appends later reads to its conversation after this call.
+        self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
         if self.delay_seconds:
             await asyncio.sleep(self.delay_seconds)
         if not self.turns:

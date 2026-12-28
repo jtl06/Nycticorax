@@ -108,7 +108,9 @@ def project_tool_metrics(metrics: dict[str, int | str], outcome: ToolOutcome, mo
     for key, amount in (("raw", raw), ("model", model_chars), ("saved", raw - model_chars)):
         increment_metric(metrics, f"tool_evidence_{key}_chars", amount)
     for key, value in outcome.result.metrics.items():
-        if key == "stock_quote_success_symbol_count" and isinstance(value, int):
+        if key == "personal_skill_ids" and key in metrics:
+            metrics[key] = f"{metrics[key]},{value}"
+        elif key == "stock_quote_success_symbol_count" and isinstance(value, int):
             metrics[key] = max(int(metrics.get(key, 0)), value)
         elif isinstance(value, int):
             increment_metric(metrics, key, value)

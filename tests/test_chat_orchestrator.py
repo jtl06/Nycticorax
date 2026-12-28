@@ -29,6 +29,7 @@ from nycti.chat.tool_eligibility import (
 )
 from nycti.chat.tool_runner import ToolRunner
 from nycti.llm.types import LLMChatTurn
+from nycti.request_control import RequestUpdates
 
 
 class ToolFallbackTests(unittest.TestCase):
@@ -316,6 +317,7 @@ async def _ask(
     request_started_at: float | None = None,
     evidence_mode: EvidenceMode = EvidenceMode.INTERNAL,
     quiet: bool = False,
+    updates: RequestUpdates | None = None,
 ) -> _Result:
     """Run one conversation through a real orchestrator with a scripted model and tools.
 
@@ -334,7 +336,7 @@ async def _ask(
         Conversation(
             chat_model=chat_model,
             messages=[{"role": "user", "content": "Request"}],
-            scope=RequestScope(user_id=1, guild_id=guild_id),
+            scope=RequestScope(user_id=1, guild_id=guild_id, updates=updates),
             request_text=request_text,
             request_started_at=request_started_at,
             evidence_mode=evidence_mode,
@@ -399,6 +401,56 @@ class _BudgetCase:
 
 
 class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_loading_methods_or_watchlists_keeps_steering_open(self):
+        for name, args in (("skill", {"action": "load", "name": "brief"}),
+                           ("watchlist", {"action": "get", "finish": False})):
+            with self.subTest(tool=name):
+                updates = RequestUpdates(10)
+
+                def lookup(call):
+                    self.assertTrue(updates.offer(11, "use the weekly view"))
+                    return reply_to(call, "retrieved method or symbols")
+
+                result = await _ask(
+                    _uses(tool_call("lookup", name, json.dumps(args))), chat_turn("Weekly view."),
+                    guild_id=1, tools=RecordingTools(lookup), updates=updates,
+                )
+                self.assertIn("use the weekly view", str(result.model.calls[1]["messages"][-1]))
+                self.assertEqual("Weekly view.", result.text)
+
+    async def test_pending_chart_can_be_replaced_without_losing_its_evidence_or_resetting_budget(self):
+        updates = RequestUpdates(10)
+        def report(call):
+            if call.id == "old":
+                self.assertTrue(updates.offer(11, "just the second ticker"))
+            return reply_to(call, f"data for {call.id}", receipt=f"chart {call.id}", terminal=True)
+
+        result = await _ask(
+            _uses(tool_call("old", "market_report", '{"symbols":["ABC","DEF"],"finish":true}')),
+            _uses(tool_call("new", "market_report", '{"symbols":["DEF"],"finish":true}')),
+            tools=RecordingTools(report), updates=updates,
+        )
+        self.assertEqual("chart new", result.text)
+        self.assertNotIn("just the second ticker", str(result.model.calls[0]["messages"]))
+        self.assertIn("data for old", str(result.tool_messages(1)))
+        self.assertIn("just the second ticker", str(result.model.calls[1]["messages"][-1]))
+        self.assertEqual(2, result.metrics["tool_call_count"])
+        self.assertEqual(1, result.metrics["server_rendered_reply_count"])
+        self.assertTrue(updates.closed)
+
+    async def test_steering_closes_before_the_first_write(self):
+        updates = RequestUpdates(10)
+        updates.offer(11, "briefly")
+        def write(call):
+            self.assertFalse(updates.offer(12, "make another change"))
+            return reply_to(call, "saved", receipt="saved", terminal=True)
+
+        result = await _ask(_uses(tool_call("save", "profile_update")), guild_id=1,
+                            tools=RecordingTools(write), updates=updates)
+        self.assertEqual("saved", result.text)
+        self.assertIn("briefly", str(result.model.calls[0]["messages"][-1]))
+        self.assertEqual(1, len(result.model.calls))
+
     async def test_new_read_only_tool_works_through_one_registration(self):
         calls = []
 

@@ -110,6 +110,7 @@ def build_user_prompt(
             ("Calling user's short personal profile", context.personal_profile_block),
             ("Core memory snapshot", context.memory_snapshot_block),
             ("Relevant learned tool procedure", context.procedure_memory_block),
+            ("Personal methods (names only, load with skill if relevant)", "; ".join(context.personal_skills)),
             ("Active market watchlist", context.market_watchlist_block),
             ("Relevant long-term memories", context.memories_block),
             ("Known channel aliases", context.channel_alias_block),

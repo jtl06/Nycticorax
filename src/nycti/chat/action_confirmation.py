@@ -12,9 +12,13 @@ from collections.abc import Iterable
 from typing import Callable
 
 from nycti.market_watches import WatchTerms
+from nycti.page_watches import MAX_REVIEWS, PageTerms
+from nycti.procedures.skills import SkillChange
 
 
 class ActionKind(StrEnum):
+    PAGE_WATCH = "watch_page"
+    PERSONAL_SKILL = "personal_skill"
     MARKET_WATCH = "market_watch"
     CREATE_REMINDER = "create_reminder"
     SEND_CHANNEL_MESSAGE = "send_channel_message"
@@ -43,7 +47,7 @@ class EmojiImportAction:
     animated: bool
 
 
-ActionPayload = ReminderAction | ChannelMessageAction | EmojiImportAction | WatchTerms
+ActionPayload = ReminderAction | ChannelMessageAction | EmojiImportAction | WatchTerms | SkillChange | PageTerms
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +263,15 @@ class ActionConfirmationStore:
                 "invalid_proposal",
                 "The source message binding must be a positive Discord ID.",
             )
+        if kind in (ActionKind.PERSONAL_SKILL, ActionKind.PAGE_WATCH):
+            if not ((kind == ActionKind.PERSONAL_SKILL and isinstance(payload, SkillChange))
+                    or (kind == ActionKind.PAGE_WATCH and isinstance(payload, PageTerms))):
+                raise ActionConfirmationError("invalid_proposal", "Missing exact action details.")
+            try:
+                payload.validate()
+            except ValueError as exc:
+                raise ActionConfirmationError("invalid_proposal", str(exc)) from exc
+            return
         if kind == ActionKind.MARKET_WATCH:
             if not isinstance(payload, WatchTerms):
                 raise ActionConfirmationError("invalid_proposal", "Missing exact market condition.")
@@ -355,7 +368,23 @@ def render_action_proposal_card(proposal: ActionProposal) -> str:
         "Confirmation required",
         f"Proposal: `{proposal.proposal_id}`",
     ]
-    if proposal.kind == ActionKind.MARKET_WATCH:
+    if proposal.kind == ActionKind.PAGE_WATCH:
+        page = proposal.payload
+        if not isinstance(page, PageTerms):
+            raise TypeError("Page watch payload type mismatch.")
+        lines.extend((
+            f"One-time page alert: {_safe_preview_literal(page.event)}",
+            f"Source: <{page.url}>",
+            f"Check about every {page.interval_minutes} min for {page.hours}h or {MAX_REVIEWS} change reviews. "
+            "Uses Tavily credits. Ping you once here on a match. Cancel with /alerts.",
+        ))
+    elif proposal.kind == ActionKind.PERSONAL_SKILL:
+        change = proposal.payload
+        if not isinstance(change, SkillChange):
+            raise TypeError("Personal method payload type mismatch.")
+        lines.append(f"Action: {change.operation} your method {_safe_preview_literal(change.name)} in this server")
+        lines.extend(f"{index}. {step}" for index, step in enumerate(change.steps, 1))
+    elif proposal.kind == ActionKind.MARKET_WATCH:
         if not isinstance(proposal.payload, WatchTerms):
             raise TypeError("Market condition payload type mismatch.")
         lines.append(proposal.payload.preview())

@@ -1,4 +1,4 @@
-"""Read-only follow-ups bound to the delivered message. Only successful refreshes are shared."""
+"""Reply controls: public refreshes, private reads and ephemeral owner-only undo."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import discord
 
-from nycti.request_control import RequestCancelled
+from nycti.request_control import MAX_UPDATES, RequestCancelled
 from nycti.agent import AgentRequest
 from nycti.chat.contracts import AgentReply
 from nycti.chat.tool_io import RequestScope, ToolStatus
@@ -25,6 +25,8 @@ from nycti.llm.tool_calls import LLMToolCall
 from nycti.market_receipts import RECEIPTS_KEY, receipt_payload, serialize_receipts
 from nycti.market_models import finite_number
 from nycti.market_reports import MarketReceipt
+from nycti.memory.undo import SettingsUndo, UNDO_SECONDS
+from nycti.message_context import clean_trigger_content
 from nycti.usage import record_standalone_event, tool_event
 
 if TYPE_CHECKING:
@@ -136,14 +138,39 @@ class _ReplyButton(discord.ui.Button[discord.ui.View]):
         await handle_click(self.action, interaction)
 
 
-def reply_view(actions: list[str] | dict[str, str], *, persistent: bool = False) -> discord.ui.View | None:
-    if not actions:
+class _UndoButton(discord.ui.Button[discord.ui.View]):
+    def __init__(self, undo: SettingsUndo | None):
+        super().__init__(label="Undo", custom_id="nycti:reply:undo")
+        self.undo = undo
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = cast("NyctiBot", interaction.client)
+        if (not interaction.guild_id or not interaction.message or not bot.user or interaction.user.bot
+                or interaction.message.author.id != bot.user.id
+                or not is_configured_guild(guild_id=interaction.guild_id, configured_guild_id=bot.settings.discord_guild_id)):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        notice = "That undo expired."
+        if self.undo:
+            try:
+                notice = await self.undo.restore(bot.database, user_id=interaction.user.id,
+                                                 guild_id=interaction.guild_id, channel_id=interaction.channel_id)
+            except Exception:
+                LOGGER.exception("Undo failed for message %s", interaction.message.id)
+                notice = "I couldn't verify the undo. Check your settings."
+        await send_interaction_reply_chunks(interaction, notice, ephemeral=True)
+
+
+def reply_view(actions: list[str] | dict[str, str], *, persistent: bool = False,
+               undo: SettingsUndo | None = None) -> discord.ui.View | None:
+    if not actions and not undo:
         return None
-    # A single persistent dispatcher handles old messages after timeout/restart.
-    # Per-message views keep neither a snapshot nor a reference to the message.
-    view = discord.ui.View(timeout=None if persistent else 120)
+    # Persistent dispatch only knows how to report an expired undo, never reconstruct one.
+    view = discord.ui.View(timeout=None if persistent else UNDO_SECONDS)
     for action in actions:
         view.add_item(_ReplyButton(action))
+    if persistent or undo:
+        view.add_item(_UndoButton(None if persistent else undo))
     return view
 
 
@@ -258,6 +285,17 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
     prompt = snapshot.prompt
     context, images, labels = [], [], []
     tools = _READS
+    if action == "retry" or (action == "research" and user.id == snapshot.source_user_id):
+        # Never silently retry a superseded prompt or resurrect a deleted correction.
+        ids = str(snapshot.metrics.get("_request_update_ids", "")).split(",")
+        for update_id in filter(None, ids[:MAX_UPDATES]):
+            try:
+                correction = await interaction.channel.fetch_message(int(update_id))
+            except (discord.NotFound, discord.Forbidden, ValueError):
+                return "I can't read the complete request anymore. Please ask again in chat."
+            if correction.author.id != snapshot.source_user_id or correction.edited_at:
+                return "That request changed. Please ask again in chat."
+            prompt += "\nRequester update: " + clean_trigger_content(correction, bot_user_id=bot.user.id)
     if action == "retry":
         # Rebuild linked context under today's permissions, never replay a diagnostic dump.
         try:
@@ -281,9 +319,8 @@ async def _follow_up(bot, interaction, snapshot, action: str, arguments: str) ->
         tools = frozenset({"quote", "web", "url_extract"}) & _READS
     elif action == "research":
         # Other members can expand the answer without recovering the original prompt.
-        prompt = "Research your previous answer further. Verify the key claims and add new findings."
-        if user.id == snapshot.source_user_id:
-            prompt += "\nOriginal question: " + snapshot.prompt
+        question = "\nOriginal question: " + prompt if user.id == snapshot.source_user_id else ""
+        prompt = "Research your previous answer further. Verify the key claims and add new findings." + question
         context = ["Nycti: " + snapshot.reply_text[:3000]]
     answer = await bot.agent.respond(AgentRequest(
         **scope, user_name=user.display_name, user_global_name=user.global_name or user.name,

@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from nycti.llm.types import LLMResult, LLMUsage, TextModel
     from nycti.market_models import MarketResult
     from nycti.market_reports import MarketReceipt
+    from nycti.memory.undo import SettingsUndo
+    from nycti.request_control import RequestUpdates
 
 
 class Evidence(Enum):
@@ -71,6 +73,7 @@ class ToolOutcome:
 class WriteReceipts:
     """Shared only with the caller of this request, including when delivery is interrupted."""
     latest: ToolExecutionResult | None = None
+    undo: SettingsUndo | None = None
 
     @property
     def uncertain(self) -> bool:
@@ -78,10 +81,12 @@ class WriteReceipts:
 
     async def commit(
         self, operation: Coroutine[Any, Any, None], receipt: ToolExecutionResult, *, unverified: str,
+        undo: SettingsUndo | None = None,
     ) -> None:
         # A database worker may already be committing when /cancel arrives. Only
         # settle the in-flight commit; never shield a new edit or the whole batch.
         self.latest = ToolExecutionResult(unverified, ToolStatus.ERROR, receipt=unverified, terminal=True)
+        self.undo = None
         task = asyncio.create_task(operation)
         try:
             await asyncio.shield(task)
@@ -92,8 +97,10 @@ class WriteReceipts:
                 pass  # Keep the conservative receipt if completion is ambiguous.
             else:
                 self.latest = receipt
+                self.undo = undo
             raise
         self.latest = receipt
+        self.undo = undo
 
     def interrupted(self, notice: str) -> str:
         return f"{notice}\n{self.latest.direct_reply}" if self.latest else notice
@@ -128,6 +135,7 @@ class RequestScope:
     as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
     profile_before: str | None = field(default=None, repr=False)
     writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)
+    updates: RequestUpdates | None = field(default=None, repr=False, compare=False)
     web_reads: dict[tuple, SearchRead] = field(default_factory=dict, repr=False, compare=False)
     # Actual provider excerpts only: never the model-supplied extract focus or search query.
     opened_pages: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False, compare=False)

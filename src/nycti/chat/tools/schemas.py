@@ -114,6 +114,11 @@ class ToolInput:
 
     strict_json = False
 
+    @property
+    def lookup_only(self) -> bool:
+        """Mixed tools can keep steering open for a pure lookup. Never grants tool access."""
+        return False
+
     @classmethod
     @cache
     def arguments(cls) -> tuple[Argument, ...]:
@@ -236,6 +241,9 @@ class ToolSpec:
 
     def parse_arguments(self, arguments: str) -> ToolInput | None:
         return self.inputs.parse(arguments)
+
+    def allows_steering(self, arguments: str) -> bool:
+        return self.read_only or bool((payload := self.parse_arguments(arguments)) and payload.lookup_only)
 
     async def invoke(self, runtime: ChatToolExecutor, arguments: str, scope: RequestScope) -> ToolExecutionResult:
         """Admission, validation and timeout are the same for live and replayed provider calls."""

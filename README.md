@@ -26,6 +26,9 @@ duplicates. Enable memory first. If the result would exceed 40 symbols, nothing
 changes.
 
 - `/depth` selects a quick, grounded, or deeper answer. `/cancel` stops a request.
+- While Nycti is working, mention it again or reply to its progress message
+  to adjust your request. Up to three text updates in the same channel share
+  the original deadline. Once a write or final reply starts, wait for it to finish.
 - `/memory enable:true` opts in. State your usual reply length, humor or technical
   depth to save a private preference. Shared conventions come from public
   channels and stay in the server.
@@ -35,11 +38,27 @@ changes.
   gets a confirmation receipt. Multiple removals save together. View your note privately with
   `/memory profile:true`, replace it with `/memory profile_text:<note>`, or
   clear it with `/memory clear_profile:true`. This does not erase chat history.
-- Reply "bad bot" to flag a mistake.
+- **Undo** reverses your chat profile and watchlist edits for two minutes,
+  unless your settings have changed, you opted out, or Nycti restarted.
+- With memory on, try **"Remember this format for earnings briefs."**
+  Review the proposed general steps with `/confirm`. Nycti can load up to six
+  named methods per person per server, one at a time. Ask to replace or forget
+  one by name. The preview is visible in the channel; the method is yours alone.
+- Reply "bad bot" to flag a mistake. Reporting your own reply also pauses
+  any personal method Nycti used in it. Confirm a new version to use it
+  again. Paused versions expire after 45 days.
 - `/confirm` approves an exact reminder or cross-channel message. An explicit personal
   watchlist edit is a settings change and requires memory opt-in.
 - `/show debug:true` shows a run trace. `/logs` summarizes timings, tools and usage.
   See `/help` for the full command list.
+
+**"Ping me when the company posts its earnings release."** Nycti can watch one
+public HTTPS page per alert with Tavily. Check the page and event before
+`/confirm`. It looks for new text on that page, not linked documents. Each
+check can use extraction credits. Only new passages go to the background model.
+Checks run about every 5-30 minutes for 1-24 hours (default 4), stopping after
+one ping, six reviews or expiry. Limit: two per member, six per server.
+Manage them in the original channel with `/alerts` and `/alerts cancel_page:3`.
 
 ## Market extras
 
@@ -62,7 +81,7 @@ changes.
   close. `/leaderboard` scores +1 per hit and -1 per miss in this channel.
   Incomplete coverage waits up to seven days, then voids without points.
 
-Watches require a US ticker, not a brokerage connection. Limit: 10 active
+Market watches require a US ticker, not a brokerage connection. Limit: 10 active
 per member, 40 per server, at most one year. Polling never calls a language
 model. General memory stays opt-in; it can carry a recent project decision
 into a follow-up and distinguishes temporary topics and inside jokes from facts.
@@ -92,8 +111,9 @@ switching. Run one replica. Nycti does not make automatic backups.
 
 - `TAVILY_API_KEY` enables search and URL extraction. Yahoo supplies market data;
   `TWELVE_DATA_API_KEY` adds a second feed.
-- `PROCEDURAL_MEMORY_ENABLED=true` opts into learning reusable tool methods. Only
-  validated methods can guide replies. This is independent of personal memory.
+- `PROCEDURAL_MEMORY_ENABLED=true` opts into background discovery of shared
+  methods. Only validated methods guide replies. Explicitly taught personal
+  methods require memory opt-in and confirmation, not background discovery.
 - `OPENAI_EMBEDDING_MODEL` adds semantic retrieval. `OPENAI_VISION_MODEL` configures
   an optional image-summary step. Set `EMOJI_AUTO_IMPORT_LIMIT=0` to disable managed emoji imports.
 - Set `ANTHROPIC_CHAT_PROFILE=opus-5-6-medium` for Claude Opus 5.6 at standard speed.

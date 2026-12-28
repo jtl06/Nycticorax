@@ -13,6 +13,10 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
 2. [Discord](../src/nycti/discord/message_pipeline.py) gates invocations, checks
    visibility, collects a bounded history and delivers the answer. Only this layer
    knows about Discord interactions, progress edits and message IDs for delivery.
+   An active channel/member slot accepts up to three new invocations as text
+   updates. The loop checks at model and read boundaries, drops superseded
+   drafts and receipts, and retains evidence, usage and limits. It seals the
+   slot before dispatching writes. Other messages never enter the slot.
 3. [Agent](../src/nycti/agent.py) prepares context and images, then hands a
    `Conversation` to the [orchestrator](../src/nycti/chat/orchestrator.py).
    [RequestScope](../src/nycti/chat/tool_io.py) carries the caller identity and
@@ -53,6 +57,9 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    usage before background logging. The writer never queues prompts or tool results.
    [Usage reports](../src/nycti/usage.py) serve both Discord and diagnostics.
    Never use diagnostics as permission to act.
+   [Undo](../src/nycti/memory/undo.py) lives only in the issuing view and
+   matches the owner, guild, channel, opt-in and settings version in the
+   update. Reused, expired or stale clicks cannot restore a previous note.
 
 ## Latency safeguards
 
@@ -130,5 +137,16 @@ to [the registry](../src/nycti/chat/tools/registry.py).
   can request closed facts from chat. Expired notes stay hidden.
 - **Procedures:** opt-in [learning](../src/nycti/procedures/policy.py) accepts
   abstract methods only. Successful delivery alone never promotes a candidate.
+  [Personal methods](../src/nycti/procedures/skills.py) share the table but
+  have an owner settings ID. They are excluded from guild retrieval, caches
+  and reinforcement. Only names go into context; `skill` loads a confirmed
+  method or proposes an exact replacement/deletion. Replacement gets a new
+  ID so delayed feedback cannot pause a newer method.
+- **Page alerts:** [page_watches](../src/nycti/page_watches.py) establishes a
+  baseline at confirmation and stores only the public target, condition,
+  hashes and scheduling metadata. Polls share source reads. A tool-free,
+  metered background call can select a new passage, never compose a ping.
+  Check channel access again and consume the row before sending. Delivery
+  favors avoiding a duplicate ping over retrying an ambiguous Discord error.
 - **Evaluation:** [nycti_benchmarks](../src/nycti_benchmarks/) owns fixtures,
   scenarios, scoring and reports. Runtime metrics must not import the evaluator.

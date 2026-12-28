@@ -7,6 +7,7 @@ from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.memory.watchlists import MAX_WATCHLIST_SYMBOLS, WatchlistError, apply_watchlist_action, watchlist_order
+from nycti.memory.undo import SettingsUndo
 from nycti.market_data import build_market_report
 from nycti.market_reports import MarketReceipt, render_market_report
 from nycti.market_analysis import ANALYSIS_MAX_SYMBOLS, PERIODS, build_market_analysis
@@ -47,6 +48,10 @@ class WatchlistArguments(ToolInput):
     )
 
     strict_json = True
+
+    @property
+    def lookup_only(self) -> bool:
+        return self.action == "get"
 
     @classmethod
     def normalize(cls, data):
@@ -116,6 +121,7 @@ async def watchlist(runtime, payload: WatchlistArguments, context: RequestScope)
             return ToolExecutionResult(message, ToolStatus.EMPTY, receipt=message, terminal=True)
         action = "add"
     async with runtime.database.session() as session:
+        undo = None if payload.lookup_only else await SettingsUndo.before(session, context, "market_watchlist")
         try:
             watchlist = await apply_watchlist_action(
                 session, user_id=context.user_id, guild_id=context.guild_id,
@@ -126,16 +132,17 @@ async def watchlist(runtime, payload: WatchlistArguments, context: RequestScope)
                 return ToolExecutionResult(str(exc), ToolStatus.ERROR, receipt=str(exc), terminal=True)
             return ToolExecutionResult(str(exc), ToolStatus.ERROR)
         symbols = watchlist.symbols
-        verb = "Your watchlist" if payload.action == "get" else "Saved your watchlist"
+        verb = "Your watchlist" if payload.lookup_only else "Saved your watchlist"
         reply = f"{verb}: {', '.join(symbols) if symbols else '(empty)'}."
         result = ToolExecutionResult(
             reply, ToolStatus.OK,
             metrics={"watchlist_symbol_count": len(symbols), "watchlist_action": payload.action},
             receipt=reply, terminal=payload.finish,
         )
-        if payload.action != "get":
+        if not payload.lookup_only:
+            undo = await undo.after(session, context.writes.undo) if undo else None
             await context.writes.commit(
-                session.commit(), result,
+                session.commit(), result, undo=undo,
                 unverified="I couldn't verify the last watchlist change. Check your watchlist before retrying.",
             )
         return result

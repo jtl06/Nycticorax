@@ -21,10 +21,10 @@ from nycti.discord.reply_controls import reply_actions, reply_view
 from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
 from nycti.error_debug import send_reply_diagnostics
 from nycti.feedback import handle_bad_bot_feedback, is_bad_bot_feedback
-from nycti.formatting import append_debug_block, format_latency_debug_block
+from nycti.formatting import append_debug_block, format_latency_debug_block, parse_discord_message_links
 from nycti.message_context import clean_trigger_content
 from nycti.progress import ResponseProgressPhase
-from nycti.request_control import RequestBusy, RequestCancelled
+from nycti.request_control import RequestBusy, RequestCancelled, RequestUpdates
 from nycti.timing import elapsed_ms
 
 if TYPE_CHECKING:
@@ -50,19 +50,21 @@ class DiscordTurn:
         if message.guild is None:
             raise RuntimeError("Discord turns are admitted only for guild messages.")
         self.bot, self.message = bot, message
+        self.updates = RequestUpdates(message.id)
         self.progress: DiscordResponseProgress | None = None
         self.context_metrics = {"context_fetch_ms": 0}
         author = message.author
         self.request = AgentRequest(
             guild_id=message.guild.id, channel_id=message.channel.id, user_id=author.id, source_message_id=message.id,
             user_name=author.display_name, user_global_name=author.global_name or author.name,
-            prompt=prompt, request_started_at=started,
+            prompt=prompt, request_started_at=started, updates=self.updates,
         )
 
     async def run(self) -> None:
         message, registry = self.message, self.bot._active_requests
+        key = (message.channel.id, message.author.id)
         try:
-            response = await registry.run((message.channel.id, message.author.id), self._generate())
+            response = await registry.run(key, self._generate(), updates=self.updates)
             if response is not None:
                 await self._deliver(response)
         except RequestBusy:
@@ -72,6 +74,7 @@ class DiscordTurn:
             await edit_progress_or_reply(
                 message, await self.progress.claim() if self.progress else None,
                 self.request.writes.interrupted("Cancelled your active request."), progress=self.progress,
+                view=reply_view([], undo=self.request.writes.undo),
             )
         finally:
             if self.progress is not None:
@@ -84,7 +87,11 @@ class DiscordTurn:
             return None
         catalog = getattr(bot, "emoji_catalog", None)
         emojis = catalog.replacements(message.guild) if catalog else None
-        self.progress = DiscordResponseProgress(message, emojis=emojis).start()
+
+        def published(message_id: int) -> None:
+            self.updates.progress_id = message_id
+
+        self.progress = DiscordResponseProgress(message, emojis=emojis, on_publish=published).start()
         done = asyncio.Event()
         typing = asyncio.create_task(_send_typing_while_pending(message.channel, done, send_initial=False))
         try:
@@ -129,6 +136,8 @@ class DiscordTurn:
         reply = response.answer
         if metrics is not None:
             metrics.update(self.context_metrics)
+            if self.updates.message_ids:
+                metrics["_request_update_ids"] = ",".join(map(str, self.updates.message_ids))
             if request.user_id in bot._latency_debug_enabled_users:
                 metrics["end_to_end_ms"] = elapsed_ms(started)
                 reply = append_debug_block(reply, format_latency_debug_block(metrics), limit=None)
@@ -137,7 +146,7 @@ class DiscordTurn:
         delivery = await send_message_reply_chunks(
             bot, message, bot._render_discord_emojis(reply, message.guild),
             progress_message=await progress.claim(), progress=progress,
-            receipts=response.receipts, view=reply_view(reply_actions(response)),
+            receipts=response.receipts, view=reply_view(reply_actions(response), undo=request.writes.undo),
         )
         bot.agent.after_delivery(
             request, response, complete=delivery.complete,
@@ -185,8 +194,14 @@ async def handle_discord_message(bot: NyctiBot, message: discord.Message) -> Non
     prompt = clean_trigger_content(
         message, bot_user_id=user.id, invocation_name=bot.settings.discord_invocation_name,
         strip_invocation_name=reason is InvocationReason.EXPLICIT_NAME,
-    ) or FALLBACK_PROMPT
+    )
     if is_plsfix_request(prompt):
         await bot._handle_plsfix_request(message, prompt)
         return
-    await DiscordTurn(bot, message, prompt, started).run()
+    key = (message.channel.id, message.author.id)
+    if (prompt and bot._active_requests.has_active(key) and not getattr(message, "attachments", None)
+            and not parse_discord_message_links(message.content, guild_id=message.guild.id)
+            and bot._active_requests.steer(key, message.id, prompt,
+                                           reply_to=getattr(getattr(message, "reference", None), "message_id", None))):
+        return
+    await DiscordTurn(bot, message, prompt or FALLBACK_PROMPT, started).run()

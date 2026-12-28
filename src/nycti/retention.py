@@ -13,6 +13,7 @@ from nycti.db.models import MarketWatch
 
 from nycti.feedback_store import prune_expired_response_diagnostics
 from nycti.memory.maintenance import scrub_sensitive_memory
+from nycti.procedures.service import ProcedureMemoryService
 from nycti.usage import (
     prune_action_idempotency_before,
     prune_agent_telemetry_before,
@@ -73,6 +74,8 @@ async def run_retention_maintenance(database: Any, *, services: Any, policy: Ret
         }
         if services.procedures is not None:
             counts["procedures"] = await services.procedures.prune(session, now=now)
+        else:
+            counts["procedures"] = await ProcedureMemoryService.prune_inactive(session, now=now, personal_only=True)
         # Expiry transitions are writes too, even when no row was deleted.
         await session.commit()
         changed = {name: count for name, count in counts.items() if count}

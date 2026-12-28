@@ -31,6 +31,7 @@ from nycti.vision import VisionContextService
 if TYPE_CHECKING:
     from nycti.memory.background import BackgroundMemoryWriter
     from nycti.procedures import BackgroundProcedureLearner
+    from nycti.request_control import RequestUpdates
 
 
 @dataclass(frozen=True, slots=True, repr=False, kw_only=True)
@@ -56,12 +57,13 @@ class AgentRequest:
     tool_allowlist: frozenset[str] | None = None
     progress: ResponseProgressReporter | None = None
     writes: WriteReceipts = field(default_factory=WriteReceipts, compare=False)
+    updates: RequestUpdates | None = field(default=None, compare=False)
 
     def scope(self) -> RequestScope:
         return RequestScope(
             guild_id=self.guild_id, channel_id=self.channel_id, user_id=self.user_id,
             source_message_id=self.source_message_id, writes=self.writes, context_message_ids=self.context_message_ids,
-            reply_report_symbols=self.reply_report_symbols,
+            reply_report_symbols=self.reply_report_symbols, updates=self.updates,
             isolated=None if self.include_memories else IsolatedUserData(),
         )
 
@@ -149,8 +151,10 @@ class Agent:
         """Only a delivered live answer can feed learning. Procedures apply stricter checks."""
         if not complete or not request.include_memories or reply.status not in {"success", "recovered"}:
             return
-        if reply.successful_tools & {"market_watch", "profile_update"}:
-            # Do not learn a proposed trade or re-extract text the user just removed.
+        if request.updates and request.updates.message_ids:
+            return  # The original message no longer describes the final task.
+        if reply.successful_tools & {"market_watch", "profile_update", "skill", "watch_page"}:
+            # Never learn a pending action or re-extract text the user just removed.
             return
         ids = request.message_ids()
         if not reply.receipts or reply.correction_context:

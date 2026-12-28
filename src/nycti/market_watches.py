@@ -123,7 +123,7 @@ async def personal_watches(database, *, guild_id: int, channel_id: int, user_id:
             ).values(status="cancelled", resolved_at=now).returning(MarketWatch.id))
             return f"Cancelled alert #{removed}." if removed else "No cancellable alert of yours here with that ID."
         rows = (await db.scalars(select(MarketWatch).where(*where).order_by(MarketWatch.id))).all()
-    return "\n".join(f"#{r.id} {r.kind}: {terms_for(r).describe()}" for r in rows) or "No active watches here."
+    return "\n".join(f"#{r.id} {r.kind}: {terms_for(r).describe()}" for r in rows)
 
 
 async def leaderboard(database, *, guild_id: int, channel_id: int) -> str:

@@ -105,6 +105,7 @@ class MemoryPromptSettings:
     memory_enabled: bool
     personal_profile_md: str
     market_watchlist: tuple[str, ...] | None
+    settings_id: int | None = None
 
 
 class MemoryPreferences:
@@ -145,7 +146,7 @@ class MemoryPreferences:
         settings = await self._user_settings(session, user_id)
         watchlist = settings.market_watchlist
         return MemoryPromptSettings(
-            user_id=user_id, market_watchlist=tuple(watchlist) if watchlist is not None else None,
+            user_id=user_id, settings_id=settings.id, market_watchlist=tuple(watchlist) if watchlist is not None else None,
             timezone_name=resolve_timezone_name(settings.timezone_name),
             memory_enabled=settings.memory_enabled,
             personal_profile_md=settings.personal_profile_md.strip(),

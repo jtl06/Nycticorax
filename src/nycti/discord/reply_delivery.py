@@ -185,10 +185,13 @@ async def edit_progress_or_reply(
     content: str,
     *,
     progress: DiscordResponseProgress | None = None,
+    view: discord.ui.View | None = None,
 ) -> discord.Message | None:
+    controls: _ViewKwargs = {"view": view} if view is not None else {}
     if progress_message is not None:
-        edited = await _replace_progress(progress, partial(progress_message.edit, content=content))
+        edited = await _replace_progress(progress, partial(progress_message.edit, content=content, **controls))
         if edited is not None:
             return edited
-    _, sent = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(lambda: source_message.reply(content, mention_author=False))
+    _, sent = await DISCORD_OUTBOUND_CIRCUIT_BREAKER.request(
+        lambda: source_message.reply(content, mention_author=False, **controls))
     return sent

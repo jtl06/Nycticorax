@@ -1,10 +1,31 @@
 import asyncio
 import unittest
 
-from nycti.request_control import ActiveRequestRegistry, RequestBusy, RequestCancelled
+from nycti.request_control import ActiveRequestRegistry, RequestBusy, RequestCancelled, RequestUpdates
 
 
 class ActiveRequestRegistryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bounded_same_request_updates_ignore_replays_and_unrelated_threads(self):
+        registry = ActiveRequestRegistry()
+        inbox = RequestUpdates(10, progress_id=11)
+        key = (1, 2)
+
+        async def work():
+            self.assertFalse(registry.steer((1, 3), 12, "other caller"))
+            self.assertFalse(registry.steer((3, 2), 12, "other channel"))
+            self.assertFalse(registry.steer(key, 12, "other reply", reply_to=9))
+            self.assertFalse(registry.steer(key, 12, "a" * 2001))
+            self.assertTrue(registry.steer(key, 12, "one", reply_to=11))
+            self.assertTrue(registry.steer(key, 12, "one"))
+            self.assertTrue(registry.steer(key, 13, "two"))
+            self.assertEqual(["one", "two"], inbox.take())
+            self.assertTrue(registry.steer(key, 14, "three"))
+            self.assertFalse(registry.steer(key, 15, "four"))
+            self.assertEqual(["three"], inbox.take())
+
+        await registry.run(key, work(), updates=inbox)
+        self.assertFalse(registry.steer(key, 16, "late"))
+
     async def test_release_after_success_and_error(self):
         registry = ActiveRequestRegistry()
         key = (101, 202)

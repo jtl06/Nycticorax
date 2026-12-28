@@ -97,7 +97,6 @@ class ToolSession:
         if len(outcomes) == len(turn.tool_calls) and _complete_receipts(outcomes):
             run.stop_reason = StopReason.FINAL_TEXT
             run.final_status = "failed" if any(o.result.status == ToolStatus.ERROR for o in outcomes) else "success"
-            increment_metric(run.metrics, "server_rendered_reply_count")
             return True
         if not run.remaining_tool_cost_units():
             run.stop_reason = StopReason.TOOL_CALL_BUDGET
@@ -114,6 +113,11 @@ class ToolSession:
     async def _execute(self, batch: ToolBatch) -> list[ToolOutcome]:
         run = self.run
         calls = batch.executable
+        if self.scope.updates and not all(
+            (spec := get_tool_spec(c.name)) and spec.allows_steering(c.arguments) for c in calls
+        ):
+            # Seal before yielding control: a committed write or action card must never be superseded.
+            self.scope.updates.closed = True
         batch.reserve(run)
         run.step = AgentStep.TOOLS
         symbols = {
@@ -157,7 +161,7 @@ def _complete_receipts(outcomes: Sequence[ToolOutcome]) -> bool:
     """A completed dependent report can also finish the settings edits it waited for."""
     report = any(o.result.terminal and tool_schedule(o.call.name) is Schedule.AFTER_SETTINGS for o in outcomes)
     return bool(outcomes) and all(
-        o.result.receipt and (
+        (o.result.receipt or o.result.proposal is not None) and (
             o.result.terminal or (report and o.result.status == ToolStatus.OK and tool_schedule(o.call.name) is Schedule.SETTINGS)
         ) for o in outcomes
     )

@@ -11,6 +11,7 @@ from discord import app_commands
 from nycti.chat.action_confirmation import ActionConfirmationError
 from nycti.discord.common import SERVER_ONLY_MESSAGE, respond
 from nycti.market_watches import leaderboard, personal_watches
+from nycti.page_watches import personal_pages
 from nycti.discord.rate_limits import (
     DISCORD_OUTBOUND_CIRCUIT_BREAKER,
     try_discord_request,
@@ -63,14 +64,21 @@ def format_confirmation_failure(exc: Exception) -> str:
 
 def register_action_commands(bot: Any, *, guild: Any = None) -> None:
     @bot.tree.command(name="alerts", description="List your watches here or cancel a one-shot alert.", guild=guild)
-    @app_commands.describe(cancel="Alert number to cancel; confirmed predictions are locked")
-    async def alerts(interaction: discord.Interaction, cancel: app_commands.Range[int, 1] | None = None) -> None:
+    @app_commands.describe(cancel="Market alert number; confirmed predictions are locked",
+                           cancel_page="Page watch number to cancel")
+    async def alerts(interaction: discord.Interaction, cancel: app_commands.Range[int, 1] | None = None,
+                     cancel_page: app_commands.Range[int, 1] | None = None) -> None:
         if interaction.guild_id is None or interaction.channel_id is None:
             await respond(interaction, SERVER_ONLY_MESSAGE)
             return
-        result = await personal_watches(bot.database, guild_id=interaction.guild_id, channel_id=interaction.channel_id,
-                                        user_id=interaction.user.id, cancel=cancel, now=datetime.now(timezone.utc))
-        await respond(interaction, result)
+        if cancel and cancel_page:
+            await respond(interaction, "Cancel one alert at a time.")
+            return
+        now = datetime.now(timezone.utc)
+        scope = dict(guild_id=interaction.guild_id, channel_id=interaction.channel_id, user_id=interaction.user.id)
+        pages = "" if cancel else await personal_pages(bot.database, **scope, cancel=cancel_page, now=now)
+        markets = "" if cancel_page else await personal_watches(bot.database, **scope, cancel=cancel, now=now)
+        await respond(interaction, "\n".join(filter(None, (markets, pages))) or "No active watches here.")
 
     @bot.tree.command(name="leaderboard", description="Show this channel's prediction standings.", guild=guild)
     async def standings(interaction: discord.Interaction) -> None:

@@ -167,6 +167,13 @@ class ResponseDiagnostics:
                     source_id, event.feedback_message_id, archived, sent)
         if archived or sent:
             await _demote_procedures(bot, snapshot)
+            if event.feedback_user_id == snapshot.source_user_id and snapshot.metrics.get("personal_skill_ids"):
+                from nycti.procedures.skills import demote_skills
+
+                try:
+                    await demote_skills(database, guild_id, event.feedback_user_id, snapshot.metrics["personal_skill_ids"])
+                except Exception:
+                    LOGGER.warning("Failed to pause personal methods after feedback.", exc_info=True)
         return ResponseFeedbackResult(found=True, archived=archived, sent=sent,
                                       source_message_id=source_id, snapshot=snapshot)
 

@@ -8,6 +8,7 @@ from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.memory.lifecycle import recall_labels
 from nycti.memory.profile import MAX_PROFILE_CHARS, patch_profile
+from nycti.memory.undo import SettingsUndo
 
 MAX_MEMORY_TOOL_RESULTS = 12
 MAX_MEMORY_SUMMARY_CHARS = 600
@@ -155,6 +156,7 @@ async def update_profile(runtime, payload: ProfileUpdateArguments, context: Requ
         rejected.fallback_reply = "Profile unchanged. " + str(exc)
         return rejected
     async with runtime.database.session() as session:
+        undo = await SettingsUndo.before(session, context, "personal_profile_md")
         try:
             accepted = await runtime.memory_service.apply_personal_profile_update(
                 session, user_id=context.user_id, profile_md=updated, expected_profile=before,
@@ -168,7 +170,8 @@ async def update_profile(runtime, payload: ProfileUpdateArguments, context: Requ
                    "replace": "Updated your profile."}[payload.action]
         result = ToolExecutionResult(message, ToolStatus.OK, {"profile_update_action": payload.action},
                                      receipt=message, terminal=True)
-        await context.writes.commit(session.commit(), result,
+        undo = await undo.after(session, context.writes.undo) if undo else None
+        await context.writes.commit(session.commit(), result, undo=undo,
                                     unverified="I couldn't verify the edit. Check `/memory profile:true`.")
         return result
 

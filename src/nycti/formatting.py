@@ -31,7 +31,7 @@ LATENCY_DEBUG_KEYS = (
         "extract_count extract_failure_count snippet_fallback_count model_call_count "
         "model_failure_count used_fallback total_tokens llm_ms ms"),
     *_fields("chat", "prompt_tokens completion_tokens total_tokens cached_prompt_tokens cache_write_tokens"),
-    "end_to_end_ms", "context_fetch_ms",
+    "end_to_end_ms", "context_fetch_ms", "request_update_count",
     *CONTEXT_PROFILE_TIMING_PARTS,
     *_fields("channel_context", "mode multiplier status fetch_count fetch_ms summary summary_tokens"),
     "memory_retrieval_ms",

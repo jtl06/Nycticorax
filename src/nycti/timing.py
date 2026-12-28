@@ -6,7 +6,7 @@ from typing import Mapping
 
 CONTEXT_PROFILE_TIMING_PARTS = tuple(f"ctx_{name}_ms" for name in (
     "discord recent reply links anchor msg_format member_write prepare tz mem_flag profile snapshot "
-    "watchlist chan_alias member_alias member_ids procedure related_auth embed mem_query related_mem "
+    "watchlist chan_alias member_alias member_ids procedure skills related_auth embed mem_query related_mem "
     "prepare_format prompt"
 ).split())
 

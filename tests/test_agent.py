@@ -86,7 +86,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_settings_and_proposals_do_not_become_preferences_or_procedures(self):
         agent, _ = build_application(self.runtime)
         self.addAsyncCleanup(agent.close)
-        for tool in ("market_watch", "profile_update"):
+        for tool in ("market_watch", "profile_update", "skill", "watch_page"):
             memory, procedures = Mock(), Mock()
             reply = AgentReply("Confirmed", {}, StopReason.FINAL_TEXT, "success", successful_tools=frozenset({tool}))
             agent.after_delivery(self.request, reply, complete=True, memory=memory, procedures=procedures)
@@ -330,6 +330,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await registry.close()
         self.assertIn("Saved your watchlist: AMD.", message.reply.await_args.args[0])
+        self.assertEqual(["Undo"], [b.label for b in message.reply.await_args.kwargs["view"].children])
         # A single in-memory SQLite connection cannot run the writer and this check concurrently.
         await agent.close()
         async with self.database.session() as session:

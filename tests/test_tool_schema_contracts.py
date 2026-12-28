@@ -28,6 +28,8 @@ class ToolSchemaContractTests(unittest.TestCase):
             "earnings_card": {"symbol": "AAA", "period": "Q3 FY2026", "basis": "Adjusted",
                               "release_url": "https://example.invalid/report"},
             "market_watch": {"kind": "price", "comparison": "below", "target": "120", "symbol": "AAA"},
+            "watch_page": {"url": "https://example.org/releases", "event": "results published"},
+            "skill": {"name": "earnings brief", "action": "load"},
             "quote": {"symbols": ["NVDA"]},
             "web": {"queries": ["company earnings"]},
             "price_hist": {"symbols": ["NVDA"]},
@@ -79,6 +81,10 @@ class ToolSchemaContractTests(unittest.TestCase):
             ("reminder", '{"message":"check","remind_at":false}'),
             ("reminder", 'prefix {"message":"call","remind_at":"2026-03-22"}'),
             ("report_issue", '{"reason":"wrong","source_message_id":"42"}'),
+            ("skill", '{"name":"weekly","action":"save","steps":[]}'),
+            ("skill", '{"name":"weekly","action":"forget","user_id":2}'),
+            ("watch_page", '{"url":"https://example.org","event":"results","hours":25}'),
+            ("watch_page", '{"url":"https://example.org","event":"results","channel_id":2}'),
         ):
             with self.subTest(name=name, arguments=arguments):
                 self.assertIsNone(TOOL_SPECS[name].parse_arguments(arguments))

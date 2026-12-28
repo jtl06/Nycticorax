@@ -232,6 +232,21 @@ class ReplyControlsTests(unittest.IsolatedAsyncioTestCase):
         self.bot.agent.respond.return_value = SimpleNamespace(text="Verified report.", sources=("https://example.org",))
         self.assertEqual("Verified report.", await _dispatch(self.bot, self.interaction, "why"))
 
+    async def test_retry_preserves_live_corrections_but_will_not_replay_a_changed_message(self):
+        self.metrics.update(agent_final_status="failed", _request_update_ids="10,11")
+        messages = {
+            n: SimpleNamespace(author=self.interaction.user, content=text, edited_at=None)
+            for n, text in [(3, "original"), (10, "<@6> include overseas"), (11, "only this week")]
+        }
+        self.interaction.channel.fetch_message.side_effect = messages.__getitem__
+        await _dispatch(self.bot, self.interaction, "retry")
+        request = self.bot.agent.respond.await_args.args[0]
+        self.assertEqual("original\nRequester update: include overseas\nRequester update: only this week", request.prompt)
+        self.bot._reply_cooldowns.clear()
+        messages[10].edited_at = datetime.now(timezone.utc)
+        self.assertIn("changed", await _dispatch(self.bot, self.interaction, "retry"))
+        self.bot.agent.respond.assert_awaited_once()
+
     async def test_expand_is_private_uses_only_public_answer_and_never_writes(self):
         self.interaction.user.id = 99
         self.snapshot.reply_text = "The build is faster because the compiler is reusing earlier work."

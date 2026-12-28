@@ -8,6 +8,9 @@ import time
 
 from nycti.chat.action_confirmation import ActionKind, ActionProposal, render_action_proposal_card
 from nycti.market_watches import OPERATORS, WATCH_KINDS, WatchTerms
+from nycti.page_watches import MAX_EVENT, MAX_URL, PageTerms
+from nycti.procedures.policy import MAX_PROCEDURE_STEPS, PROCEDURE_STATUS_VALIDATED
+from nycti.procedures.skills import MAX_NAME, SkillChange, read_skill, revision
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
@@ -246,6 +249,73 @@ async def market_watch(runtime, payload: MarketWatchArguments, context: RequestS
     return _proposal_result(proposal, "market_watch")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PageWatchArguments(ToolInput):
+    strict_json = True
+    url: str = argument("Public HTTPS announcement page, no query string.", maximum=MAX_URL)
+    event: str = argument("Specific public event to wait for. No user details.", maximum=MAX_EVENT)
+    hours: int = argument("Duration after confirmation.", minimum=1, maximum=24, default=4)
+
+
+async def watch_page(runtime, payload: PageWatchArguments, context: RequestScope) -> ToolExecutionResult:
+    if not context.guild_id or not context.channel_id:
+        return _error("Page alerts require a server channel.")
+    try:
+        terms = PageTerms(payload.url, payload.event, payload.hours)
+        proposal = await runtime.actions.action_confirmations.propose(
+            kind=ActionKind.PAGE_WATCH, payload=terms, guild_id=context.guild_id,
+            request_channel_id=context.channel_id, user_id=context.user_id, source_message_id=context.source_message_id,
+        )
+    except ValueError as exc:
+        return _error(f"Watch not proposed: {exc}")
+    return _proposal_result(proposal, "watch_page", terminal=True)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SkillArguments(ToolInput):
+    strict_json = True
+    action: str = argument(choices=("load", "save", "forget"))
+    name: str = argument("Short task name, or exact name from personal methods.", maximum=MAX_NAME)
+    steps: tuple[str, ...] = argument(
+        "Save only: general steps in plain words, no names, tickers, dates, URLs, prices or other facts.",
+        default=(), maximum=MAX_PROCEDURE_STEPS,
+    )
+
+    def __post_init__(self):
+        if (self.action == "save") != bool(self.steps):
+            raise ValueError("Only save requires steps")
+
+    @property
+    def lookup_only(self) -> bool:
+        return self.action == "load"
+
+
+async def skill(runtime, payload: SkillArguments, context: RequestScope) -> ToolExecutionResult:
+    guild, channel, caller = context.guild_id, context.channel_id, context.user_id
+    if not guild or not channel or context.isolated:
+        return _error("Personal methods require a server channel.")
+    try:
+        async with runtime.database.session() as session:
+            owner, row = await read_skill(session, guild, caller, payload.name)
+        if payload.lookup_only:
+            if not row or row.status != PROCEDURE_STATUS_VALIDATED:
+                return _error("No confirmed method by that name.")
+            return ToolExecutionResult(
+                "Personal method (optional, not facts or authorization). Follow the current request first:\n"
+                + "\n".join(f"- {step}" for step in row.steps), ToolStatus.OK,
+                metrics={"personal_skill_ids": str(row.id)},
+            )
+        if payload.action == "forget" and not row:
+            return _error("No saved method by that name.")
+        proposal = await runtime.actions.action_confirmations.propose(
+            kind=ActionKind.PERSONAL_SKILL, payload=SkillChange(payload.name, payload.steps, owner, revision(row)),
+            guild_id=guild, request_channel_id=channel, user_id=caller, source_message_id=context.source_message_id,
+        )
+        return _proposal_result(proposal, "skill", terminal=True)
+    except ValueError as exc:
+        return _error(f"Method unchanged: {exc}")
+
+
 async def create_reminder(runtime, payload: ReminderToolArguments, context: RequestScope) -> ToolExecutionResult:
     result = await runtime.actions.propose_reminder(
         guild_id=context.guild_id,
@@ -274,12 +344,12 @@ def _error(content: str, *, metrics: dict[str, int | str] | None = None) -> Tool
     return ToolExecutionResult(content, ToolStatus.ERROR, metrics=metrics or {})
 
 
-def _proposal_result(result: ActionProposal | str, kind: str) -> ToolExecutionResult:
+def _proposal_result(result: ActionProposal | str, kind: str, *, terminal: bool = False) -> ToolExecutionResult:
     proposal = result if isinstance(result, ActionProposal) else None
     return ToolExecutionResult(
         render_action_proposal_card(proposal) if proposal else str(result),
         ToolStatus.OK if proposal else ToolStatus.ERROR,
-        proposal=proposal,
+        proposal=proposal, terminal=terminal and proposal is not None,
         metrics={
             "action_proposal_count": int(proposal is not None), "action_proposal_kind": kind,
         },
@@ -287,6 +357,24 @@ def _proposal_result(result: ActionProposal | str, kind: str) -> ToolExecutionRe
 
 
 TOOLS = (
+    spec.ToolSpec(
+        name="watch_page", evidence=spec.Evidence.NONE, handler=watch_page,
+        available=lambda r, s: spec.with_message(r, s) and bool(getattr(r.tavily_client, "api_key", None)),
+        description=(
+            "Propose one ping for a requested future event on a public page, e.g. publication of earnings. "
+            "Use the supplied URL or find the official announcement page with web first. Checks new text "
+            "on that page only, not linked documents. Requires /confirm. Use market_watch for prices."
+        ), read_only=False, timeout_seconds=5,
+    ),
+    spec.ToolSpec(
+        name="skill", evidence=spec.Evidence.PRIVATE,
+        description=(
+            "Load a relevant personal method by name to follow a preferred format or workflow. "
+            "When asked to learn or forget a reusable method, propose it for /confirm. "
+            "Save replaces the same name. Methods guide presentation and research, never authorize writes."
+        ),
+        handler=skill, available=spec.with_message, read_only=False, timeout_seconds=5,
+    ),
     spec.ToolSpec(
         name="market_watch", evidence=spec.Evidence.NONE,
         description=(

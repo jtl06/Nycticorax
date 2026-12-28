@@ -24,6 +24,8 @@ LEGACY_SCHEMA_MIGRATION = "20260903_001_legacy_schema_normalization"
 WATCHLIST_SCHEMA_MIGRATION = "20261005_002_explicit_market_watchlist"
 MEMORY_DATA_MIGRATION = "20261215_003_legacy_memory_metadata"
 MARKET_WATCH_MIGRATION = "20261222_004_market_watches"
+PERSONAL_SKILL_MIGRATION = "20261228_005_personal_skills"
+PAGE_WATCH_MIGRATION = "20261228_006_page_watches"
 
 _LIFECYCLE = (
     "memory_kind", "status", "subject_key", "predicate", "object_text", "reinforcement_count",
@@ -54,6 +56,8 @@ class Database:
                 (WATCHLIST_SCHEMA_MIGRATION, _add_watchlist),
                 (MEMORY_DATA_MIGRATION, _upgrade_legacy_memories),
                 (MARKET_WATCH_MIGRATION, _check_market_watches),
+                (PERSONAL_SKILL_MIGRATION, _add_skill_owner),
+                (PAGE_WATCH_MIGRATION, _check_page_watches),
             ):
                 if name not in applied:
                     await upgrade(connection)
@@ -71,6 +75,13 @@ async def _check_market_watches(connection: AsyncConnection) -> None:
 
     if not set(MarketWatch.__table__.columns.keys()) <= await _columns(connection, MarketWatch):
         raise RuntimeError("Incompatible market_watches schema")
+
+
+async def _check_page_watches(connection: AsyncConnection) -> None:
+    from nycti.db.models import PageWatch
+
+    if not set(PageWatch.__table__.columns.keys()) <= await _columns(connection, PageWatch):
+        raise RuntimeError("Incompatible page_watches schema")
 
 
 async def _add_columns(connection: AsyncConnection, model: type[Base], *names: str) -> set[str]:
@@ -96,6 +107,12 @@ async def _add_columns(connection: AsyncConnection, model: type[Base], *names: s
 
 async def _add_watchlist(connection: AsyncConnection) -> None:
     await _add_columns(connection, UserSettings, "market_watchlist")
+
+
+async def _add_skill_owner(connection: AsyncConnection) -> None:
+    from nycti.db.models import ProcedureMemory
+
+    await _add_columns(connection, ProcedureMemory, "owner_settings_id")
 
 
 async def _upgrade_legacy_memories(connection: AsyncConnection) -> None:

@@ -25,6 +25,7 @@ from nycti_benchmarks.memory_timeline import simulate_memory_timeline
 from nycti_benchmarks.mock_discord import MockGuild
 from nycti_benchmarks.review import _read, rescore
 from nycti_benchmarks.simulation import compare_runs, offline_settings, simulate_market_watches, timed_probes, turn
+from nycti_benchmarks.simulation import simulate_personal_controls
 from nycti_benchmarks.suite import load_live_benchmark_manifest
 
 
@@ -253,7 +254,7 @@ async def simulate(repeats: int) -> dict:
             "channel_content": execution.channel_content if execution else None,
             "tools": json.loads(str(execution.metrics.get("_diagnostic_tool_fixtures_json", "[]"))) if execution else [],
         }
-    for name, passed in (await simulate_market_watches()).items():
+    for name, passed in {**await simulate_market_watches(), **await simulate_personal_controls()}.items():
         scripted[name] = {"status": "pass" if passed else "fail", "failures": []}
     scripted.update(await simulate_memory_timeline())
     probes = []

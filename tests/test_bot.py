@@ -476,7 +476,10 @@ class BotUtilitiesTests(unittest.TestCase):
                 pending = asyncio.create_task(NyctiBot.on_message(bot, first))
                 await asyncio.wait_for(started.wait(), 1)
                 await asyncio.wait_for(NyctiBot.on_message(bot, second), 1)
-                self.assertIn("already have", second.reply.await_args.args[0])
+                second.reply.assert_not_awaited()  # Same caller can steer during context assembly.
+                attachment = _pipeline_message(id=46, attachments=[object()], reply=AsyncMock())
+                await NyctiBot.on_message(bot, attachment)
+                self.assertIn("already have", attachment.reply.await_args.args[0])
                 self.assertTrue(registry.cancel((55, 7)))
                 await asyncio.wait_for(pending, 1)
                 first.reply.assert_awaited_once_with("Cancelled your active request.", mention_author=False)

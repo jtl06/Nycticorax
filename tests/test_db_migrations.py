@@ -12,6 +12,7 @@ from nycti.db.models import ResponseDiagnosticMessageRecord as Message
 from nycti.db.models import ResponseDiagnosticSnapshotRecord as Snapshot
 from nycti.db.session import (
     Database, LEGACY_SCHEMA_MIGRATION, MARKET_WATCH_MIGRATION, MEMORY_DATA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION,
+    PAGE_WATCH_MIGRATION, PERSONAL_SKILL_MIGRATION,
 )
 
 
@@ -55,8 +56,21 @@ class MigrationTests(unittest.IsolatedAsyncioTestCase):
         await db.init_models()
         async with db.engine.connect() as conn:
             self.assertEqual(("fact", None), (await conn.exec_driver_sql("SELECT memory_kind, updated_at FROM memories")).one())
-            self.assertEqual([LEGACY_SCHEMA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION, MEMORY_DATA_MIGRATION, MARKET_WATCH_MIGRATION],
+            self.assertEqual([LEGACY_SCHEMA_MIGRATION, WATCHLIST_SCHEMA_MIGRATION, MEMORY_DATA_MIGRATION,
+                              MARKET_WATCH_MIGRATION, PERSONAL_SKILL_MIGRATION, PAGE_WATCH_MIGRATION],
                              list((await conn.exec_driver_sql("SELECT name FROM schema_migrations ORDER BY rowid")).scalars()))
+
+    async def test_existing_methods_remain_shared_after_upgrade_and_restart(self):
+        db = self.database()
+        async with db.engine.begin() as conn:
+            await conn.exec_driver_sql("CREATE TABLE procedure_memories (id INTEGER PRIMARY KEY, status TEXT)")
+            await conn.exec_driver_sql("INSERT INTO procedure_memories VALUES (1, 'validated')")
+        await db.init_models()
+        await db.init_models()
+        async with db.engine.connect() as conn:
+            row = (await conn.exec_driver_sql("SELECT status, owner_settings_id FROM procedure_memories")).one()
+            self.assertEqual(("validated", None), tuple(row))
+            self.assertEqual(0, (await conn.exec_driver_sql("SELECT count(*) FROM page_watches")).scalar())
 
     async def test_file_rollback_leaves_legacy_database_retryable(self):
         folder = tempfile.TemporaryDirectory()

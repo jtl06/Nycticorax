@@ -38,6 +38,7 @@ from nycti.procedures.policy import (
 LOGGER = logging.getLogger(__name__)
 
 MAX_RETRIEVAL_CANDIDATES = 64
+_SHARED = select(ProcedureMemory).where(ProcedureMemory.owner_settings_id.is_(None))
 PROCEDURE_BLOCK_MAX_CHARS = 900
 PROCEDURE_CACHE_TTL_SECONDS = 60.0
 _EXTRACTION_SYSTEM_PROMPT = (
@@ -107,7 +108,7 @@ class ProcedureMemoryService:
         row: ProcedureMemory | None = None
         if ids := parse_procedure_ids(procedure_ids):
             selected = await session.scalars(
-                select(ProcedureMemory).where(ProcedureMemory.guild_id == guild_id, ProcedureMemory.id.in_(ids))
+                _SHARED.where(ProcedureMemory.guild_id == guild_id, ProcedureMemory.id.in_(ids))
             )
             row = selected_reinforcement_target(selected.all(), tools)
         if row is not None:
@@ -138,7 +139,7 @@ class ProcedureMemoryService:
         key = task_key(candidate)
         # Preserve legacy/retired rows with the same unique key instead of reinserting them.
         duplicate = await session.scalar(
-            select(ProcedureMemory).where(ProcedureMemory.guild_id == guild_id, ProcedureMemory.task_key == key)
+            _SHARED.where(ProcedureMemory.guild_id == guild_id, ProcedureMemory.task_key == key)
         ) or closest_duplicate(await _recent_rows(session, guild_id, LEARNABLE_STATUSES), candidate)
         if duplicate is not None:
             self.reinforce(duplicate)
@@ -168,7 +169,7 @@ class ProcedureMemoryService:
         ids = parse_procedure_ids(procedure_ids)
         if not ids:
             return 0
-        rows = (await session.scalars(select(ProcedureMemory).where(ProcedureMemory.id.in_(ids)))).all()
+        rows = (await session.scalars(_SHARED.where(ProcedureMemory.id.in_(ids)))).all()
         now = datetime.now(timezone.utc)
         for row in rows:
             row.failure_count = max(int(row.failure_count or 0), 0) + 1
@@ -191,22 +192,23 @@ class ProcedureMemoryService:
                 self._active_cache.clear()
         return changed
 
-    async def prune(self, session: AsyncSession, *, now: datetime) -> int:
-        result = await session.execute(
-            delete(ProcedureMemory).where(
-                (
-                    (ProcedureMemory.status == PROCEDURE_STATUS_CANDIDATE)
-                    & (ProcedureMemory.updated_at < now - CANDIDATE_RETENTION)
-                )
-                | (
-                    (ProcedureMemory.status == PROCEDURE_STATUS_RETIRED)
-                    & (ProcedureMemory.updated_at < now - RETIRED_RETENTION)
-                )
-            )
+    @staticmethod
+    async def prune_inactive(session: AsyncSession, *, now: datetime, personal_only: bool) -> int:
+        stmt = delete(ProcedureMemory).where(
+            ((ProcedureMemory.status == PROCEDURE_STATUS_CANDIDATE)
+             & (ProcedureMemory.updated_at < now - CANDIDATE_RETENTION))
+            | ((ProcedureMemory.status == PROCEDURE_STATUS_RETIRED)
+               & (ProcedureMemory.updated_at < now - RETIRED_RETENTION))
         )
-        changed = int(getattr(result, "rowcount", 0) or 0)
+        if personal_only:
+            stmt = stmt.where(ProcedureMemory.owner_settings_id.is_not(None))
+        result = await session.execute(stmt)
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def prune(self, session: AsyncSession, *, now: datetime) -> int:
+        changed = await self.prune_inactive(session, now=now, personal_only=False)
         validated = await session.scalars(
-            select(ProcedureMemory)
+            _SHARED
             .where(ProcedureMemory.status == PROCEDURE_STATUS_VALIDATED)
             .order_by(ProcedureMemory.guild_id, desc(ProcedureMemory.updated_at))
         )
@@ -241,7 +243,7 @@ class ProcedureMemoryService:
 
 async def _recent_rows(session: AsyncSession, guild_id: int, statuses: tuple[str, ...]) -> Sequence[ProcedureMemory]:
     rows = await session.scalars(
-        select(ProcedureMemory)
+        _SHARED
         .where(ProcedureMemory.guild_id == guild_id, ProcedureMemory.status.in_(statuses))
         .order_by(desc(ProcedureMemory.updated_at))
         .limit(MAX_RETRIEVAL_CANDIDATES)

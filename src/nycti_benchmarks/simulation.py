@@ -11,6 +11,14 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from nycti.agent import AgentRequest
+from nycti.chat.tool_io import WriteReceipts
+from nycti.discord.reply_controls import reply_actions, reply_view
+from nycti.page_watches import poll_page_watches
+from nycti.request_control import RequestUpdates
+from nycti.runtime import Runtime, build_application
+from nycti.tavily.models import TavilyExtractResponse, TavilyExtractResult
+
 from nycti.chat.action_confirmation import ActionConfirmationError, ActionConfirmationStore
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
@@ -250,7 +258,7 @@ async def simulate_market_watches() -> dict[str, bool]:
             if proposal is None:
                 return {"mock-watch-proposal": False}
             if kind == "price":
-                checks["mock-before-confirm"] = "No active" in await personal_watches(guild.db, **who, now=NOW)
+                checks["mock-before-confirm"] = not await personal_watches(guild.db, **who, now=NOW)
                 try:
                     await actions.confirm_action(proposal.proposal_id, guild_id=11, channel_id=22, user_id=4)
                 except ActionConfirmationError as exc:
@@ -276,6 +284,118 @@ async def simulate_market_watches() -> dict[str, bool]:
         checks["mock-prediction-resolve"] = "<@2>  +1" in scores and "<@3>  -1" in scores
         checks["mock-no-double-ping"] = channel.send.await_count == 3
         checks["mock-channel-privacy"] = "No scored" in await leaderboard(guild.db, guild_id=11, channel_id=23)
+        return checks
+
+
+async def simulate_personal_controls() -> dict[str, bool]:
+    """The production agent, two members, disposable settings and scripted, non-billable decisions."""
+    async with MockGuild() as guild:
+        permissions = SimpleNamespace(view_channel=True, send_messages=True)
+        server = SimpleNamespace(id=11, me=object(), get_member=lambda uid: SimpleNamespace(id=uid))
+        channel = SimpleNamespace(guild=server, permissions_for=lambda _: permissions, send=AsyncMock())
+        settings = offline_settings()
+        llm: Any = SimpleNamespace(complete_chat_turn=AsyncMock(), complete_chat=AsyncMock(), fallback_client=None)
+        bot: Any = SimpleNamespace(get_channel=lambda cid: channel if cid == 22 else None, user=SimpleNamespace(id=9),
+                                   settings=settings, database=guild.db, llm_client=llm, emoji_prompt=None)
+        agent, services = build_application(Runtime(settings, guild.db, llm), discord_client=bot)
+        agent.orchestrator.telemetry_writer = None  # Single in-memory connection.
+        async with guild.db.session_factory.begin() as session:
+            for user in (1, 2):
+                session.add(UserSettings(user_id=user, memory_enabled=True, market_watchlist=["AAA"]))
+        actions = services.actions
+        actions.action_confirmations = ActionConfirmationStore(now=lambda: NOW)
+        who = dict(guild_id=11, channel_id=22, user_id=1)
+        caller = AgentRequest(prompt="Add ABC", source_message_id=33, user_name="Tester",
+                              user_global_name="Example", updates=RequestUpdates(33),
+                              guild_id=11, channel_id=22, user_id=1)
+        registry = ActiveRequestRegistry()
+        checks: dict[str, bool] = {}
+
+        async def edit(**options):
+            if llm.complete_chat_turn.await_count == 1:
+                checks["mock-steer-scope"] = (not registry.steer((22, 2), 34, "wrong caller")
+                                              and registry.steer((22, 1), 35, "actually add XYZ instead"))
+                symbol = "ABC"
+            else:
+                symbol = "XYZ" if "actually add XYZ" in str(options["messages"][-1]) else "BAD"
+            return turn(options["feature"], "", [LLMToolCall("change", "watchlist", json.dumps(
+                {"action": "add", "symbols": [symbol], "finish": True}))])
+
+        llm.complete_chat_turn.side_effect = edit
+        reply = await registry.run((22, 1), agent.respond(caller), updates=caller.updates)
+        checks["mock-steer-before-write"] = (
+            await guild.watchlist(1) == ("AAA", "XYZ") and await guild.watchlist(2) == ("AAA",)
+            and len(reply.receipts) == 1 and len(reply.usage) == 2
+        )
+        view = reply_view(reply_actions(reply), undo=caller.writes.undo)
+        if view:
+            button: Any = next(b for b in view.children if getattr(b, "label", "") == "Undo")
+            click = SimpleNamespace(client=bot, guild_id=11, channel_id=22, user=SimpleNamespace(id=2, bot=False),
+                                    message=SimpleNamespace(id=99, author=bot.user),
+                                    response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()))
+            await button.callback(click)
+            checks["mock-undo-deny-member"] = await guild.watchlist(1) == ("AAA", "XYZ")
+            click.user.id = 1
+            await button.callback(click)
+            checks["mock-undo-watchlist"] = (await guild.watchlist(1) == ("AAA",)
+                                             and click.followup.send.await_args.kwargs["ephemeral"])
+        else:
+            checks["mock-undo-button"] = False
+
+        name, step = "earnings brief", "Compare actuals against consensus and separate guidance."
+        learn = LLMToolCall("teach", "skill", json.dumps({"action": "save", "name": name, "steps": [step]}))
+        llm.complete_chat_turn.side_effect = [turn("chat_reply", "", [learn])]
+        taught = await agent.respond(replace(caller, prompt="Remember this earnings format", updates=None,
+                                            writes=WriteReceipts()))
+        proposal_id = taught.text.partition("Proposal: `")[2].split("`")[0]
+        if not proposal_id:
+            return {**checks, "mock-skill-confirmation": False}
+        checks["mock-skill-preview"] = (step in taught.text and "Nothing has been executed" in taught.text
+                                         and len(taught.usage) == 1)
+        await actions.confirm_action(proposal_id, **who)
+        llm.complete_chat_turn.reset_mock()
+        load = LLMToolCall("use", "skill", json.dumps({"action": "load", "name": name}))
+        llm.complete_chat_turn.side_effect = [turn("chat_reply", "", [load]), turn("chat_reply", "Brief.", []),
+                                              turn("chat_reply", "", [load]), turn("chat_reply", "No method.", [])]
+        for user in (1, 2):
+            await agent.respond(replace(caller, user_id=user, prompt="latest results?", updates=None,
+                                        writes=WriteReceipts()))
+            first, second = llm.complete_chat_turn.await_args_list[-2:]
+            initial = str(first.kwargs["messages"][1])
+            loaded = str([m["content"] for m in second.kwargs["messages"] if m["role"] == "tool"])
+            checks[f"mock-skill-user-{user}"] = ((name in initial) == (user == 1) and step not in initial
+                                                 and (step in loaded) == (user == 1))
+
+        url = "https://ir.example.org/news"
+        extract = AsyncMock()
+        tavily = SimpleNamespace(api_key="offline", extract=extract)
+        actions.tavily = tavily
+        runtime: Any = SimpleNamespace(bot=bot, actions=actions, tavily_client=tavily)
+        proposal = (await TOOL_SPECS["watch_page"].invoke(runtime, json.dumps({
+            "url": url, "event": "New guidance published", "hours": 1,
+        }), caller.scope())).proposal
+        if not proposal:
+            return {**checks, "mock-page-proposal": False}
+        checks["mock-no-early-poll"] = not extract.await_count
+
+        def page(text):
+            extract.return_value = TavilyExtractResponse(url, [TavilyExtractResult(url, text)])
+
+        page("News and updates\nPrior results")
+        await actions.confirm_action(proposal.proposal_id, **who)
+        page("Prior results\nNews and   updates")
+        await poll_page_watches(actions, guild_id=11, now=NOW + timedelta(minutes=5))
+        checks["mock-quiet-page"] = (extract.await_count == 2 and not llm.complete_chat.await_count
+                                    and not channel.send.await_count)
+        llm.complete_chat.return_value = LLMResult('{"match":1}', LLMUsage(
+            "watch_page_match", "offline", 50, 5, 55, 0))
+        page("The company published its outlook today.\nPrior results")
+        await poll_page_watches(actions, guild_id=11, now=NOW + timedelta(minutes=10))
+        await poll_page_watches(actions, guild_id=11, now=NOW + timedelta(minutes=15))
+        sent = channel.send.await_args
+        checks["mock-page-once"] = bool(sent and "published its outlook" in sent.args[0] and url in sent.args[0]
+                                        and channel.send.await_count == llm.complete_chat.await_count == 1)
+        await agent.close()
         return checks
 
 

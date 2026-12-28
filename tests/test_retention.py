@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import delete, select
 
 from db_fakes import DatabaseCase
-from nycti.db.models import MarketWatch, Memory, MemorySnapshot, Reminder, SchemaMigration
+from nycti.db.models import MarketWatch, Memory, MemorySnapshot, ProcedureMemory, Reminder, SchemaMigration
 from nycti.db.session import MEMORY_DATA_MIGRATION
 from nycti.memory.retriever import MemoryRetriever
 from nycti.memory.service import MemoryService
@@ -46,6 +46,16 @@ class RetentionMaintenanceTests(DatabaseCase):
         async with self.sessions() as session:
             self.assertEqual({None, cutoff}, set(await session.scalars(select(Reminder.delivered_at))))
             self.assertEqual({"90", "200"}, set(await session.scalars(select(Memory.summary))))
+
+    async def test_inactive_skills_expire_even_without_background_learning(self):
+        async with self.sessions.begin() as db:
+            for key, owner, status, age in (("old", 1, "candidate", 46), ("new", 1, "candidate", 1),
+                                             ("active", 1, "validated", 365), ("shared", None, "candidate", 46)):
+                db.add(ProcedureMemory(guild_id=1, owner_settings_id=owner, task_key=key, task_pattern=key,
+                                       status=status, updated_at=NOW - timedelta(days=age)))
+        await self._run()
+        async with self.sessions() as db:
+            self.assertEqual({"new", "active", "shared"}, set(await db.scalars(select(ProcedureMemory.task_key))))
 
     async def test_old_alerts_expire_but_open_watches_and_prediction_scores_survive(self):
         async with self.sessions.begin() as db:
