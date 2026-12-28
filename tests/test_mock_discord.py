@@ -26,10 +26,34 @@ from nycti_benchmarks.scenarios import case_with_scenario_history
 from nycti_benchmarks.simulation import compare_runs
 from nycti_benchmarks.suite import evaluate_live_benchmark, load_live_benchmark_manifest, run_live_benchmark_suite
 from nycti.tavily.models import TavilyHTTPError
-from scripts.simulate_discord import scripted_checks
+from scripts.simulate_discord import RecordedDecisions, scripted_checks
 
 
 MANIFEST = load_live_benchmark_manifest(Path("benchmarks/mock_discord.json"))
+
+
+class ArchivedDecisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retired_quote_repair_never_attributes_a_later_search_to_an_earlier_answer(self):
+        def step(calls):
+            return {"feature": "chat_reply", "details": {"tool_calls": calls}, "prompt_tokens": 10}
+
+        row = {"case_id": "synthetic", "answer": "Later answer after a search.", "metrics": {
+            "agent_model_turn_count": 4, "quote_verification_correction_count": 1,
+            "_diagnostic_agent_steps_json": [step(1), step(0), step(1), step(0)],
+            "_diagnostic_tool_fixtures_json": [{"tool": "url_extract", "arguments": {}}, {"tool": "web", "arguments": {}}],
+            "_diagnostic_agent_messages_json": [{"role": "assistant", "content": "Original answer."}],
+        }}
+        model = RecordedDecisions([row])
+        first = await model.complete_chat_turn(feature="chat_reply")
+        second = await model.complete_chat_turn(feature="chat_reply")
+        self.assertEqual(["url_extract"], [c.name for c in first.tool_calls])
+        self.assertEqual("Original answer.", second.text)
+        self.assertEqual(["web"], model.retired_repairs["synthetic"]["removed_tools"])
+        with self.assertRaises(ValueError):
+            await model.complete_chat_turn(feature="chat_reply")
+        row["metrics"]["_diagnostic_agent_messages_json"].clear()
+        with self.assertRaises(ValueError):
+            RecordedDecisions([row])
 
 
 def case(name):
@@ -54,7 +78,7 @@ class ScriptedIncidentTests(unittest.TestCase):
     def test_scripted_scenarios_rescore_and_archive_the_exact_chart(self):
         request = case("ytd-1")
         batch = self.batch
-        self.assertEqual(38, len(batch.attempts))
+        self.assertEqual(41, len(batch.attempts))
         for attempt in batch.attempts:
             self.assertEqual("pass", attempt.status, (attempt.case.case_id, attempt.evaluation))
         execution = self.executions[request.case_id]
@@ -98,6 +122,15 @@ class ScriptedIncidentTests(unittest.TestCase):
         later = self.initial_request("mock-revise-3")
         self.assertIn("- Title: northwind\n- Likes rail trips", later)
         self.assertNotRegex(later, "Count of Pine|Southbound")
+
+    def test_clarification_uses_saved_title_not_literal_words_from_chat(self):
+        clarification = self.initial_request("mock-clarify-2")
+        self.assertIn("Which part do you want gone?", clarification)
+        self.assertIn("the gatekeeper bit etc", clarification)
+        self.assertEqual("Removed that from your profile.", self.executions["mock-clarify-2"].answer)
+        later = self.initial_request("mock-clarify-3")
+        self.assertIn("Prefers sleeper trains", later)
+        self.assertNotIn("North Gate", later)
 
     def test_public_chart_then_explicit_personal_scope_uses_actual_receipts(self):
         prompt = self.initial_request("mock-switch-3")

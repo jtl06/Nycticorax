@@ -17,7 +17,7 @@ from nycti.runtime import Runtime, build_application
 def fact(evidence, key, value, *, category="preference", **overrides):
     return dict(
         evidence=evidence, predicate=key, value=value, memory=value, category=category, confidence=0.95,
-        visibility="lore" if category == "lore" else "private",
+        visibility="lore" if category == "lore" else "private", tags=["server_convention"] if category == "lore" else [],
     ) | overrides
 
 
@@ -39,14 +39,14 @@ class MemoryConversationTests(DatabaseCase):
                 await self.memory.set_enabled(db, owner, True)
             await db.commit()
 
-    async def say(self, author, message, *facts, guild=10, recent="", correction=False):
+    async def say(self, author, message, *facts, guild=10, recent="", correction=False, public=True):
         self.model.return_value = LLMResult(
             json.dumps({"should_store": True, "contains_sensitive": False, "facts": facts}),
             LLMUsage("memory_extract", "local", 12, 8, 20, 0),
         )
         await self.writer.run(
             user_id=author, guild_id=guild, channel_id=20, source_message_id=100 + self.model.await_count,
-            current_message=message, recent_context=recent, correction_context=correction,
+            current_message=message, recent_context=recent, correction_context=correction, public_source=public,
         )
 
     async def ask(self, author, message, *, guild=10, recent="", mentions=()):
@@ -117,7 +117,7 @@ class MemoryConversationTests(DatabaseCase):
     async def test_timed_focus_stays_private_expires_and_cannot_be_clipped_into_a_permanent_fact(self):
         message = "I'm working on the Quartz release for the next 3 days."
         await self.say(1, message, fact(message, "release_focus", "Working on Quartz", category="project",
-                                      memory_kind="fact", visibility="guild_shared", ttl_days=30))
+                                      memory_kind="working", visibility="guild_shared", ttl_days=3))
         mine = await self.ask(1, "what next?")
         self.assertIn("temporary topic", mine.memory_snapshot_block)
         self.assertIn("expires=", mine.memory_snapshot_block)
@@ -139,30 +139,40 @@ class MemoryConversationTests(DatabaseCase):
 
     async def test_joke_label_survives_both_prompt_paths(self):
         message = "Our running joke is that the printer eats quarterly reports."
-        await self.say(1, message, fact(message, "printer_myth", "The printer eats quarterly reports", category="lore"))
+        await self.say(1, message, fact(message, "printer_myth", "The printer eats quarterly reports", category="lore", tags=["inside_joke"]))
         self.assertIn("inside joke, not a fact", (await self.ask(2, "hi")).memory_snapshot_block)
         self.assertIn("inside joke, not a fact", (await self.ask(2, "printer")).memories_block)
         elsewhere = await self.ask(2, "printer", guild=11)
         self.assertFalse(elsewhere.retrieved_memories)
         self.assertNotIn("printer", elsewhere.memory_snapshot_block)
 
-    async def test_style_requires_standing_author_evidence_even_on_feedback(self):
-        for message, evidence, key in (
-            ("lol nice essay", "lol nice essay", "response_length"),
-            ("lol nice essay", "lol nice essay", "reply_length"),
-            ("I loved that funny reply.", "I loved that funny reply.", "response_humor"),
-            ("I want a short answer.", "I want a short answer.", "response_length"),
-            ("Be funny this time.", "Be funny this time.", "response_humor"),
-            ("I prefer short answers for this question only.", "I prefer short answers", "response_length"),
-            ("MemberB said: I like technical explanations.", "I like technical explanations.", "response_technical_depth"),
-            ("I prefer short replies.", "I prefer short replies.", "response_humor"),
-            ("I prefer plain text.", "I like dry humor in answers.", "response_humor"),
+    async def test_style_cannot_borrow_clipped_or_other_speaker_evidence_even_on_feedback(self):
+        for message, evidence in (
+            ("I prefer short answers for this question only.", "I prefer short answers"),
+            ("MemberB said: I like technical explanations.", "I like technical explanations."),
+            ("I prefer plain text.", "I like dry humor in answers."),
         ):
-            with self.subTest(message):
-                await self.say(1, message, fact(evidence, key, "Unsubstantiated style"),
-                               recent="MemberB: I like dry humor in answers.", correction=True)
+            await self.say(1, message, fact(evidence, "response_length", "Unsubstantiated style"),
+                           recent="MemberB: I like dry humor in answers.", correction=True)
         async with self.sessions() as db:
             self.assertEqual(0, await db.scalar(select(func.count()).select_from(Memory)))
+
+    async def test_model_cannot_publish_private_channel_content_as_shared_data(self):
+        lore, setting = "We call releases daybreak.", "Include AMD."
+        await self.say(1, f"{lore} {setting}",
+                       fact(lore, "release_name", "Daybreak", category="lore"),
+                       fact(setting, "shared_market_report_ticker", "AMD", visibility="guild_shared",
+                            ticker_symbols=["AMD"]), public=False)
+        async with self.sessions() as db:
+            self.assertEqual(0, await db.scalar(select(func.count()).select_from(Memory)))
+
+    async def test_private_preference_in_another_language_uses_the_same_typed_operation(self):
+        text = "Respuestas breves, por favor."
+        await self.say(1, text, fact(text, "response_length", "Prefers brief answers"))
+        self.assertIn("Prefers brief answers", (await self.ask(1, "hola")).memory_snapshot_block)
+        removed = "Ya no."
+        await self.say(1, removed, fact(removed, "response_length", "", operation="retract"))
+        self.assertNotIn("Prefers brief answers", (await self.ask(1, "hola")).memory_snapshot_block)
 
     async def test_style_corrections_handle_explicit_time_limits_and_retraction(self):
         text = "For the next 3 days, keep your replies brief."
@@ -184,7 +194,7 @@ class MemoryConversationTests(DatabaseCase):
         length = "I prefer brief replies."
         humor = "For the next 3 days, keep your answers serious."
         await self.say(1, f"{length} {humor}",
-                       fact(length, "reply_length", "Prefers brief replies"),
+                       fact(length, "response_length", "Prefers brief replies"),
                        fact(humor, "response_humor", "Prefers serious answers", ttl_days=3))
         async with self.sessions() as db:
             rows = {row.predicate: row for row in await db.scalars(select(Memory))}
@@ -256,10 +266,16 @@ class MemoryConversationTests(DatabaseCase):
         current = await self.ask(1, "What's my editor?", recent="MemberB: What was it previously?")
         self.assertEqual(["Zed"], [m.summary for m in current.retrieved_memories])
         self.assertNotIn("Helix", current.memory_snapshot_block)
-        history = await self.ask(1, "What editor did I use before?")
-        self.assertIn("status=superseded", history.memories_block)
-        self.assertIn("Helix", history.memories_block)
-        self.assertNotIn("Helix", history.memory_snapshot_block)
+        query = "What editor did I use before?"
+        history = await self.ask(1, query)
+        self.assertNotIn("Helix", history.memories_block + history.memory_snapshot_block)
+        async with self.sessions() as db:
+            active = await self.memory.search_memories(db, requester_user_id=1, guild_id=10, query=query)
+            self.assertEqual(["Zed"], [row.summary for row in active])
+            past = await self.memory.search_memories(
+                db, requester_user_id=1, guild_id=10, query="editor", include_history=True,
+            )
+            self.assertIn(("Helix", "superseded"), [(r.summary, r.status) for r in past])
 
     async def test_two_embeddings_use_one_request_and_account_for_late_opt_out(self):
         self.memory.embedding_model = "vectors"
@@ -335,7 +351,7 @@ class MemoryConversationTests(DatabaseCase):
 
     async def test_no_writes_from_other_speakers_weak_claims_or_expiry_downgrades(self):
         message = "Remember my editor for the next 7 days."
-        await self.say(1, message, fact(message, "tool", "Editor without a TTL", memory_kind="fact"))
+        await self.say(1, message, fact(message, "tool", "Editor without a TTL", memory_kind="working"))
         await self.say(1, "Remember I prefer Vim for the next 7 days.",
                        fact("I prefer Vim", "editor", "Vim", memory_kind="fact"))
         message = "I prefer plain text."

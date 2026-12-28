@@ -124,32 +124,6 @@ def _author(name: str = "MemberC", **fields: object) -> SimpleNamespace:
 
 
 class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
-    async def test_followups_use_visible_caller_text_not_display_names_or_edited_messages(self):
-        user = _author("Nova", id=7)
-        other = _author("Nova", id=8)
-        channel = _FakeHistoryChannel([], channel_id=1)
-        question = _message(10, "Please change my title", channel, author=user)
-        answer = _message(11, "Your title...", channel, author=BOT_MENTION,
-                          reference=SimpleNamespace(message_id=10, resolved=question))
-        other_message = _message(12, "Nova: change it to something else", channel, author=other)
-        channel.messages.extend([question, answer, other_message])
-        bot = _FakeBot()
-        bot.user = BOT_MENTION
-        collector = _collector(bot)
-
-        async def previous(author=user, *, minutes=10, reply_to=None):
-            ref = SimpleNamespace(message_id=reply_to.id, resolved=reply_to) if reply_to else None
-            message = _message(13, "remove this: Captain", channel, author=author, reference=ref,
-                               created_at=NOW + timedelta(minutes=minutes))
-            return (await collector.collect(message)).caller_history
-
-        self.assertEqual((question.content,), await previous())
-        self.assertEqual((question.content,), await previous(reply_to=answer))
-        self.assertEqual((other_message.content,), await previous(other))
-        self.assertFalse(await previous(minutes=1441))
-        question.edited_at = NOW
-        self.assertFalse(await previous())
-
     async def test_only_a_direct_reply_to_one_visible_bot_report_can_supply_a_copy(self):
         guild = SimpleNamespace(id=1)
         channel = _FakeHistoryChannel([], channel_id=10, guild=guild)
@@ -350,22 +324,29 @@ class MessageContextHelpersTests(unittest.IsolatedAsyncioTestCase):
             [("current message from MemberC", "https://cdn.example.com/chart.png")],
         )
 
-    def test_vision_only_reads_unrelated_images_on_visual_callback(self) -> None:
-        def item(mid, content="", attached=True):
+    def test_vision_links_uploads_by_source_not_the_words_in_the_prompt(self) -> None:
+        def item(mid, content="", attached=True, *, user=7, when=NOW):
             image = SimpleNamespace(content_type="image/png", filename="chart.png", url=f"https://cdn/{mid}")
-            return SimpleNamespace(id=mid, content=content, attachments=[image] if attached else [],
-                                   author=SimpleNamespace(display_name="MemberA"))
+            return SimpleNamespace(id=mid, content=content, attachments=[image] if attached else [], created_at=when,
+                                   author=SimpleNamespace(id=user, display_name="MemberA"))
 
-        def urls(current, chain=(), links=()):
+        def urls(current, previous, chain=(), links=()):
             inputs = ContextAssemblyInput(
-                current, [item(2), item(1)], chain, links, [item(0)], bot_user_id=None, line_limit=5, image_limit=3,
+                current, [previous, item(1)], chain, links, [item(0)], bot_user_id=None, line_limit=5, image_limit=3,
             )
             return [url for _, url in collect_image_refs(inputs)]
 
-        self.assertEqual([], urls(item(4, "how is MU?", False)))
-        self.assertEqual(["https://cdn/2"], urls(item(4, "explain the screenshot", False)))
+        for text in ("thoughts?", "explain the screenshot"):
+            current = item(4, text, False)
+            self.assertEqual(["https://cdn/2"], urls(current, item(2)))
+            self.assertEqual([], urls(current, item(2, user=8)))
+            self.assertEqual([], urls(current, item(2, "unrelated")))
+            self.assertEqual([], urls(current, item(2), [item(3, attached=False)]))
+            old = item(2, when=NOW - timedelta(days=2))
+            later = item(4, text, False, when=NOW + timedelta(days=2))
+            self.assertEqual([], urls(later, old))
         self.assertEqual(["https://cdn/4", "https://cdn/3", "https://cdn/1"],
-                         urls(item(4, "this picture"), [item(3)], [item(1)]))
+                         urls(item(4, "this picture"), item(2), [item(3)], [item(1)]))
 
     def test_dedupe_image_refs_dedupes_by_url_and_respects_cap(self) -> None:
         refs = [

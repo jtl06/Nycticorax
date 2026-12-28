@@ -56,12 +56,6 @@ def distinct_emojis(content: str, limit: int) -> tuple[ObservedEmoji, ...]:
     return tuple({emoji.id: emoji for emoji in find_emojis(content)}.values())[:limit]
 
 
-def is_public_channel(channel: Any, default_role: Any) -> bool:
-    """Guild-wide emoji learning never reads channels hidden from @everyone or private threads."""
-    return bool(channel.permissions_for(default_role).view_channel
-                and not (callable(getattr(channel, "is_private", None)) and channel.is_private()))
-
-
 def use_count(usage: dict) -> int:
     # Counters written before reactions were tracked only have "messages".
     return usage.get("uses", usage.get("messages", 0))

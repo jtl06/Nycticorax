@@ -14,7 +14,6 @@ if TYPE_CHECKING:
     from nycti.llm.types import LLMResult, LLMUsage, TextModel
     from nycti.market_models import MarketResult
     from nycti.market_reports import MarketReceipt
-    from nycti.memory.profile import ProfileEdit
 
 
 class Evidence(Enum):
@@ -44,6 +43,12 @@ class ToolExecutionResult:
     proposal: ActionProposal | None = None
     fallback_reply: str = ""  # Optional user-facing copy; content is for the model only.
     market: dict[str, MarketResult] = field(default_factory=dict, repr=False)
+    input_rejected: bool = False
+
+    @classmethod
+    def invalid_arguments(cls, detail: str) -> ToolExecutionResult:
+        """Only for validation failures before any side effect or attempt to commit."""
+        return cls(detail, ToolStatus.ERROR, {"invalid_tool_arguments_count": 1}, input_rejected=True)
 
     @property
     def direct_reply(self) -> str:
@@ -121,7 +126,7 @@ class RequestScope:
     reply_report_symbols: tuple[str, ...] = ()
     isolated: IsolatedUserData | None = None
     as_of: datetime | None = None  # Trusted replay time; live tools use their actual observation time.
-    profile_edit: ProfileEdit | None = None
+    profile_before: str | None = field(default=None, repr=False)
     writes: WriteReceipts = field(default_factory=WriteReceipts, repr=False, compare=False)
     web_reads: dict[tuple, SearchRead] = field(default_factory=dict, repr=False, compare=False)
     # Actual provider excerpts only: never the model-supplied extract focus or search query.

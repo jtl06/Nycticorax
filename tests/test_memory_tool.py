@@ -19,6 +19,8 @@ class MemorySearchParsingTests(unittest.TestCase):
         self.assertIsNotNone(payload)
         assert payload is not None
         self.assertEqual("keyboard project", payload.query)
+        self.assertFalse(payload.include_history)
+        self.assertIsNone(MemorySearchToolArguments.parse('{"query":"old","include_history":"yes"}'))
         self.assertEqual((123, 456), payload.owner_user_ids)
         self.assertEqual(("private", "guild_shared", "lore"), payload.visibility_scopes)
 
@@ -62,7 +64,7 @@ class ModelCallableMemorySearchTests(unittest.IsolatedAsyncioTestCase):
         result = await memory_search(
             executor,
             MemorySearchToolArguments(
-                query="keyboard firmware",
+                query="keyboard firmware", include_history=True,
                 owner_user_ids=None,
                 visibility_scopes=("private", "guild_shared"),
             ),
@@ -75,6 +77,7 @@ class ModelCallableMemorySearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("historical (superseded); memory_id=2; owner_user_id=20; visibility=guild_shared", result.content)
         self.assertEqual(10, service.kwargs["requester_user_id"])
         self.assertEqual(99, service.kwargs["guild_id"])
+        self.assertIs(service.kwargs["include_history"], True)
         self.assertTrue(executor.database.committed)
 
     async def test_empty_visible_set_does_not_hint_at_hidden_memories(self) -> None:

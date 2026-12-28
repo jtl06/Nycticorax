@@ -23,9 +23,7 @@ class Conversation:
     chat_model: str
     messages: list[dict[str, object]]
     request_text: str
-    request_context_text: str = ""
     market_watchlist_symbols: tuple[str, ...] = ()
-    required_quote_symbols: tuple[str, ...] = ()
     depth_override: AnswerProfile | str | None = None
     request_started_at: float | None = None
     evidence_mode: EvidenceMode = EvidenceMode.INTERNAL
@@ -45,7 +43,6 @@ class ExecutionPlan:
                 available_tool_names=set(self.answer.eligible_tool_names), answer_profile=self.answer.profile,
                 promoted_tool_names=self.answer.promoted_tool_names,
                 market_watchlist_symbols=request.market_watchlist_symbols,
-                required_quote_symbols=request.required_quote_symbols,
             )
             messages.append({"role": "user", "content": guidance})
         return messages

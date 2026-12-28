@@ -6,9 +6,10 @@ from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 
+from nycti.discord.channel_access import is_public_channel
 from nycti.discord.emoji_pool import DAY, popularity
 from nycti.emoji_catalog import (
-    MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, is_public_channel, parse_emoji, trim_oldest,
+    MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, parse_emoji, trim_oldest,
     use_count,
 )
 from nycti.emoji_learning import MAX_USES_PER_EMOJI, emoji_use_key, learning_enabled

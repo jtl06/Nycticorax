@@ -28,7 +28,7 @@ class DiagnosticRequest:
 
 
 def is_plsfix_request(prompt: str) -> bool:
-    return bool(re.match(r"^plsfix\b", prompt.strip(), re.IGNORECASE))
+    return prompt.partition(":")[0].strip().casefold() == "plsfix"
 
 
 def redact_diagnostic_secrets(text: str) -> str:

@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -779,6 +779,24 @@
       "discord":{"requester":"Kite"},"prompt":"what title did we settle on?",
       "checks":{"answer_regex":["northwind"],"forbidden_answer_regex":["Count of Pine|southbound|rail trips"],
         "max_tool_calls":0,"max_answer_chars":100}
+    },
+    {
+      "id":"mock-clarify-1","mode":"fixtures","scenario_id":"clarify","scenario_turn":1,"scenario_minute":0,
+      "discord":{"requester":"Moss","recent_messages":[{"author":"Nycti","content":"I have a title and a travel preference in your profile.","minutes_ago":1}]},
+      "context":{"personal_profile":"- Title: Keeper of the North Gate\n- Prefers sleeper trains"},
+      "prompt":"can you drop one of those?",
+      "checks":{"max_tool_calls":0,"forbidden_tools":["profile_update"],"max_answer_chars":180}
+    },
+    {
+      "id":"mock-clarify-2","mode":"fixtures","scenario_id":"clarify","scenario_turn":2,"scenario_minute":1,
+      "scenario_reply_turn":1,"discord":{"requester":"Moss"},"prompt":"the gatekeeper bit etc",
+      "checks":{"required_tools":["profile_update"],"metric_equals":{"profile_update_action":"remove"},
+        "forbidden_answer_regex":["Keeper of|sleeper trains|unchanged"],"max_tool_calls":1}
+    },
+    {
+      "id":"mock-clarify-3","mode":"fixtures","scenario_id":"clarify","scenario_turn":3,"scenario_minute":2880,
+      "discord":{"requester":"Moss"},"prompt":"what's still in my profile?",
+      "checks":{"answer_regex":["sleeper trains"],"forbidden_answer_regex":["North Gate|gatekeeper"],"max_tool_calls":0}
     }
   ]
 }

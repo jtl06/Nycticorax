@@ -7,7 +7,7 @@ from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import RequestScope, ToolExecutionResult, ToolStatus
 from nycti.memory.lifecycle import recall_labels
-from nycti.memory.profile import MAX_PROFILE_CHARS
+from nycti.memory.profile import MAX_PROFILE_CHARS, patch_profile
 
 MAX_MEMORY_TOOL_RESULTS = 12
 MAX_MEMORY_SUMMARY_CHARS = 600
@@ -19,6 +19,7 @@ MEMORY_SCOPES = ("private", "guild_shared", "lore")
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MemorySearchToolArguments(ToolInput):
     query: str = argument("A focused semantic and lexical memory query.")
+    include_history: bool = argument("Include superseded facts for questions about the past.", default=False)
     owner_user_ids: tuple[int, ...] | None = argument(
         "Optional Discord user IDs to narrow owners, or null for all visible owners.",
         maximum=MAX_MEMORY_OWNERS, default=None,
@@ -71,6 +72,7 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
                 query=query,
                 owner_user_ids=owner_user_ids,
                 visibility_scopes=visibility_scopes,
+                include_history=payload.include_history,
                 query_embedding=getattr(embedding_result, "embedding", None),
                 now=context.as_of,
             )
@@ -118,7 +120,7 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
 class ProfileUpdateArguments(ToolInput):
     action: str = argument(choices=("add", "remove", "replace"))
     old_text: str = argument("First exact unique phrase in the profile; null to add.", maximum=MAX_PROFILE_CHARS, default="")
-    new_text: str = argument("Caller's wording or the part of old_text to keep; null to remove.", maximum=MAX_PROFILE_CHARS, default="")
+    new_text: str = argument("New or revised profile text; null to remove.", maximum=MAX_PROFILE_CHARS, default="")
     also_remove: tuple[str, ...] = argument(
         "For multiple removals only: all remaining exact phrases.", maximum=7, default=(),
     )
@@ -141,14 +143,21 @@ async def update_profile(runtime, payload: ProfileUpdateArguments, context: Requ
         message = "Profile unchanged. " + reason
         return ToolExecutionResult(message, ToolStatus.ERROR, receipt=message, terminal=True)
 
-    edit = context.profile_edit
-    if edit is None:
-        return unchanged("I couldn't verify the profile for this request.")
+    before = context.profile_before
+    if before is None:
+        return unchanged("Enable memory first with /memory enable:true.")
+    try:
+        updated = patch_profile(
+            before, action=payload.action, old=payload.old_text, new=payload.new_text, also_remove=payload.also_remove,
+        )
+    except ValueError as exc:
+        rejected = ToolExecutionResult.invalid_arguments(str(exc))
+        rejected.fallback_reply = "Profile unchanged. " + str(exc)
+        return rejected
     async with runtime.database.session() as session:
         try:
-            updated = edit.apply(payload.action, payload.old_text, payload.new_text, payload.also_remove)
             accepted = await runtime.memory_service.apply_personal_profile_update(
-                session, user_id=context.user_id, profile_md=updated, expected_profile=edit.before,
+                session, user_id=context.user_id, profile_md=updated, expected_profile=before,
                 allow_empty=payload.action == "remove",
             )
         except ValueError as exc:
@@ -168,8 +177,8 @@ TOOLS = (
     spec.ToolSpec(
         name=spec.PROFILE_UPDATE_TOOL_NAME, schedule=spec.Schedule.SETTINGS,
         description=(
-            "Edit the caller's own profile when asked. Resolve follow-ups from their recent messages, "
-            "including previous failed edits. Don't make them repeat a clear request. "
+            "Edit only the caller's own profile on their request. Resolve follow-ups from context, "
+            "including failed edits. Take old_text from the saved note, not the user's paraphrase. "
             "Preserve unrelated details. To trim a field, replace its old value with the part to keep "
             "or remove multiple phrases in one call. Ask briefly only if unclear. Never claim a save without a receipt."
         ),

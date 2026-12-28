@@ -549,26 +549,34 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], result.tools.calls)
         self.assertEqual(["channel_ctx"], benchmark_tools.names)
 
-    async def test_current_price_answer_with_discovered_ticker_requires_quote_before_final(self) -> None:
+    async def test_ordinary_prose_and_requested_formats_are_not_intercepted_by_keywords(self):
+        raw = '{"answer":"green","caveat":"volatile"}'
+        for prompt, answer in (
+            ("what's NVDA now?", "Which session do you mean?"),
+            ("stocks", "AMD and NVDA are on that list."),
+            ("as an object", raw),
+            ("Return JSON", raw),
+        ):
+            with self.subTest(prompt=prompt):
+                result = await _ask(chat_turn(answer), request_text=prompt)
+                self.assertEqual((answer, ["chat_reply"], []), (result.text, result.model.features, result.tools.calls))
+
+    async def test_model_can_finish_from_web_evidence_without_a_forced_quote(self) -> None:
         result = await _ask(
             _uses(_web("call_1", "SpaceX current stock ticker price")),
-            chat_turn("SpaceX appears to trade as SPCX around $201.80."),
-            _uses(tool_call("call_2", "quote", '{"symbol":"SPCX"}')),
-            chat_turn("SPCX last traded at $201.80 from the quote tool."),
+            chat_turn("The listing is SPCX. I couldn't verify a live price."),
             request_text="What's the current price of SpaceX?",
         )
+        self.assertEqual(["web"], result.tools.names)
+        self.assertEqual(["chat_reply"] * 2, result.model.features)
+        self.assertEqual(0, result.metrics["agent_correction_count"])
 
-        self.assertEqual("SPCX last traded at $201.80 from the quote tool.", result.text)
-        self.assertEqual(["web", "quote"], result.tools.names)
-        self.assertEqual(1, result.metrics["quote_verification_correction_count"])
-
-    async def test_quote_and_evidence_repairs_share_one_allowance(self) -> None:
+    async def test_voluntary_quote_after_search_still_enforces_cited_evidence(self) -> None:
         evidence_id = _official_evidence_id()
         tools = RecordingTools(_official_report)
 
         result = await _ask(
             _uses(_web("call_1", "SpaceX ticker")),
-            chat_turn("SpaceX appears to trade as SPCX around $201.80."),
             _uses(tool_call("call_2", "quote", '{"symbol":"SPCX"}')),
             chat_turn("SPCX is $201.80. https://invented.example/report"),
             chat_turn(f"SPCX is $201.80. [{evidence_id}]"),
@@ -578,7 +586,6 @@ class ChatOrchestratorBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("invented.example", result.text)
         self.assertIn(evidence_id, result.text)
         self.assertEqual(["web", "quote"], tools.names)
-        self.assertEqual(1, result.metrics["quote_verification_correction_count"])
         self.assertEqual(1, result.metrics["evidence_repair_count"])
         self.assertEqual(1, result.metrics["agent_correction_count"])
         self.assertEqual("answer_repair", result.metrics["agent_correction_categories"])

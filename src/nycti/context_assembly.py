@@ -16,9 +16,6 @@ from nycti.market_report_images import IMAGE_PREFIX
 
 DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT = 280
 DEFAULT_RECENT_CONTEXT_MAX_AGE = timedelta(hours=24)
-_VISUAL_CALLBACK_RE = re.compile(
-    r"\b(?:that|this|last|above|previous|the)\s+(?:image|photo|pic|picture|screenshot|chart|meme)\b", re.I,
-)
 _REPORT_SYMBOL_RE = re.compile(r"^- (?:[^\w\n]+ )?([A-Z^][A-Z0-9.^=/:-]{0,19}): ", re.MULTILINE)
 
 
@@ -52,7 +49,6 @@ class AssembledContext:
     members: list[object] = field(default_factory=list)
     message_ids: frozenset[int] = frozenset()
     reply_report_symbols: tuple[str, ...] = ()
-    caller_history: tuple[str, ...] = field(default=(), repr=False)
 
 
 def assemble_context(
@@ -65,15 +61,6 @@ def assemble_context(
 ) -> AssembledContext:
     message, bot_id = inputs.message, inputs.bot_user_id
     selected = _select_messages(inputs)
-    # Bind evidence to Discord authors, not names in rendered lines, links or attachments.
-    visible_ids = frozenset(item.id for _, item in selected if item.id != message.id)
-    caller = author_id(message)
-    caller_history = tuple(
-        " ".join(item.content.split())[:DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT]
-        for item in inputs.recent
-        if caller is not None and author_id(item) == caller and item.id in visible_ids
-        and item.content and not getattr(item, "edited_at", None)
-    )
     lines = [
         format_message_line(item, prefix=label, include_timestamp=label is not None, bot_user_id=bot_id)
         for label, item in selected
@@ -90,9 +77,8 @@ def assemble_context(
     )
     return AssembledContext(
         lines=lines,
-        caller_history=caller_history,
         reply_report_symbols=reply_report_symbols,
-        message_ids=visible_ids,
+        message_ids=frozenset(item.id for _, item in selected if item.id != message.id),
         image_urls=[url for _, url in image_refs],
         image_lines=[f"- image {index}: {label}" for index, (label, _) in enumerate(image_refs, start=1)],
         members=collect_message_members(
@@ -110,14 +96,19 @@ def collect_image_refs(
         *((f"reply depth {depth}", item) for depth, item in enumerate(inputs.replies, start=1)),
         *(("linked message", item) for item in inputs.linked),
     ]
-    # Only fall back to an unrelated message for an explicit visual callback.
-    if _VISUAL_CALLBACK_RE.search(getattr(message, "content", "")):
-        nearby = sorted([*inputs.history, *inputs.anchors], key=lambda item: item.id, reverse=True)
-        sources.extend(("recent context", item) for item in nearby)
+    # A follow-up can refer to the caller's upload or Nycti's last chart. Never
+    # pull in another member's upload without an explicit link or reply.
+    if not inputs.replies and not inputs.linked and inputs.recent:
+        previous = max(inputs.recent, key=lambda item: item.id)
+        author = author_id(previous)
+        is_upload = author == author_id(message) and not getattr(previous, "content", "").strip()
+        is_chart = author == inputs.bot_user_id and any(
+            getattr(item, "filename", "").startswith(IMAGE_PREFIX) for item in getattr(previous, "attachments", ())
+        )
+        if author is not None and (is_upload or is_chart) and not getattr(message, "attachments", ()):
+            sources.append(("recent context", previous))
     refs: list[tuple[str, str]] = []
     for label, item in sources:
-        if label == "recent context" and refs:
-            break
         # A permission-checked receipt already carries our own chart's exact values; skip re-reading it.
         skip_urls: set[str] = set()
         if getattr(item, "id", None) in covered_report_ids and author_id(item) == inputs.bot_user_id:

@@ -11,11 +11,7 @@ from sqlalchemy.orm import defer, load_only
 
 from nycti.db.models import MemberAlias, MemberIdentity, Memory, UserSettings
 from nycti.memory.extractor import ticker_fact
-from nycti.memory.filtering import TICKER_PREFIXES, TICKER_SYMBOL_RE
-from nycti.memory.filtering import (
-    contains_sensitive_pattern,
-    is_legacy_market_configuration,
-)
+from nycti.memory.filtering import TICKER_PREFIXES, TICKER_SYMBOL_RE, contains_sensitive_pattern
 from nycti.memory.lifecycle import (
     MemoryKind,
     MemoryStatus,
@@ -37,6 +33,19 @@ _MARKET_SCOPE_RE = re.compile(
     re.IGNORECASE,
 )
 _TICKER_STOPWORDS = frozenset("AI API CEO ETF FUTURE INCLUDE MARKET REPORT STOCK TICKER USD".split())
+
+
+def _legacy_market_configuration(memory: Memory) -> bool:
+    """Only for one-time repair of untyped records, never for current messages or visibility."""
+    text = " ".join((memory.summary, memory.source_excerpt or "", " ".join(memory.tags or []))).strip()
+    return bool(
+        not contains_sensitive_pattern(text)
+        and re.search(r"\b(?:market|stocks?|tickers?|watchlist)\b", text, re.I)
+        and re.search(
+            r"\b(?:future|default|shared|server|guild|watchlist)\b.{0,100}\b(?:market|stock|ticker|report|query|track)\b|"
+            r"\b(?:include|track|add)\b.{0,100}\b(?:future market|market report|watchlist)\b", text, re.I,
+        )
+    )
 
 
 def stale_memories(
@@ -128,9 +137,7 @@ async def repair_memory_store(
             legacy_market = (
                 not (memory.predicate or "").strip() and not memory.subject_key
                 and visibility in (MemoryVisibility.PRIVATE, MemoryVisibility.GUILD_SHARED)
-                and is_legacy_market_configuration(
-                    summary=memory.summary, source_excerpt=memory.source_excerpt or "", tags=memory.tags,
-                )
+                and _legacy_market_configuration(memory)
             )
         memory.visibility = visibility.value
         try:

@@ -8,9 +8,7 @@ from datetime import datetime, timezone
 import time
 from typing import TYPE_CHECKING
 
-from nycti.chat.context import (
-    ChatContextBuilder, PreparedChatContext, required_watchlist_symbols_for_request,
-)
+from nycti.chat.context import ChatContextBuilder, PreparedChatContext
 from nycti.chat.context_session import prepare_chat_context
 from nycti.chat.execution_plan import Conversation
 from nycti.chat.orchestrator import ChatOrchestrator
@@ -23,7 +21,6 @@ from nycti.formatting import (
     NO_IMAGE_ANALYSIS, append_debug_block, build_multimodal_user_content, format_memory_debug_block,
     format_thinking_block, should_include_images_in_chat_request, strip_think_blocks,
 )
-from nycti.memory.profile import ProfileEdit
 from nycti.progress import ResponseProgressReporter
 from nycti.prompts import build_user_prompt, get_system_prompt
 from nycti.replay import ReplayRequest
@@ -46,7 +43,6 @@ class AgentRequest:
     channel_id: int | None = None
     source_message_id: int | None = None
     context_lines: list[str] = field(default_factory=list)
-    caller_history: tuple[str, ...] = ()
     context_message_ids: frozenset[int] = frozenset()
     reply_report_symbols: tuple[str, ...] = ()
     mentioned_user_ids: list[int] = field(default_factory=list)
@@ -110,7 +106,7 @@ class Agent:
                 prompt=replay.prompt, user_id=scope.user_id, user_name=replay.actor, user_global_name=replay.actor,
                 context_lines=list(replay.lines), image_attachment_urls=list(replay.image_attachment_urls),
                 image_context_lines=list(replay.image_context_lines), request_started_at=replay.request_started_at,
-                include_memories=False, writes=scope.writes, caller_history=replay.caller_history,
+                include_memories=False, writes=scope.writes,
             )
         else:
             replay = None
@@ -123,15 +119,11 @@ class Agent:
         }
         recent = request.recent_context(self.settings.channel_context_limit) or "(no recent context)"
         context, messages = await self._prepare(request, recent, metrics, replay.prepared if replay else None)
-        note = context.personal_profile_block if context.memory_enabled else None
-        scope = replace(scope, profile_edit=ProfileEdit.requested(request.prompt, note, recent, request.caller_history))
+        scope = replace(scope, profile_before=context.personal_profile_block if context.memory_enabled else None)
         conversation = Conversation(
             chat_model=model, messages=messages, scope=scope,
-            request_text=request.prompt, request_context_text=recent,
+            request_text=request.prompt,
             market_watchlist_symbols=context.market_watchlist_symbols,
-            required_quote_symbols=required_watchlist_symbols_for_request(
-                request.prompt, context.market_watchlist_symbols,
-            ),
             depth_override=request.depth_override, request_started_at=request.request_started_at,
             evidence_mode=replay.evidence_mode if replay else EvidenceMode.INTERNAL,
             tool_allowlist=request.tool_allowlist,
@@ -152,7 +144,7 @@ class Agent:
 
     def after_delivery(
         self, request: AgentRequest, reply: AgentReply, *, complete: bool,
-        memory: BackgroundMemoryWriter, procedures: BackgroundProcedureLearner | None,
+        memory: BackgroundMemoryWriter, procedures: BackgroundProcedureLearner | None, public_source: bool = False,
     ) -> None:
         """Only a delivered live answer can feed learning. Procedures apply stricter checks."""
         if not complete or not request.include_memories or reply.status not in {"success", "recovered"}:
@@ -161,11 +153,12 @@ class Agent:
             # Do not learn a proposed trade or re-extract text the user just removed.
             return
         ids = request.message_ids()
-        memory.schedule(
-            **ids, current_message=request.prompt,
-            recent_context=request.recent_context(self.settings.channel_context_limit),
-            correction_context=reply.correction_context,
-        )
+        if not reply.receipts or reply.correction_context:
+            memory.schedule(
+                **ids, current_message=request.prompt, public_source=public_source,
+                recent_context=request.recent_context(self.settings.channel_context_limit),
+                correction_context=reply.correction_context,
+            )
         queued = procedures is not None and procedures.schedule_from_reply(
             **ids, request_text=request.prompt, reply=reply,
         )
@@ -227,18 +220,16 @@ class Agent:
         analysis: str, metrics: dict[str, int | str],
     ) -> str:
         started = time.perf_counter()
-        owner = emoji = images = ""
+        emoji = images = ""
         if request.image_attachment_urls:
             images = "\n".join(request.image_context_lines) or "(included image)"
-        if request.guild_id:
-            if request.user_id == self.settings.discord_admin_user_id:
-                owner = f"Current user is the configured bot owner/admin (Discord user ID {request.user_id})."
-            if self.emoji_prompt:
-                emoji = self.emoji_prompt(request.guild_id, f"{request.prompt}\n{recent}")
+        if request.guild_id and self.emoji_prompt:
+            emoji = self.emoji_prompt(request.guild_id, f"{request.prompt}\n{recent}")
         prompt = build_user_prompt(
             context,
             user_name=request.user_name, user_id=request.user_id, user_global_name=request.user_global_name,
-            prompt=request.prompt, context_block=recent, owner_context=owner,
+            prompt=request.prompt, context_block=recent,
+            is_owner=request.guild_id is not None and request.user_id == self.settings.discord_admin_user_id,
             image_context_block=images, vision_context_block=analysis, emoji_block=emoji,
         )
         metrics.update(

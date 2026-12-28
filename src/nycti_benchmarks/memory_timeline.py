@@ -40,10 +40,10 @@ async def simulate_memory_timeline() -> dict[str, dict]:
             )
             with patch("nycti.memory.service._now", return_value=START + timedelta(minutes=minute)):
                 await writer.run(user_id=user, guild_id=9_001, channel_id=9_002, source_message_id=minute + 1,
-                                 current_message=message, recent_context="", correction_context=correction)
+                                 current_message=message, recent_context="", correction_context=correction, public_source=True)
 
         async def check(name: str, minute: int, user: int, query: str, *, owner: int | None = None,
-                        expect: tuple[str, ...] = (), absent: tuple[str, ...] = ()) -> None:
+                        expect: tuple[str, ...] = (), absent: tuple[str, ...] = (), history: tuple[str, ...] = ()) -> None:
             prepared = await prepare_chat_context(
                 guild.builder, guild.db, guild_id=9_001, user_id=user, prompt=query, context_text="",
                 mentioned_user_ids=(owner,) if owner else (), include_memories=True,
@@ -51,7 +51,8 @@ async def simulate_memory_timeline() -> dict[str, dict]:
             )
             result = await LiveBenchmarkFixtureExecutor(guild=guild, minute=minute).execute(
                 tool_name="memory_search", scope=RequestScope(user_id=user),
-                arguments=json.dumps({"query": query, "owner_user_ids": [owner] if owner else None}),
+                arguments=json.dumps({"query": query, "owner_user_ids": [owner] if owner else None,
+                                      "include_history": bool(history)}),
             )
             context = "\n".join((prepared.memory_snapshot_block, prepared.memories_block,
                                 prepared.mentioned_user_memories_block))
@@ -59,7 +60,10 @@ async def simulate_memory_timeline() -> dict[str, dict]:
             for source, text in (("context", context), ("search", result.content)):
                 failures.extend(f"{source} missing {term}" for term in expect if term not in text)
                 failures.extend(f"{source} exposed {term}" for term in absent if term in text)
-            if result.status != (ToolStatus.OK if expect else ToolStatus.EMPTY):
+            for term in history:
+                if term in context or term not in result.content:
+                    failures.append(f"expected {term} only in explicit history search")
+            if result.status != (ToolStatus.OK if expect or history else ToolStatus.EMPTY):
                 failures.append(f"unexpected search status: {result.status}")
             results["memory-" + name] = {
                 "status": "fail" if failures else "pass", "failures": failures,
@@ -73,7 +77,7 @@ async def simulate_memory_timeline() -> dict[str, dict]:
         await say(1, nova, "I prefer Helix.", "preferred_editor", "Helix")
         await say(2, pax, "I prefer Vim.", "preferred_editor", "Vim")
         await say(3, nova, "Our running joke is that the printer eats reports.",
-                  "printer_myth", "The printer eats reports", category="lore")
+                  "printer_myth", "The printer eats reports", category="lore", tags=["inside_joke"])
         await check("shared-joke", 4, pax, "our printer joke?", expect=("inside joke, not a fact", "printer eats"),
                     absent=("Helix", "Quartz"))
         await check("private-owner", 5, pax, "Nova's Quartz release?", owner=nova, absent=("Quartz", "Helix"))
@@ -84,7 +88,7 @@ async def simulate_memory_timeline() -> dict[str, dict]:
         await check("correction", 30 * day, nova, "my editor?", expect=("Zed",), absent=("Helix", "Vim"))
         await check("other-owner", 30 * day + 1, pax, "my editor?", expect=("Vim",), absent=("Helix", "Zed"))
         await check("history", 90 * day, nova, "what editor did I use before?",
-                    expect=("Helix", "superseded"), absent=("Vim", "Quartz"))
+                    history=("Helix", "superseded"), absent=("Vim", "Quartz"))
         await consent(nova, False)
         await check("opt-out", 90 * day + 1, nova, "my editor history?", absent=("Helix", "Zed"))
         await check("withdrawn-joke", 90 * day + 2, pax, "our printer joke?", absent=("printer eats",))

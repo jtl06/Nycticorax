@@ -19,23 +19,6 @@ from nycti.chat.tool_fallback import fallback_text
 
 
 class EvidenceEnforcementTests(unittest.TestCase):
-    def test_quote_and_citation_defects_share_one_repair_turn(self) -> None:
-        run = _run()
-        metrics = {}
-        draft = _turn("ACME is up. https://invented.example/report")
-        self.assertTrue(request_answer_repair(
-            run, draft, metrics=metrics, required_quote_symbols=("ACME", "OTHER"),
-            available_tool_names={"quote"}, quote_verification_prompt="Verify the current quote.",
-        ))
-        guidance = str(run.messages[-1]["content"])
-        self.assertIn("ACME, OTHER", guidance)
-        self.assertIn("Verify the current quote", guidance)
-        self.assertNotIn("Do not call more tools", guidance)
-        self.assertIn("URLs absent from tool provenance", guidance)
-        self.assertEqual(1, run.corrections)
-        self.assertFalse(request_answer_repair(run, draft, metrics=metrics))
-        self.assertEqual(1, metrics["answer_repair_count"])
-
     def test_guidance_exposes_stable_ids_and_only_observed_urls(self) -> None:
         run = _run()
 
@@ -134,58 +117,13 @@ class EvidenceEnforcementTests(unittest.TestCase):
                 for phrase in absent:
                     self.assertNotIn(phrase, guidance)
 
-    def test_missing_symbol_is_repaired_from_a_partial_batch_without_guessing_failed_prices(self):
+    def test_partial_batch_tracks_observations_without_forcing_another_tool_call(self):
         run = _run(external=False)
         run.outcomes = [_quote("mixed", '["AAA","BBB","CCC"]', "Two quotes and one failure.", failed={"BBB"})]
         self.assertEqual(run.evidence.quotes.complete, ("AAA", "CCC"))
         self.assertEqual(run.evidence.quotes.attempted, {"AAA", "BBB", "CCC"})
-        metrics = {}
-        self.assertTrue(request_answer_repair(
-            run, _turn("AAA is up."), metrics=metrics, request_text="Compare AAA, BBB and CCC",
-        ))
-        self.assertEqual(metrics["quote_coverage_missing_symbols"], "CCC")
-
-    def test_quote_coverage_repair_cases(self) -> None:
-        required = ("NVDA", "AMD", "MU")
-        # (name, outcomes or None to keep default, answer, repair kwargs, expected repaired,
-        #  guidance phrases, expected metrics or None for metrics=None, expected correction kinds)
-        cases = (
-            ("complete_batch_requires_every_symbol",
-             [_quote("quotes", '["NVDA","MU","AMD"]', "Three complete quotes.")],
-             "NVDA is up while AMD is down.", {"request_text": "Compare NVDA, MU, and AMD."}, True,
-             ("MU", "Use the existing quote evidence"), {"quote_coverage_correction_count": 1}, None),
-            ("watchlist_forces_missing_quote_calls", None, "AMD is up today.",
-             {"required_quote_symbols": required, "available_tool_names": {"quote", "web"}}, True,
-             ("NVDA, AMD, MU", "Quote only the missing required symbols"),
-             {"watchlist_quote_correction_count": 1}, {CorrectionKind.ANSWER_REPAIR}),
-            ("watchlist_coverage_uses_typed_required_symbols",
-             [_quote("quotes", '["NVDA","AMD","MU"]', "Three complete quotes.")],
-             "AMD and MU are up.",
-             {"request_text": "hows stock i care", "required_quote_symbols": required}, True,
-             ("NVDA",), None, None),
-            ("partial_batch_does_not_claim_missing_results",
-             [_quote("quotes", '["NVDA","UNKNOWN"]', "One quote and one failure.",
-                     failed={"UNKNOWN"})],
-             "NVDA is up.", {"request_text": "Compare NVDA and UNKNOWN."}, False, (), None, None),
-            ("dynamic_universe_does_not_require_every_candidate",
-             [_quote("quotes", '["NVDA","MU","MCHP"]', "Three complete quotes.")],
-             "NVDA and MU are the large-cap names in this result.",
-             {"request_text": "Report on semiconductor companies over $100B."}, False, (), None, None),
-        )
-        for name, outcomes, answer, kwargs, expected, phrases, expected_metrics, kinds in cases:
-            with self.subTest(name):
-                run = _run(external=False)
-                if outcomes is not None:
-                    run.outcomes = outcomes
-                metrics: dict[str, int | str] | None = None if expected_metrics is None else {}
-                repaired = request_answer_repair(run, _turn(answer), metrics=metrics, **kwargs)
-                self.assertEqual(expected, bool(repaired))
-                for phrase in phrases:
-                    self.assertIn(phrase, str(run.messages[-1]["content"]))
-                if kinds is not None:
-                    self.assertEqual(kinds, run.correction_kinds)
-                for key, value in (expected_metrics or {}).items():
-                    self.assertEqual(value, metrics[key])  # type: ignore[index]
+        self.assertFalse(request_answer_repair(run, _turn("AAA is up."), metrics={}))
+        self.assertEqual(0, run.corrections)
 
     def test_invalid_candidate_gets_one_bounded_repair(self) -> None:
         run = _run()

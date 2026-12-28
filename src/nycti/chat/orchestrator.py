@@ -18,7 +18,6 @@ from nycti.chat.orchestrator_support import (
     looks_like_tool_call_markup,
     collect_reasoning,
     increment_metric,
-    quote_verification_prompt_for_price_answer,
 )
 from nycti.chat.contracts import AgentBudget, AgentOutputBudget, AgentReply, AgentStep, StopReason
 from nycti.chat.run_state import AgentRun, CorrectionKind
@@ -59,7 +58,7 @@ class ChatOrchestrator:
                 and plan.model == self.settings.openai_chat_model and tool_runner is None):
             foreground = self.foreground_factory()
         run = AgentRun(
-            messages=plan.initial_messages(request), metrics=metrics, request_text=request.request_text,
+            messages=plan.initial_messages(request), metrics=metrics,
             budget=plan.answer.budget, answer_plan=plan.answer, evidence_mode=request.evidence_mode,
             started_at=request.request_started_at if request.request_started_at is not None else time.perf_counter(),
         )
@@ -69,20 +68,21 @@ class ChatOrchestrator:
             metrics.update(
                 agent_run_id=run.run_id,
                 market_watchlist_symbols=", ".join(request.market_watchlist_symbols),
-                required_quote_symbols=", ".join(request.required_quote_symbols),
             )
         engine = TurnEngine(
             run=run, model=plan.model, client=foreground, budget=plan.output, tools=tools,
-            progress=progress, request=request,
+            progress=progress,
         )
         try:
             text = await engine.execute()
-            if (scope.profile_edit and (scope.profile_edit.direct or PROFILE_UPDATE_TOOL_NAME in run.attempted_tools)
-                    and PROFILE_UPDATE_TOOL_NAME in plan.answer.eligible_tool_names
+            if (PROFILE_UPDATE_TOOL_NAME in run.attempted_tools
                     and PROFILE_UPDATE_TOOL_NAME not in run.successful_tools):
                 # A model's acknowledgement cannot stand in for a committed personal edit.
-                if any(o.call.name == PROFILE_UPDATE_TOOL_NAME and o.result.receipt for o in run.outcomes):
+                edits = [o.result for o in run.outcomes if o.call.name == PROFILE_UPDATE_TOOL_NAME]
+                if any(edit.receipt for edit in edits):
                     text = ""  # The server already supplied the refusal or uncertain write receipt.
+                elif edits and all(edit.input_rejected for edit in edits):
+                    text = edits[-1].fallback_reply or "Profile unchanged. I couldn't apply that edit."
                 else:
                     text = "I couldn't verify the change. Check `/memory profile:true` privately."
                 run.final_status = "failed"
@@ -131,7 +131,6 @@ class TurnEngine:
     budget: AgentOutputBudget
     tools: ToolSession
     progress: ResponseProgressReporter | None
-    request: Conversation
     reasoning: list[str] = field(default_factory=list, init=False)
 
     async def execute(self) -> str:
@@ -163,7 +162,7 @@ class TurnEngine:
                     return prepare_answer_for_delivery(run, "", metrics=run.metrics)
             elif unusable_answer(turn.text):
                 self._correct_empty(turn)
-            elif not self._repair(turn):
+            elif not request_answer_repair(run, turn, metrics=run.metrics):
                 run.stop_reason = StopReason.FINAL_TEXT
                 run.final_status = "success"
                 await advance_response_progress(self.progress, ResponseProgressPhase.COMPOSING)
@@ -233,18 +232,6 @@ class TurnEngine:
                 if not unusable_answer(extra.text):
                     draft = join_continuation_parts([draft, extra.text])
         return prepare_answer_for_delivery(run, draft, metrics=run.metrics)
-
-    def _repair(self, turn: LLMChatTurn) -> bool:
-        run = self.run
-        verification = quote_verification_prompt_for_price_answer(
-            request_text=run.request_text, answer_text=turn.text, available_tool_names=self.tools.names,
-            used_tool_names=run.successful_tools, request_context_text=self.request.request_context_text,
-            market_watchlist_symbols=self.request.market_watchlist_symbols,
-        )
-        return request_answer_repair(
-            run, turn, metrics=run.metrics, request_text=run.request_text, required_quote_symbols=self.request.required_quote_symbols,
-            available_tool_names=self.tools.names, quote_verification_prompt=verification,
-        )
 
     def _correct_empty(self, turn: LLMChatTurn) -> None:
         run = self.run

@@ -15,7 +15,7 @@ from nycti.db.models import AppState, Memory
 from nycti.llm.payloads import coerce_json_bool, parse_json_object_payload
 from nycti.llm.types import LLMResult, TextModel
 from nycti.memory.extractor import complete_memory
-from nycti.memory.filtering import contains_sensitive_pattern, contains_transient_memory_pattern
+from nycti.memory.filtering import contains_sensitive_pattern
 from nycti.memory.lifecycle import (
     SUMMARY_SOURCES, MemoryKind, MemoryStatus, close_memory, new_memory, normalize_related_entities, valid_source_ids,
 )
@@ -113,7 +113,7 @@ class MemoryConsolidator:
         if not isinstance(raw, str):
             return None, result
         summary = " ".join(raw.split())[:MAX_CONSOLIDATED_SUMMARY_CHARS]
-        if not summary or contains_sensitive_pattern(summary) or contains_transient_memory_pattern(summary):
+        if not summary or contains_sensitive_pattern(summary):
             return None, result
         ids = payload.get("source_ids")
         if not valid_source_ids(ids) or not set(ids) <= {source.id for source in plan.sources}:

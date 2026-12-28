@@ -11,7 +11,8 @@ from weakref import WeakValueDictionary
 
 from nycti.background_worker import BoundedBackgroundWorker
 from nycti.llm.provider_policy import is_transient_provider_error
-from nycti.memory.filtering import should_skip_memory_extraction
+from nycti.memory.filtering import eligible_memory_text
+from nycti.memory.visibility import MemoryVisibility
 from nycti.usage import record_usage
 
 if TYPE_CHECKING:
@@ -33,6 +34,7 @@ class MemoryWriteJob(TypedDict):
     current_message: str
     recent_context: str
     correction_context: NotRequired[bool]
+    public_source: NotRequired[bool]
 
 
 class BackgroundMemoryWriter:
@@ -69,14 +71,8 @@ class BackgroundMemoryWriter:
     async def join(self) -> None:
         await self._jobs.join()
 
-    @staticmethod
-    def _skip(job: MemoryWriteJob) -> bool:
-        return should_skip_memory_extraction(
-            job["current_message"], correction_context=job.get("correction_context", False)
-        )[0]
-
     def schedule(self, **job: Unpack[MemoryWriteJob]) -> bool:
-        if self._skip(job):
+        if not eligible_memory_text(job["current_message"]):
             return False
         if not self._jobs.submit(job):
             LOGGER.warning(
@@ -87,7 +83,7 @@ class BackgroundMemoryWriter:
         return True
 
     async def run(self, **job: Unpack[MemoryWriteJob]) -> None:
-        if not self._skip(job):
+        if eligible_memory_text(job["current_message"]):
             await self._run_job(job)
 
     async def _run_job(self, job: MemoryWriteJob) -> None:
@@ -134,6 +130,8 @@ class BackgroundMemoryWriter:
         pending: dict[int, str] = {}
         async with self._transaction(job, extraction) as session:
             for candidate in candidates:
+                if candidate.suggested_visibility != MemoryVisibility.PRIVATE and not job.get("public_source"):
+                    continue
                 row = await service.store_memory_candidate(
                     session, user_id=user_id, guild_id=guild_id, channel_id=job["channel_id"],
                     source_message_id=job["source_message_id"], candidate=candidate,

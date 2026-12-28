@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-28 - Conversational requests
+- Clarify a profile edit in your own words. Nycti checks the edit against your saved note, not the wording of the request.
+- The model chooses when to check quotes, search, and recall older facts. Normal chat no longer forces another lookup based on keywords.
+- Shared memories can only come from public channels. Private preferences, opt-in and expiry still apply.
+
 ## 2026-12-28 - Profile follow-ups
 - Refer to a profile field or an earlier request without repeating the whole edit. Nycti can keep just part of an existing value.
 - Use `plsfix` for diagnostics. Ordinary messages like "please fix my title" stay in chat.

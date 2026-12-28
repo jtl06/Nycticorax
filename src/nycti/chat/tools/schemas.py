@@ -243,10 +243,7 @@ class ToolSpec:
             return ToolExecutionResult(f"`{self.name}` is unavailable for this request.", ToolStatus.ERROR)
         payload = self.parse_arguments(arguments)
         if payload is None:
-            return ToolExecutionResult(
-                f"Tool arguments were invalid for `{self.name}`.", ToolStatus.ERROR,
-                metrics={"invalid_tool_arguments_count": 1}, retryable=True,
-            )
+            return ToolExecutionResult.invalid_arguments(f"Tool arguments were invalid for `{self.name}`.")
         start = perf_counter()
         try:
             result = await asyncio.wait_for(self.handler(runtime, payload, scope), timeout=self.timeout_seconds)

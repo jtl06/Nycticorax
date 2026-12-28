@@ -35,7 +35,6 @@ from nycti.formatting import (
     parse_discord_message_links,
     extract_think_content,
     format_channel_alias_list,
-    format_current_date_context,
     format_discord_message_link,
     format_current_datetime_context,
     format_latency_debug_block,
@@ -499,7 +498,6 @@ class BotUtilitiesTests(unittest.TestCase):
         bot = _pipeline_bot(InvocationReason.MENTION, agent=_test_agent())
         bot._message_context_collector.collect.return_value = AssembledContext(
             lines=["recent context"], message_ids=frozenset({31}), reply_report_symbols=("NVDA", "MU"),
-            caller_history=("Use a shorter title",),
         )
         bot._background_memory_writer.schedule.side_effect = lambda **_: events.append("memory")
         message = _pipeline_message(content="I follow NVDA.")
@@ -520,11 +518,10 @@ class BotUtilitiesTests(unittest.TestCase):
 
         self.assertEqual({31}, respond.await_args.args[0].scope().context_message_ids)
         self.assertEqual(("NVDA", "MU"), respond.await_args.args[0].scope().reply_report_symbols)
-        self.assertEqual(("Use a shorter title",), respond.await_args.args[0].caller_history)
         self.assertEqual(["delivery", "memory"], events)
         bot._background_memory_writer.schedule.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, current_message="I follow NVDA.",
-            recent_context="recent context", correction_context=False,
+            recent_context="recent context", correction_context=False, public_source=False,
         )
         bot._background_procedure_learner.schedule_from_reply.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, request_text="I follow NVDA.",
@@ -720,7 +717,7 @@ class BotUtilitiesTests(unittest.TestCase):
 
     def test_plsfix_only_captures_explicit_diagnostic_commands(self) -> None:
         for text, expected in (("plsfix", True), (" PLSFIX: stale quotes", True), ("nycti pls fix this", False),
-                               ("please fix", False), ("pls fix my title please", False),
+                               ("please fix", False), ("pls fix my title please", False), ("plsfix my title", False),
                                ("what does plsfix do?", False), ("please fix my profile", False)):
             with self.subTest(text=text):
                 self.assertEqual(expected, is_plsfix_request(text))
@@ -988,8 +985,8 @@ class BotUtilitiesTests(unittest.TestCase):
             ("datetime includes localized time", format_current_datetime_context,
              datetime(2026, 3, 19, 20, 34, 56, tzinfo=timezone.utc), "America/Los_Angeles",
              "Thursday, March 19, 2026 at 1:34 PM PDT"),
-            ("date uses words without time", format_current_date_context,
-             datetime(2026, 7, 10, 20, 34, 56, tzinfo=timezone.utc), "America/Chicago", "Friday, July 10, 2026"),
+            ("datetime in another zone", format_current_datetime_context,
+             datetime(2026, 7, 10, 20, 34, 56, tzinfo=timezone.utc), "America/Chicago", "Friday, July 10, 2026 at 3:34 PM CDT"),
         )
         for name, func, now, tz_name, expected in cases:
             with self.subTest(name):

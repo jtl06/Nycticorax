@@ -8,11 +8,12 @@ import time
 from typing import Any
 
 from nycti.background_worker import BoundedBackgroundWorker
+from nycti.discord.channel_access import is_public_channel
 from nycti.discord.emoji_pool import (
     DAY, image_approved, import_candidate, import_conflict, maintain_emoji_pool, popularity,
 )
 from nycti.emoji_catalog import (
-    MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, is_public_channel, parse_emoji, trim_oldest,
+    MAX_OBSERVED, ObservedEmoji, distinct_emojis, emoji_flags, parse_emoji, trim_oldest,
     use_count,
 )
 from nycti.emoji_meaning import assess_emoji, safe_meaning, safe_usage_text

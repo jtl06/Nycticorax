@@ -11,20 +11,11 @@ from nycti.llm.types import LLMResult, TextModel
 from nycti.memory.filtering import (
     PERSONAL_TICKER, SHARED_TICKER, TICKER_SYMBOL_RE,
     ALLOWED_MEMORY_CATEGORIES,
+    CUSTOM_EMOJI_TOKEN,
     RESPONSE_STYLE,
-    STYLE_DURATION,
     contains_sensitive_pattern,
-    contains_transient_memory_pattern,
-    has_explicit_working_memory_directive,
-    has_emoji_meaning_signal,
-    has_guild_lore_signal,
-    has_guild_shared_configuration_signal,
-    has_memory_retraction_signal,
+    eligible_memory_text,
     mentions_ticker,
-    response_style_evidence,
-    response_style_keys,
-    should_skip_memory_extraction,
-    topic_lifetime,
 )
 from nycti.memory.visibility import MemoryVisibility, validate_memory_visibility_context
 from nycti.memory.lifecycle import (
@@ -47,9 +38,6 @@ MAX_MEMORY_TAGS = 8
 MAX_MEMORY_TAG_CHARS = 40
 MAX_CANDIDATES_PER_MESSAGE = 12
 CUSTOM_EMOJI_NAME_RE = re.compile(r"[A-Za-z0-9_]{2,32}")
-CUSTOM_EMOJI_TOKEN_RE = re.compile(
-    r"<a?:([A-Za-z0-9_]{2,32}):\d+>|:([A-Za-z0-9_]{2,32}):"
-)
 
 
 _EXTRACTION_PROMPT = """Choose durable Discord memories. The current message is authored by the memory owner.
@@ -61,7 +49,7 @@ If sensitive, return contains_sensitive=true and no facts.
 
 Return JSON: {"should_store":true,"contains_sensitive":false,"facts":[...]} or should_store=false with facts=[].
 Up to 3 independent facts. For each return:
-- evidence: one exact, self-contained clause from the current message including its subject. Do not
+- evidence: one complete sentence verbatim from the current message including its subject. Do not
   quote other clauses or reuse evidence across facts. Never combine scopes.
 - memory: concise standalone summary (<=320 chars); confidence: 0-1; tags: up to 8 keywords.
 - category: preference, project, plan or lore; memory_kind: fact, episode (a decision), working (only if
@@ -77,9 +65,9 @@ Up to 3 independent facts. For each return:
 - operation: upsert with value, or retract with empty memory only if explicitly no longer true without replacement.
   In a correction, learn only the author's supplied replacement, not the bot's mistake or a bare complaint.
 - visibility: private by default, always private for personal facts. guild_shared only for an explicit future
-  server-wide bot setting. lore only for an explicit shared convention, running joke, or its direct correction.
+  server-wide bot setting (tag server_setting). lore only for an explicit shared convention, running joke, or its direct correction.
   Tag lore as inside_joke, catchphrase, emoji_meaning or server_convention. For an explicitly explained custom
-  emoji include emoji_name (exact code) and its meaning as value, never infer one from a reaction.
+  emoji include emoji_name (exact code) and quote its meaning verbatim as value. Do not infer it from a reaction.
 - For stable stock interests (preference/fact), include ticker_symbols (max 12, named here only).
   Use stock_ticker_interest for private or shared_market_report_ticker for explicit shared defaults."""
 
@@ -159,8 +147,7 @@ class MemoryExtractor:
         self, *, current_message: str, recent_context: str,
         correction_context: bool = False, known_keys: tuple[str, ...] = (),
     ) -> tuple[list[MemoryCandidate], LLMResult | None]:
-        skip, reason = should_skip_memory_extraction(current_message, correction_context=correction_context)
-        if skip:
+        if not eligible_memory_text(current_message):
             return [], None
         context = "\n".join(line for line in recent_context.splitlines() if not contains_sensitive_pattern(line))[-1200:]
         result = await complete_memory(
@@ -168,7 +155,7 @@ class MemoryExtractor:
             system=_EXTRACTION_PROMPT, max_tokens=560, prompt=(
                 f"Recent context:\n{context or '(none)'}\n\n"
                 f"Known scope:predicate keys: {', '.join(known_keys) or '(none)'}\n"
-                f"Local heuristic result: {reason}. Explicit correction context: {'yes' if correction_context else 'no'}.\n"
+                f"Explicit correction context: {'yes' if correction_context else 'no'}.\n"
                 f"Current message:\n{current_message}"
             ),
         )
@@ -188,27 +175,27 @@ def _extract_candidates(
     if (not payload or coerce_json_bool(payload.get("should_store")) is not True
             or coerce_json_bool(payload.get("contains_sensitive")) is not False):
         return []
-    facts = payload.get("facts", [payload])
+    facts = payload.get("facts")
     if not isinstance(facts, list) or not 1 <= len(facts) <= MAX_FACTS_PER_MESSAGE:
         return []
 
     author_text = " ".join(message.split())
-    temporary = has_explicit_working_memory_directive(author_text)
-    multiple = len(facts) > 1
-    correction = correction_context and not multiple
+    sentences = set(re.split(r"(?<=[.!?;])\s+", author_text))
+    correction = correction_context and len(facts) == 1
+    seen: set[str] = set()
     accepted: dict[tuple[MemoryVisibility, str], MemoryCandidate] = {}
     for fact in facts:
         if not isinstance(fact, dict):
             continue
-        # Only the original single-object format may omit an evidence span.
-        evidence = fact.get("evidence", author_text if fact is payload else "")
-        clause = _author_clause(evidence, author_text, multiple=multiple, correction=correction)
-        if not clause:
+        evidence = fact.get("evidence")
+        if not isinstance(evidence, str):
             continue
-        short_lived = has_explicit_working_memory_directive(clause)
-        if temporary and not short_lived:
+        # Do not accept a clipped qualifier or an attribution borrowed from another speaker.
+        clause = " ".join(evidence.split())
+        if clause not in sentences or clause in seen or not eligible_memory_text(clause):
             continue
-        candidate = _candidate(fact, clause, author_text, correction=correction, threshold=threshold, temporary=short_lived)
+        seen.add(clause)
+        candidate = _candidate(fact, clause, correction=correction, threshold=threshold)
         if candidate is None:
             continue
         for item in _expand(candidate, fact, clause, recent_context):
@@ -216,34 +203,8 @@ def _extract_candidates(
     return list(accepted.values())[:MAX_CANDIDATES_PER_MESSAGE]
 
 
-def _author_clause(
-    evidence: object, author_text: str, *, multiple: bool, correction: bool,
-) -> str | None:
-    """A neighboring assertion cannot authorize sharing or retraction."""
-    if not isinstance(evidence, str):
-        return None
-    clause = " ".join(evidence.split())
-    if not clause or clause not in author_text or (multiple and clause == author_text):
-        return None
-    if re.search(r"[.!?;]\s+\S", clause):
-        return None
-    if should_skip_memory_extraction(clause, correction_context=correction)[0]:
-        return None
-    return clause
-
-
-def _visibility(requested: object, category: str, clause: str, correction: bool) -> MemoryVisibility:
-    scope = str(requested).strip().lower()
-    if scope == MemoryVisibility.LORE and category == "lore" and (correction or has_guild_lore_signal(clause)):
-        return MemoryVisibility.LORE
-    if (scope == MemoryVisibility.GUILD_SHARED and category in {"preference", "project"}
-            and has_guild_shared_configuration_signal(clause)):
-        return MemoryVisibility.GUILD_SHARED
-    return MemoryVisibility.PRIVATE
-
-
 def _candidate(
-    fact: dict[str, object], clause: str, author_text: str, *, correction: bool, threshold: float, temporary: bool,
+    fact: dict[str, object], clause: str, *, correction: bool, threshold: float,
 ) -> MemoryCandidate | None:
     if (coerce_json_bool(fact.get("should_store", True)) is not True
             or coerce_json_bool(fact.get("contains_sensitive", False)) is not False):
@@ -256,51 +217,45 @@ def _candidate(
     if not isinstance(memory, str) or not isinstance(raw_tags, list):
         return None
     summary = " ".join(memory.split())
-    if contains_transient_memory_pattern(summary):
-        return None
-
     tags = [tag.strip().lower() for tag in raw_tags if isinstance(tag, str) and tag.strip()]
     predicate = normalize_predicate(fact.get("predicate"), fallback=tags[0] if tags else summary)
-    if category == "preference" and predicate not in RESPONSE_STYLE:
-        axes = response_style_keys(predicate.replace("_", " ") + " " + summary)
-        if len(axes) > 1:
-            return None  # A combined claim cannot be corrected independently.
-        if axes:
-            predicate = axes.pop()
-    if predicate in RESPONSE_STYLE:
-        if category != "preference" or not response_style_evidence(clause, author_text, predicate):
-            return None
-        visibility = MemoryVisibility.PRIVATE
-        temporary = temporary or STYLE_DURATION.search(clause) is not None
-    else:
-        visibility = _visibility(fact.get("visibility"), category, clause, correction)
-    operation = coerce_enum(MemoryOperation, str(fact.get("operation")).strip().lower(), MemoryOperation.UPSERT)
-    if operation is MemoryOperation.RETRACT and (summary or not has_memory_retraction_signal(clause)):
+    try:
+        operation = MemoryOperation(str(fact.get("operation", "upsert")).strip().lower())
+        kind = MemoryKind(str(fact.get("memory_kind", "fact")).strip().lower())
+    except ValueError:
         return None
-    if operation is MemoryOperation.UPSERT and not summary:
-        return None
-    duration = topic_lifetime(clause) if category in {"project", "plan"} else None
-    if duration is not None and operation == MemoryOperation.UPSERT:
-        if clause.rstrip(".!;") not in re.split(r"[.!?;]\s+|[.!;]$", author_text):
+    if operation == MemoryOperation.RETRACT:
+        if summary or not fact.get("predicate") or fact.get("value"):
             return None
-        visibility = MemoryVisibility.PRIVATE
-        temporary = True
-        fact = {**fact, "ttl_days": duration}
-    elif category in {"project", "plan"} and not temporary and topic_lifetime(author_text):
-        # A clipped evidence span cannot turn a temporary focus into a permanent fact.
-        if any(clause in sentence and topic_lifetime(sentence) for sentence in re.split(r"[.!?;]\s+", author_text)):
-            return None
-    lifetime = _fact_lifetime(fact, category, visibility, operation, temporary)
-    if lifetime is None:
+    elif not summary:
         return None
-    kind, ttl = lifetime
+    if kind == MemoryKind.SUMMARY:
+        return None
 
-    if predicate in RESPONSE_STYLE and kind == MemoryKind.EPISODE:
+    visibility = MemoryVisibility.PRIVATE
+    ttl = fact.get("ttl_days")
+    if ttl is not None or kind == MemoryKind.WORKING:
+        # Never silently turn a malformed temporary note into a durable or shared one.
+        if not valid_working_ttl(ttl) and not (operation == MemoryOperation.RETRACT and ttl is None):
+            return None
+        kind = MemoryKind.WORKING
+    if predicate in RESPONSE_STYLE:
+        if category != "preference" or kind not in {MemoryKind.FACT, MemoryKind.WORKING}:
+            return None
+    elif category == "lore":
+        if kind == MemoryKind.WORKING or fact.get("visibility") != MemoryVisibility.LORE:
+            return None
+        if not (fact.get("emoji_name") or {"server_convention", "catchphrase", "inside_joke"}.intersection(tags)):
+            return None
+        kind, visibility = MemoryKind.LORE, MemoryVisibility.LORE
+    elif kind == MemoryKind.LORE:
         return None
+    elif (fact.get("visibility") == MemoryVisibility.GUILD_SHARED and kind == MemoryKind.FACT
+          and category in {"preference", "project"}
+          and ("server_setting" in tags or predicate == "shared_market_report_ticker")):
+        visibility = MemoryVisibility.GUILD_SHARED
     if correction and "corrected" not in tags:
         tags.insert(0, "corrected")
-    if visibility is MemoryVisibility.LORE:
-        _label_lore_tags(tags, clause)
     excerpt = clause
     if len(excerpt) > MAX_MEMORY_SOURCE_EXCERPT_CHARS:
         excerpt = f"{excerpt[:MAX_MEMORY_SOURCE_EXCERPT_CHARS - 3]}..."
@@ -311,32 +266,6 @@ def _candidate(
         predicate=predicate, object_text=" ".join(str(fact.get("value") or summary).split())[:MAX_MEMORY_SUMMARY_CHARS],
         related_entities=normalize_related_entities(fact.get("related_entities")), ttl_days=ttl,
     )
-
-
-def _fact_lifetime(
-    fact: dict[str, object], category: str, visibility: MemoryVisibility, operation: MemoryOperation, temporary: bool,
-) -> tuple[MemoryKind, int | None] | None:
-    """Only explicit temporary writes need a TTL. Retractions target the original kind."""
-    kind = coerce_enum(MemoryKind, str(fact.get("memory_kind")).strip().lower(), MemoryKind.FACT)
-    if category == "lore":
-        kind = MemoryKind.LORE
-    elif kind in (MemoryKind.LORE, MemoryKind.SUMMARY):
-        kind = MemoryKind.FACT
-    if operation is MemoryOperation.UPSERT:
-        if not temporary:
-            return (MemoryKind.FACT if kind is MemoryKind.WORKING else kind), None
-        if visibility is not MemoryVisibility.PRIVATE:
-            return None
-        kind = MemoryKind.WORKING
-    if kind is not MemoryKind.WORKING:
-        return kind, None
-    try:
-        days = int(str(fact.get("ttl_days")))
-    except ValueError:
-        days = 0
-    if valid_working_ttl(days):
-        return kind, days
-    return (kind, None) if operation is MemoryOperation.RETRACT else None
 
 
 def _expand(
@@ -355,7 +284,8 @@ def _expand(
 def _emoji_meaning(candidate: MemoryCandidate, raw_name: str, clause: str) -> list[MemoryCandidate]:
     name = _normalize_emoji_name(raw_name)
     if (not name or candidate.suggested_visibility is not MemoryVisibility.LORE
-            or not has_emoji_meaning_signal(clause) or not _message_mentions_emoji(clause, name)):
+            or not _message_mentions_emoji(clause, name)
+            or not candidate.object_text or candidate.object_text not in clause or CUSTOM_EMOJI_TOKEN.search(candidate.object_text)):
         return []
     alias = f":{name}:"
     summary = candidate.summary
@@ -395,7 +325,7 @@ def _ticker_interests(
 
 
 def _normalize_emoji_name(value: str) -> str | None:
-    token_match = CUSTOM_EMOJI_TOKEN_RE.fullmatch(value)
+    token_match = CUSTOM_EMOJI_TOKEN.fullmatch(value)
     name = next((part for part in token_match.groups() if part), "") if token_match else value
     cleaned = name.strip().strip(":")
     return cleaned if CUSTOM_EMOJI_NAME_RE.fullmatch(cleaned) else None
@@ -409,20 +339,6 @@ def _message_mentions_emoji(message: str, name: str) -> bool:
     ) is not None
 
 
-def _label_lore_tags(tags: list[str], current_message: str) -> None:
-    subtype = ""
-    if has_emoji_meaning_signal(current_message):
-        subtype = "emoji_meaning"
-    elif re.search(r"\binside joke\b|\brunning joke\b", current_message, re.I):
-        subtype = "inside_joke"
-    elif re.search(r"\bcatchphrase\b|\b(?:always|usually) says?\b", current_message, re.I):
-        subtype = "catchphrase"
-    elif has_guild_lore_signal(current_message):
-        subtype = "server_convention"
-    if subtype and subtype not in tags:
-        tags.insert(0, subtype)
-
-
 def _ambiguous_with_context_speaker(
     *,
     current_message: str,
@@ -430,12 +346,6 @@ def _ambiguous_with_context_speaker(
     symbol: str,
 ) -> bool:
     if re.search(rf"(?<![A-Za-z0-9])\${re.escape(symbol)}(?![A-Za-z0-9])", current_message, re.I):
-        return False
-    if re.search(
-        rf"(?i)\b(?:stock|ticker|symbol|watchlist|market\s+reports?)\b[^\n]{{0,80}}\b{re.escape(symbol)}\b|"
-        rf"\b{re.escape(symbol)}\b[^\n]{{0,80}}\b(?:stock|ticker|symbol|watchlist|market\s+reports?)\b",
-        current_message,
-    ):
         return False
     for line in recent_context.splitlines():
         prefix, separator, _rest = line.partition(":")

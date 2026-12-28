@@ -142,7 +142,7 @@ class ToolSelectionTests(unittest.TestCase):
             with self.subTest(name=name, retryable=retryable, invalid=invalid):
                 run = AgentRun(messages=[])
                 error = tool_outcome("a", name, "{}", ToolStatus.ERROR, "failed", retryable=retryable,
-                                     metrics={"invalid_tool_arguments_count": int(invalid)})
+                                     input_rejected=invalid)
                 plan_tool_batch(run, [error.call], {name}).reserve(run)
                 run.record_outcome(error)
                 second = LLMToolCall("b", name, "{}")
@@ -153,6 +153,24 @@ class ToolSelectionTests(unittest.TestCase):
                     batch.reserve(run)
                     self.assertEqual((2, 2), (run.tool_calls, run.tool_cost_units))
                     self.assertFalse(plan_tool_batch(run, [third], {name}).executable)
+
+    def test_only_one_changed_input_after_preflight_rejection_never_after_uncertain_write(self):
+        name = "profile_update"
+        for rejected in (False, True):
+            run = AgentRun(messages=[])
+            first = tool_outcome("a", name, "{}", ToolStatus.ERROR, "failed", input_rejected=rejected,
+                                 retryable=not rejected)
+            plan_tool_batch(run, [first.call], {name}).reserve(run)
+            run.record_outcome(first)
+            self.assertFalse(plan_tool_batch(run, [first.call], {name}).executable)
+            second = tool_outcome("b", name, '{"old_text":"one"}', ToolStatus.ERROR, "invalid", input_rejected=True)
+            third = LLMToolCall("c", name, '{"old_text":"two"}')
+            batch = plan_tool_batch(run, [second.call, third], {name})
+            self.assertEqual((second.call,) if rejected else (), batch.executable)
+            if rejected:
+                batch.reserve(run)
+                run.record_outcome(second)
+                self.assertFalse(plan_tool_batch(run, [third], {name}).executable)
 
     def test_feedback_is_recorded_once_even_if_arguments_change(self):
         run = AgentRun(messages=[])

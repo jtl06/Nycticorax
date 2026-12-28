@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
@@ -9,7 +8,7 @@ from itertools import chain
 from typing import Any, TypeVar
 
 from nycti.db.models import Memory
-from nycti.formatting import format_current_date_context, format_current_datetime_context
+from nycti.formatting import format_current_datetime_context
 from nycti.llm.types import EmbeddingResult
 from nycti.member_aliases import (
     MatchedMemberAlias,
@@ -18,7 +17,7 @@ from nycti.member_aliases import (
     member_alias_matches,
     member_identity_names,
 )
-from nycti.memory.lifecycle import build_memory_retrieval_plan, recall_labels
+from nycti.memory.lifecycle import recall_labels
 from nycti.memory.visibility import is_member_fact
 from nycti.memory.watchlists import watchlist_order
 from nycti.procedures.service import format_procedure_matches
@@ -27,31 +26,6 @@ from nycti.timing import elapsed_ms
 T = TypeVar("T")
 
 MAX_RELATED_MEMORY_USERS = 3
-CHANNEL_SEND_HINT_RE = re.compile(
-    r"\b(?:send|post|announce)\b.{0,80}\b(?:channel|chan|#|in|to)\b",
-    re.IGNORECASE | re.DOTALL,
-)
-DATETIME_RELEVANCE_RE = re.compile(
-    r"\b(?:today|tomorrow|yesterday|tonight|current|currently|latest|recent|now|"
-    r"this\s+(?:week|month|year)|next\s+(?:week|month|year)|date|time|schedule|"
-    r"remind|news|market|stock|price|earnings|weather)\b",
-    re.IGNORECASE,
-)
-MEMORY_RELEVANCE_RE = re.compile(
-    r"\b(?:i|i'm|im|me|my|mine|we|our|us|remember|again|prefer|favorite|recommend|"
-    r"should\s+i|job|work|project|plan|goal|hobby|like|dislike|lore|traditions|inside jokes?)\b",
-    re.IGNORECASE,
-)
-# Only standalone basket requests require complete coverage. A mention inside
-# a comparison, ranking or follow-up does not imply a quote for every symbol.
-WATCHLIST_REPORT_RE = re.compile(
-    r"(?:quote|price)\s+(?:my|our)\s+(?:watchlist|stocks?|portfolio)|"
-    r"(?:how(?:'?s|\s+are)\s+)?stocks?\s+(?:i|we)\s+(?:care(?:\s+about)?|follow|track)|"
-    r"(?:(?:my|our)\s+)?(?:watchlist|portfolio)\s+(?:update|report|today|now)|"
-    r"(?:stock|overnight|premarket|after[- ]hours?|24[- ]hour)\s+report|"
-    r"(?:(?:my|our)\s+)?(?:stocks?|portfolio)|watchlist",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -128,7 +102,6 @@ class ChatContextBuilder:
         guild_id: int | None,
         user_id: int,
         prompt: str,
-        context_text: str,
         include_memories: bool,
         members: MemberContext,
         now: datetime | None = None,
@@ -142,10 +115,6 @@ class ChatContextBuilder:
         memory_relevant = include_memories and settings.memory_enabled
         if metrics is not None:
             metrics.update(ctx_tz_ms=0, ctx_mem_flag_ms=0, ctx_profile_ms=0)
-        format_datetime = (
-            format_current_datetime_context if should_include_datetime_for_prompt(prompt)
-            else format_current_date_context
-        )
 
         snapshots = watchlist = None
         if memory_relevant:
@@ -153,9 +122,7 @@ class ChatContextBuilder:
                 session, user_id=user_id, guild_id=guild_id, now=current_now, settings=settings,
             ))
         channel_aliases: list[Any] = []
-        if guild_id is not None and should_include_channel_aliases_for_prompt(
-            prompt=prompt, context_text=context_text,
-        ):
+        if guild_id is not None:
             channel_aliases = await _timed(metrics, "ctx_chan_alias_ms", self.channel_alias_service.list_aliases(
                 session, guild_id=guild_id,
             ))
@@ -177,16 +144,11 @@ class ChatContextBuilder:
 
         memories: list[Memory] = []
         if memory_relevant:
-            retriever_settings = getattr(getattr(memory, "retriever", None), "settings", None)
-            plan = build_memory_retrieval_plan(
-                prompt, maximum=getattr(retriever_settings, "memory_retrieval_limit", 6),
-            )
             started = time.perf_counter()
             snapshots, memories = await memory.recall_for_prompt(
                 session, user_id=user_id, guild_id=guild_id, query=prompt, now=current_now,
                 query_embedding=embedding_result.embedding if embedding_result is not None else None,
                 settings=settings,
-                limit=plan.limit, include_history=plan.include_history,
                 timings=metrics, related_user_ids=members.related_user_ids,
             )
             if metrics is not None:
@@ -206,11 +168,9 @@ class ChatContextBuilder:
 
         format_started_at = time.perf_counter()
         prepared = PreparedChatContext(
-            current_datetime_text=format_datetime(current_now, settings.timezone_name),
+            current_datetime_text=format_current_datetime_context(current_now, settings.timezone_name),
             memories_block=format_memories_block(general),
-            personal_profile_block=format_personal_profile_block(
-                settings.personal_profile_md if memory_relevant else ""
-            ),
+            personal_profile_block=settings.personal_profile_md if memory_relevant else "",
             channel_alias_block=format_channel_alias_block(channel_aliases),
             member_alias_block=format_member_reference_block(members.aliases, members.identities),
             mentioned_user_memories_block=format_related_memories_block(related),
@@ -218,7 +178,7 @@ class ChatContextBuilder:
             memory_snapshot_source_count=snapshots.source_count if snapshots is not None else 0,
             market_watchlist_block=format_market_watchlist_block(watchlist),
             market_watchlist_symbols=tuple(getattr(watchlist, "symbols", ()) or ()),
-            memory_enabled=settings.memory_enabled,
+            memory_enabled=memory_relevant,
             retrieved_memories=memories,
             memory_retrieval_ms=retrieval_ms + embedding_ms,
             procedure_memory_block=format_procedure_matches(procedures),
@@ -256,12 +216,6 @@ def format_market_watchlist_block(watchlist: object | None) -> str:
     return "\n".join(lines) or "(none)"
 
 
-def required_watchlist_symbols_for_request(request_text: str, symbols: Iterable[str]) -> tuple[str, ...]:
-    if WATCHLIST_REPORT_RE.fullmatch(request_text.strip(" \t\r\n?!.")) is None:
-        return ()
-    return _normalized_symbols(symbols)
-
-
 def _memory_line(memory: Any, member_id: int | None = None) -> str:
     tags = [str(getattr(memory, "memory_kind", None) or "fact")]
     status = getattr(memory, "status", None) or "active"
@@ -296,10 +250,6 @@ def format_related_memories_block(related_memories: dict[int, list[object]]) -> 
     ) or "(none)"
 
 
-def format_personal_profile_block(profile_md: str) -> str:
-    return profile_md.strip() or "(none)"
-
-
 def format_channel_alias_block(aliases: Iterable[object]) -> str:
     rendered = [f"- {getattr(alias, 'alias')}: channel_id={getattr(alias, 'channel_id')}" for alias in aliases]
     return "\n".join(rendered) if rendered else "(none configured)"
@@ -324,15 +274,3 @@ def select_related_memory_user_ids(
             if len(selected) == MAX_RELATED_MEMORY_USERS:
                 break
     return selected
-
-
-def should_include_channel_aliases_for_prompt(*, prompt: str, context_text: str) -> bool:
-    return bool(CHANNEL_SEND_HINT_RE.search(f"{prompt}\n{context_text}"))
-
-
-def should_include_datetime_for_prompt(prompt: str) -> bool:
-    return bool(DATETIME_RELEVANCE_RE.search(prompt))
-
-
-def should_retrieve_personal_memories_for_prompt(prompt: str) -> bool:
-    return bool(MEMORY_RELEVANCE_RE.search(prompt))

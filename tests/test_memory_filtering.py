@@ -2,20 +2,11 @@ from __future__ import annotations
 
 import json
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
-from nycti.memory.filtering import (
-    contains_sensitive_pattern,
-    has_emoji_meaning_signal,
-    has_explicit_working_memory_directive,
-    has_guild_lore_signal,
-    has_guild_shared_configuration_signal,
-    has_memory_retraction_signal,
-    lexical_similarity,
-    should_skip_memory_extraction,
-)
+from nycti.memory.filtering import contains_sensitive_pattern, eligible_memory_text, lexical_similarity
 from nycti.memory.extractor import MemoryCandidate, MemoryExtractor
 from nycti.memory.lifecycle import MemoryKind, MemoryOperation
 from nycti.memory.profile import (
@@ -26,77 +17,12 @@ from nycti.memory.visibility import MemoryVisibility
 from nycti.llm.types import LLMResult, LLMUsage
 
 
-# (case name, message, expected skip, expected reason)
-SKIP_CASES: tuple[tuple[str, str, bool, str], ...] = (
-    ("low_value_chatter", "lol", True, "low_value"),
-    ("preference_signal", "I prefer crunchy tacos over soft tacos.", False, "candidate"),
-    ("project_signal", "I'm working on a retro racing game after work.", False, "candidate"),
-    ("first_person_location", "I live in Chicago", False, "candidate"),
-    ("first_person_diet", "I am vegetarian", False, "candidate"),
-    ("first_person_family", "I have two children", False, "candidate"),
-    ("first_person_skill", "I code in Rust", False, "candidate"),
-    ("ordinary_addressed_question", "What is OpenAI's newest model?", True, "no_durable_signal"),
-    ("generic_project_question", "Can you explain the project deadline?", True, "no_durable_signal"),
-    ("explicit_memory_update", "Remember that I no longer work at Acme.", False, "candidate"),
-    ("goal_signal", "I want to get a job at Optiver.", False, "candidate"),
-    (
-        "transient_phone_plan_shopping",
-        "I want a phone plan that gives me a good iPhone deal.",
-        True,
-        "transient",
-    ),
-    ("transient_promo_hunting", "I want a free Apple Watch promotion.", True, "transient"),
-    (
-        "transient_link_request",
-        "Please give me official Cartier product page links for the Tank and Santos.",
-        True,
-        "transient",
-    ),
-)
-
-# (case name, local signal detector, text, expected)
-SIGNAL_CASES: tuple[tuple[str, Callable[[str], object], str, bool], ...] = (
-    (
-        "working_with_temporary_scope",
-        has_explicit_working_memory_directive,
-        "Remember that I am using Zed for the next 7 days.",
-        True,
-    ),
-    ("working_without_temporary_scope", has_explicit_working_memory_directive, "Remember that I use Zed.", False),
-    ("retraction_first_person", has_memory_retraction_signal, "I no longer work at Acme.", True),
-    ("retraction_third_person", has_memory_retraction_signal, "MemberA no longer works at Acme.", False),
-    ("lore_group_convention", has_guild_lore_signal, "We always call broken deploys a moon launch.", True),
-    ("lore_running_joke", has_guild_lore_signal, "That is a running joke in this server.", True),
-    ("lore_personal_fact", has_guild_lore_signal, "MemberC likes mechanical keyboards.", False),
-    (
-        "emoji_custom_with_explanation",
-        has_emoji_meaning_signal,
-        "We use <:fatfroghmm:900000629420261812> when something is confusing.",
-        True,
-    ),
-    ("emoji_shortcode_means", has_emoji_meaning_signal, ":fatfrognod: means strong agreement.", True),
-    ("non_ascii_shortcode", has_emoji_meaning_signal, ":\u0130\u0131: means yes", False),
-    ("emoji_without_explanation", has_emoji_meaning_signal, "yeah sure <:fatfrognod:123>", False),
-    (
-        "shared_config_going_forward",
-        has_guild_shared_configuration_signal,
-        "Going forward, include NVDA and MU in market reports.",
-        True,
-    ),
-    ("shared_config_our_watchlist", has_guild_shared_configuration_signal, "Use this as our shared watchlist.", True),
-    ("shared_config_personal", has_guild_shared_configuration_signal, "I personally follow NVDA and MU.", False),
-)
-
-
 class MemoryFilteringTests(unittest.TestCase):
     def test_sensitive_content_is_rejected(self) -> None:
         self.assertTrue(contains_sensitive_pattern("my password is swordfish123"))
-        self.assertEqual(should_skip_memory_extraction("my API key is sk-1234567890abc")[1], "sensitive")
-        self.assertEqual(
-            should_skip_memory_extraction("I own 500 shares of NVDA at a $90 cost basis.")[1],
-            "sensitive",
-        )
         for text in (
+            "my API key is sk-1234567890abc",
+            "I own 500 shares of NVDA at a $90 cost basis.",
             "My net worth target is $20 million.",
             "I weigh 205 pounds.",
             "I am converting to Islam.",
@@ -104,31 +30,13 @@ class MemoryFilteringTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertTrue(contains_sensitive_pattern(text))
+                self.assertFalse(eligible_memory_text(text))
 
-    def test_explicit_correction_reaches_classifier_without_weakening_safety(self) -> None:
-        self.assertEqual(
-            (False, "explicit_correction"),
-            should_skip_memory_extraction("suxx2succ", correction_context=True),
-        )
-        self.assertEqual(
-            "sensitive",
-            should_skip_memory_extraction(
-                "the corrected API key is sk-1234567890abc",
-                correction_context=True,
-            )[1],
-        )
-
-    def test_should_skip_memory_extraction_classifies_messages(self) -> None:
-        for name, message, expected_skip, expected_reason in SKIP_CASES:
-            with self.subTest(name, message=message):
-                skip, reason = should_skip_memory_extraction(message)
-                self.assertEqual(expected_skip, skip)
-                self.assertEqual(expected_reason, reason)
-
-    def test_local_signals_require_explicit_language(self) -> None:
-        for name, detector, text, expected in SIGNAL_CASES:
-            with self.subTest(name, text=text):
-                self.assertEqual(expected, bool(detector(text)))
+    def test_local_filter_checks_data_not_english_intent(self) -> None:
+        for text in ("", "  ", "<:test:1234>", "!!!", ":test: :test:", "<a:example:123>"):
+            self.assertFalse(eligible_memory_text(text), text)
+        for text in ("lol", "Zed", "not anymore", "Tea?", "Me gusta el modo oscuro.", "明日から電車で通勤"):
+            self.assertTrue(eligible_memory_text(text), text)
 
     def test_lexical_similarity_prefers_overlap(self) -> None:
         high = lexical_similarity(
@@ -178,6 +86,13 @@ def _payload(
             **typed,
         }
     )
+
+
+def _judgment(raw: str, evidence: str) -> str:
+    """Supply one verbatim author sentence in the production extractor's facts array."""
+    fact = json.loads(raw)
+    return json.dumps({"should_store": fact.pop("should_store"), "contains_sensitive": fact.pop("contains_sensitive"),
+                       "facts": [{"evidence": evidence, **fact}]})
 
 
 def _extractor(client: _MemoryLLMClient) -> MemoryExtractor:
@@ -235,7 +150,7 @@ _WORKING_EDITOR = _payload(
 SCOPE_CASES = (
     _ExtractCase(
         "explicit_group_convention_becomes_lore",
-        _payload("lore", "Calls broken deploys moon launches", ["deploy"], "lore"),
+        _payload("lore", "Calls broken deploys moon launches", ["deploy", "server_convention"], "lore"),
         "We always call broken deploys a moon launch.",
         context="MemberB: the deploy failed again",
         expect={"suggested_visibility": MemoryVisibility.LORE},
@@ -247,7 +162,7 @@ SCOPE_CASES = (
         _payload(
             "lore", "Use fatfroghmm when something is confusing", [], "lore",
             confidence=0.96, memory_kind="lore", operation="upsert", predicate="emoji_meaning",
-            value="thinking about or confused by something", emoji_name="fatfroghmm",
+            value="something is confusing", emoji_name="fatfroghmm",
         ),
         "We use <:fatfroghmm:900000629420261812> when something is confusing.",
         expect={
@@ -317,16 +232,17 @@ NORMALIZATION_CASES = (
     ),
     _ExtractCase(
         "retraction_signal_only_in_context_is_rejected",
-        _RETRACT_EMPLOYER,
+        _payload("project", "", ["employer"], "private", evidence="I no longer work at Acme.",
+                 memory_kind="fact", operation="retract", predicate="employer", value=""),
         "I am discussing my ongoing Acme project.",
         context="MemberA: I no longer work at Acme",
         expect=None,
     ),
     _ExtractCase(
-        "working_kind_without_temporary_request_is_durable",
+        "working_kind_never_silently_becomes_durable",
         _WORKING_EDITOR,
         "Remember that I use Zed for migrations.",
-        expect={"memory_kind": MemoryKind.FACT, "ttl_days": None},
+        expect={"memory_kind": MemoryKind.WORKING, "ttl_days": 7},
     ),
     _ExtractCase(
         "temporary_request_cannot_be_saved_forever",
@@ -434,7 +350,7 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
     async def _run_extract_cases(self, cases: tuple[_ExtractCase, ...]) -> None:
         for case in cases:
             with self.subTest(case.name):
-                client = _MemoryLLMClient(case.payload)
+                client = _MemoryLLMClient(_judgment(case.payload, case.message))
                 kwargs = {"correction_context": True} if case.correction_context else {}
                 candidate = await _extract_one(client, case.message, case.context, **kwargs)
                 if case.expect is None:
@@ -458,10 +374,11 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
         for key, value in (
             ("confidence", "NaN"), ("confidence", True), ("confidence", float("inf")),
             ("confidence", 101), ("contains_sensitive", None), ("contains_sensitive", "uncertain"),
-            ("tags", None), ("memory", ["text"]),
+            ("tags", None), ("memory", ["text"]), ("evidence", None), ("operation", "maybe"),
+            ("memory_kind", "bogus"), ("ttl_days", False), ("ttl_days", 31),
         ):
             with self.subTest(field=key, value=value):
-                client = _MemoryLLMClient(json.dumps({**valid, key: value}))
+                client = _MemoryLLMClient(_judgment(json.dumps({**valid, key: value}), "Remember I prefer dark mode."))
                 candidate = await _extract_one(client, "Remember I prefer dark mode.")
                 self.assertIsNone(candidate)
 
@@ -473,7 +390,8 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
             "private",
         )
 
-        candidate = await _extract_one(_MemoryLLMClient(payload), "I prefer " + ("detailed context " * 60))
+        message = "I prefer " + ("detailed context " * 60)
+        candidate = await _extract_one(_MemoryLLMClient(_judgment(payload, message)), message)
 
         assert candidate is not None
         self.assertEqual(320, len(candidate.summary))
@@ -489,25 +407,27 @@ class MemoryExtractorScopeTests(unittest.IsolatedAsyncioTestCase):
         await self._run_extract_cases(NORMALIZATION_CASES)
 
     async def test_unexplained_emoji_cannot_be_saved_as_a_meaning(self) -> None:
-        client = _MemoryLLMClient(
-            _payload(
-                "lore", "Means agreement", ["emoji_meaning"], "lore",
-                confidence=0.96, memory_kind="lore", value="agreement", emoji_name="fatfrognod",
-            )
+        message = "yeah sure <:fatfrognod:900000223487502401>"
+        raw = _payload("lore", "Means agreement", ["emoji_meaning"], "lore", confidence=0.96,
+                       memory_kind="lore", value="agreement", emoji_name="fatfrognod")
+        candidates, result = await _extractor(_MemoryLLMClient(_judgment(raw, message))).extract_many(
+            current_message=message, recent_context="MemberB: agreement",
         )
-
-        candidates, result = await _extractor(client).extract_many(
-            current_message="yeah sure <:fatfrognod:900000223487502401>",
-            recent_context="",
-        )
-
         self.assertEqual([], candidates)
-        self.assertIsNone(result)
+        self.assertIsNotNone(result)
+
+    async def test_model_declines_ordinary_turns_and_sensitive_input_is_never_sent(self):
+        client = _MemoryLLMClient('{"should_store":false,"contains_sensitive":false,"facts":[]}')
+        for text in ("My password is hidden.", "API key", ":test:"):
+            self.assertIsNone(await _extract_one(client, text, correction_context=True))
+        self.assertEqual("", client.user_prompt)
+        self.assertIsNone(await _extract_one(client, "Is this a good promotion?"))
+        self.assertIn("Is this a good promotion?", client.user_prompt)
 
     async def test_ticker_symbols_are_keyed_scoped_and_validated(self) -> None:
         for case in TICKER_CASES:
             with self.subTest(case.name):
-                client = _MemoryLLMClient(case.payload)
+                client = _MemoryLLMClient(_judgment(case.payload, case.message))
                 candidates, _ = await _extractor(client).extract_many(
                     current_message=case.message,
                     recent_context=case.context,

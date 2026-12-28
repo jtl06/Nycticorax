@@ -30,7 +30,6 @@ class ReplayRequest:
     prepared: PreparedChatContext
     actor: str = BENCHMARK_USER_NAME
     lines: tuple[str, ...] = ()
-    caller_history: tuple[str, ...] = ()
     image_attachment_urls: tuple[str, ...] = ()
     image_context_lines: tuple[str, ...] = ()
     tools: ToolRunner | None = None

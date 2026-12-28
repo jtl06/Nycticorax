@@ -72,7 +72,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 if learn:
                     memory.schedule.assert_called_once_with(
                         guild_id=2, channel_id=3, user_id=1, source_message_id=4,
-                        current_message=request.prompt, recent_context="\n".join(recent), correction_context=True,
+                        current_message=request.prompt, recent_context="\n".join(recent), correction_context=True, public_source=False,
                     )
                     procedures.schedule_from_reply.assert_called_once_with(
                         guild_id=2, channel_id=3, user_id=1, source_message_id=4, request_text=request.prompt, reply=reply,
@@ -105,16 +105,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 await memory.set_enabled(db, user, True)
                 await memory.apply_personal_profile_update(db, user_id=user, profile_md=original)
 
-        self.llm.complete_chat_turn.return_value = _turn("Done, I deleted it.")
-        no_write = await agent.respond(replace(self.request, prompt="remove that from my profile"))
-        self.assertEqual("failed", no_write.status)
-        self.assertNotIn("deleted", no_write.text)
-        self.assertIn("/memory profile:true", no_write.text)
+        self.llm.complete_chat_turn.return_value = _turn("Which detail?")
+        no_write = await agent.respond(replace(self.request, prompt="remove something from my profile"))
+        self.assertEqual("Which detail?", no_write.text)
+        self.assertFalse(no_write.receipts)
+        self.assertIsNone(self.request.writes.latest)
 
         async def edit(prompt, action, *, old=None, new=None, extra=None, previous="", user=1):
-            request = replace(self.request, prompt=prompt, caller_history=(previous,) if previous else (),
-                              user_id=user, writes=WriteReceipts(),
-                              context_lines=["Nycti: Welcome, Captain Compass!", "Pax: Add 'likes trains' to my profile."])
+            request = replace(self.request, prompt=prompt, user_id=user, writes=WriteReceipts(),
+                              context_lines=[previous, "Nycti: Which detail?"])
             args = json.dumps({"action": action, "old_text": old, "new_text": new, "also_remove": extra})
             self.llm.complete_chat_turn.return_value = _turn("", LLMToolCall("edit", "profile_update", args))
             reply = await agent.respond(request)
@@ -129,26 +128,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 return reply.text, await memory.get_personal_profile_md(db, user)
 
         for prompt, action, args in (
-            ("hi", "remove", {"old": "Captain Compass"}),
-            ("remove that from Pax's profile", "remove", {"old": "Captain Compass"}),
-            ("don't delete that from my profile", "remove", {"old": "Captain Compass"}),
-            ("can you edit my profile?", "remove", {"old": "Captain Compass"}),
-            ("remove that from my profile", "remove", {"old": "Prefers paper maps"}),
-            ("remove this: Captain Compass", "remove", {"old": "Captain Compass"}),
-            ("remove this: Captain Compass", "remove", {"old": "Captain Compass", "previous": "show Pax's profile"}),
-            ("remove that", "remove", {"old": "Captain Compass", "previous": "show my profile"}),
-            ("remove Captain Compass from Pax's profile", "remove", {"old": "Captain Compass", "previous": "show my profile"}),
-            ("remove Captain Compass and remove maps", "remove", {"old": "Captain Compass", "previous": "show my profile"}),
-            ("remove Captain Compass and remove trains", "remove",
-             {"old": "Captain Compass", "extra": ["trains"], "previous": "show my profile"}),
-            ("remove Captain Compass and remove Compass", "remove",
-             {"old": "Captain Compass", "extra": ["Compass"], "previous": "show my profile"}),
-            ("remove Captain Compass and remove maps", "remove",
-             {"old": "Captain Compass", "extra": ["paper maps"], "previous": "show my profile"}),
-            ("please fix my title", "remove", {"old": "Prefers paper maps"}),
-            ("yes, go ahead", "replace", {"old": "Captain Compass", "new": "likes trains", "previous": "fix my title"}),
-            ("remove that from my profile", "add", {"new": "that"}),
-            ("add likes maps to my profile", "add", {"new": "likes trains"}),
+            ("that bit", "remove", {"old": "Captain Compass", "extra": ["trains"]}),
+            ("both", "remove", {"old": "Captain Compass", "extra": ["Compass"]}),
+            ("go for it", "remove", {"old": "never saved"}),
             ("add @Someone to my profile", "add", {"new": "@Someone"}),
             ("add my password is hidden to my profile", "add", {"new": "my password is hidden"}),
         ):
@@ -158,15 +140,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(original, profile)
 
         self.assertEqual(("Updated your profile.", "- Title: Compass\n- Prefers paper maps"),
-                         await edit("pls fix my title", "replace", old="Captain Compass", new="Compass"))
+                         await edit("the title, shorter", "replace", old="Captain Compass", new="Compass"))
         self.assertEqual(("Removed that from your profile.", "- Prefers paper maps"),
-                         await edit("can u remove that from my profile?", "remove", old="Compass"))
+                         await edit("the nautical thing etc", "remove", old="Compass", previous="Tester: drop that"))
         self.assertEqual(("Removed that from your profile.", ""),
                          await edit("delete Prefers paper maps from my profile", "remove", old="Prefers paper maps"))
         self.assertEqual(("Added to your profile.", "likes maps"),
-                         await edit("add likes maps to my profile", "add", new="likes maps"))
+                         await edit("cartography fan", "add", new="likes maps"))
         self.assertEqual(("Updated your profile.", "likes trains"),
-                         await edit("replace maps with trains in my profile", "replace", old="maps", new="trains"))
+                         await edit("mejor los trenes", "replace", old="maps", new="trains"))
         await edit("add 'likes maps' to my profile", "add", new="likes maps")
         self.assertEqual(("Profile unchanged. Each phrase must match exactly once in your profile.", "likes trains\nlikes maps"),
                          await edit("remove trains and likes from my profile", "remove", old="trains", extra=["likes"]))
@@ -181,6 +163,31 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         denied, empty = await edit("add likes maps to my profile", "add", user=3, new="likes maps")
         self.assertIn("unchanged", denied)
         self.assertEqual("", empty)
+
+    async def test_model_can_correct_a_bad_edit_target_before_any_write(self):
+        agent, services = build_application(self.runtime)
+        agent.orchestrator.telemetry_writer = None
+        self.addAsyncCleanup(agent.close)
+        await self.database.init_models()
+        memory = services.memory
+        async with self.database.session_factory.begin() as db:
+            await memory.set_enabled(db, 1, True)
+            await memory.apply_personal_profile_update(db, user_id=1, profile_md="Title: Map maker\nLikes tea")
+
+        def remove(text):
+            args = json.dumps({"action": "remove", "old_text": text})
+            return _turn("", LLMToolCall(text, "profile_update", args))
+
+        self.llm.complete_chat_turn.side_effect = [remove("cartographer"), remove("Map maker")]
+        request = replace(self.request, prompt="the cartographer bit", context_lines=["Tester: lose the title"])
+        with patch.object(type(memory), "apply_personal_profile_update", wraps=memory.apply_personal_profile_update) as write:
+            reply = await agent.respond(request)
+        write.assert_awaited_once()
+        self.assertEqual(2, self.llm.complete_chat_turn.await_count)
+        self.assertEqual(("Removed that from your profile.",), reply.receipts)
+        self.assertEqual(reply.receipts[0], reply.text)
+        async with self.database.session() as db:
+            self.assertEqual("Likes tea", await memory.get_personal_profile_md(db, 1))
 
     async def test_profile_edit_rechecks_opt_in_and_original_note_after_the_model_call(self):
         agent, services = build_application(self.runtime)

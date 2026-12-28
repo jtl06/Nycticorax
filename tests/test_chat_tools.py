@@ -9,17 +9,11 @@ from unittest.mock import AsyncMock, patch
 
 from nycti.chat.tool_io import RequestScope
 from nycti.chat.action_confirmation import ActionConfirmationError
-from nycti.chat.tools.content import (
-    python,
-    FINANCIAL_EXTRACT_FOCUS,
-    default_extract_query,
-    focused_extract_query,
-)
 from tool_fakes import offline_executor
 from nycti.chat.tools.executor import ChatToolExecutor
 from nycti.chat.tools.registry import TOOL_SPECS, build_chat_tools
 from nycti.chat.tools import content, handlers, market
-from nycti.chat.tools.content import PythonArguments
+from nycti.chat.tools.content import PythonArguments, python
 from nycti.chat.tools.schemas import (
     CREATE_REMINDER_TOOL_NAME,
     DEEP_RESEARCH_TOOL_NAME,
@@ -177,24 +171,6 @@ class ChatToolParsingTests(unittest.TestCase):
         for name, parser, raw in REJECTED_PAYLOAD_CASES:
             with self.subTest(case=name):
                 self.assertIsNone(parser(raw))
-
-    def test_financial_url_gets_default_focused_extraction_query(self) -> None:
-        self.assertEqual(
-            FINANCIAL_EXTRACT_FOCUS,
-            default_extract_query(
-                "https://investor.nvidia.com/financial-info/quarterly-results/default.aspx"
-            ),
-        )
-        self.assertIsNone(default_extract_query("https://example.com/blog/post"))
-        focused = focused_extract_query(
-            "https://ir.amd.com/news-events/press-releases/detail/1284/results",
-            "revenue and EPS",
-        )
-        self.assertIsNotNone(focused)
-        assert focused is not None
-        self.assertTrue(focused.startswith("exact next-quarter revenue guidance"))
-        self.assertIn("additional focus: revenue and EPS", focused)
-
 
 class ChatToolSchemaTests(unittest.TestCase):
     def test_build_chat_tools_filters_and_orders_tools(self) -> None:
@@ -682,8 +658,6 @@ class _FakeTavilyClient:
         )
 
 
-_FRESH_FINANCE = {"depths": ["basic"], "topics": ["finance"], "time_ranges": ["week"]}
-
 # (case name, arguments, expected recorded Tavily call attributes, expected execution metrics)
 WEB_SEARCH_ROUTING_CASES = (
     (
@@ -698,36 +672,22 @@ WEB_SEARCH_ROUTING_CASES = (
         {"countries": ["china"], "topics": ["general"]},
         {"web_search_country": "china"},
     ),
-    ("ticker_uses_fresh_finance", '{"query":"SPCX ticker SpaceX stock"}', _FRESH_FINANCE, {}),
     (
-        "valuation_uses_fresh_finance",
-        '{"query":"SpaceX and Tesla combined valuation market cap"}',
-        _FRESH_FINANCE,
+        "market_terms_do_not_override_provider_defaults",
+        '{"queries":["SPCX stock price today","Tesla market cap in 2020"]}',
+        {"depths": [None, None], "topics": [None, None], "time_ranges": [None, None]},
         {},
     ),
     (
-        "historical_market_year_has_no_freshness",
-        '{"queries":["Tesla market cap in 2020"],"topic":null,"time_range":null}',
-        {"depths": ["basic"], "topics": ["finance"], "time_ranges": [None]},
-        {},
-    ),
-    (
-        "historical_intent_has_no_freshness",
-        '{"queries":["historical SpaceX stock valuation"],"topic":null,"time_range":null}',
-        {"topics": ["finance"], "time_ranges": [None]},
-        {},
-    ),
-    (
-        "relative_history_has_no_freshness",
-        '{"queries":["Tesla stock valuation five years ago versus the past 3 years"],'
-        '"topic":null,"time_range":null}',
-        {"topics": ["finance"], "time_ranges": [None]},
-        {},
+        "model_selected_finance_and_window",
+        '{"query":"updates","topic":"finance","time_range":"day"}',
+        {"depths": [None], "topics": ["finance"], "time_ranges": ["day"]},
+        {"web_search_topic": "finance", "web_search_time_range": "day"},
     ),
     (
         "model_selected_freshness_is_honored",
         '{"query":"Palworld 1.0 status July 2026","topic":"news","time_range":"month"}',
-        {"depths": ["basic"], "topics": ["news"], "time_ranges": ["month"]},
+        {"depths": [None], "topics": ["news"], "time_ranges": ["month"]},
         {"web_search_topic": "news", "web_search_time_range": "month"},
     ),
 )
@@ -788,7 +748,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         execution = await self._search(tavily_client, '{"queries":["NVDA earnings","AMD earnings","TSMC guidance"]}')
 
         self.assertEqual(tavily_client.calls, ["NVDA earnings", "AMD earnings", "TSMC guidance"])
-        self.assertEqual(tavily_client.depths, ["basic", "basic", "basic"])
+        self.assertEqual(tavily_client.depths, [None, None, None])  # Use the configured provider default.
         self.assertEqual(execution.metrics["web_search_query_count"], 3)
         self.assertIn("Tavily web results for: NVDA earnings", execution.content)
         self.assertIn("Tavily web results for: AMD earnings", execution.content)

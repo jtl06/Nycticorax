@@ -48,18 +48,22 @@ class ToolBatch:
             )
 
 
-def _blocked_signatures(run: AgentRun) -> set[tuple[str, str]]:
-    """Allow one model-requested retry for a transient read failure, never for an uncertain write."""
+def _blocked_attempts(run: AgentRun) -> tuple[set[tuple[str, str]], set[str]]:
+    """An invalid input can be corrected once. Only a transient read can be repeated as-is."""
     blocked = set(run.tool_attempts)
+    attempted = run.attempted_tools
     for outcome in run.outcomes:
         result = outcome.result
-        if result.status != ToolStatus.ERROR or not result.retryable or result.metrics.get("invalid_tool_arguments_count"):
+        if result.status != ToolStatus.ERROR:
             continue
         spec = get_tool_spec(outcome.call.name)
         signature = call_signature(outcome.call)
-        if spec and spec.read_only and not spec.once_per_run and run.tool_attempts[signature] == 1:
+        if result.input_rejected:
+            if spec and spec.once_per_run and sum(n for (name, _), n in run.tool_attempts.items() if name == spec.name) == 1:
+                attempted.discard(spec.name)  # The rejected signature itself stays blocked.
+        elif result.retryable and spec and spec.read_only and not spec.once_per_run and run.tool_attempts[signature] == 1:
             blocked.discard(signature)
-    return blocked
+    return blocked, attempted
 
 
 def plan_tool_batch(
@@ -68,8 +72,7 @@ def plan_tool_batch(
     """Filter by authority and prior attempts before allocating any scarce slots."""
     rejected: list[tuple[LLMToolCall, str, str]] = []
     fresh: list[LLMToolCall] = []
-    signatures = _blocked_signatures(run)
-    attempted = run.attempted_tools
+    signatures, attempted = _blocked_attempts(run)
     for call in tool_calls:
         signature = call_signature(call)
         spec = get_tool_spec(call.name)

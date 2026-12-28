@@ -14,13 +14,12 @@ from nycti.db.models import Memory
 from nycti.llm.types import EmbeddingResult, MemoryModel
 from nycti.memory.consolidation import MemoryConsolidator
 from nycti.memory.extractor import MemoryCandidate, MemoryExtractor
-from nycti.memory.filtering import RESPONSE_STYLE
+from nycti.memory.filtering import RESPONSE_STYLE, contains_sensitive_pattern
 from nycti.memory.lifecycle import (
     MAX_RELATED_ENTITIES,
     MemoryKind,
     MemoryOperation,
     MemoryStatus,
-    build_memory_retrieval_plan,
     close_memory,
     invalidate_derivatives,
     subject_key,
@@ -90,16 +89,12 @@ class MemoryService(MemoryPreferences):
         owner_user_ids: Iterable[int] | None = None,
         visibility_scopes: Iterable[MemoryVisibility | str] | None = None,
         query_embedding: list[float] | None = None, limit: int | None = None,
-        include_history: bool | None = None, now: datetime | None = None,
+        include_history: bool = False, now: datetime | None = None,
     ) -> list[Memory]:
         """Search memories visible to a requester; suitable for a model-callable read tool."""
         query = query.strip()
         if not await self.is_enabled(session, requester_user_id) or not query:
             return []
-        if include_history is None:
-            include_history = build_memory_retrieval_plan(
-                query, maximum=self.retriever.settings.memory_retrieval_limit,
-            ).include_history
         return await self.retriever.retrieve(
             session, owner_user_ids=owner_user_ids, requester_user_id=requester_user_id, guild_id=guild_id, query=query,
             query_embedding=query_embedding, limit=limit, include_history=include_history,
@@ -107,6 +102,8 @@ class MemoryService(MemoryPreferences):
         )
 
     async def generate_retrieval_query_embedding(self, *, query: str) -> EmbeddingResult | None:
+        if contains_sensitive_pattern(query):
+            return None
         return await self._embed(query.strip(), feature="memory_retrieve_embed")
 
     async def generate_memory_storage_embeddings(self, summaries: list[str]) -> EmbeddingResult | None:

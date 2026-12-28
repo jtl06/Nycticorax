@@ -27,11 +27,12 @@ changes.
 
 - `/depth` selects a quick, grounded, or deeper answer. `/cancel` stops a request.
 - `/memory enable:true` opts in. State your usual reply length, humor or technical
-  depth to save a private preference. Shared conventions stay in the server.
+  depth to save a private preference. Shared conventions come from public
+  channels and stay in the server.
   Inspect notes with `/memories` and delete one with `/memory forget:<id>`.
 - With memory on, ask Nycti to change your profile in chat. You can refer to
-  a field by name, shorten it, or follow up on an earlier request without
-  repeating it. Multiple removals save together. View your note privately with
+  a field in your own words or clarify an earlier request. Only a saved edit
+  gets a confirmation receipt. Multiple removals save together. View your note privately with
   `/memory profile:true`, replace it with `/memory profile_text:<note>`, or
   clear it with `/memory clear_profile:true`. This does not erase chat history.
 - Reply "bad bot" to flag a mistake.

@@ -3,7 +3,7 @@ from collections.abc import Iterable
 from datetime import datetime
 import time
 
-from nycti.chat.context import ChatContextBuilder, PreparedChatContext, should_retrieve_personal_memories_for_prompt
+from nycti.chat.context import ChatContextBuilder, PreparedChatContext
 from nycti.db.session import Database
 from nycti.timing import elapsed_ms
 
@@ -26,7 +26,7 @@ async def prepare_chat_context(
 
     async def finish(session, members):
         prepared = await builder.prepare(
-            session, guild_id=guild_id, user_id=user_id, prompt=prompt, context_text=context_text,
+            session, guild_id=guild_id, user_id=user_id, prompt=prompt,
             include_memories=include_memories, members=members, now=now, timing_metrics=timing_metrics,
             prefetched_embedding=(embedding, embedding_ms),
         )
@@ -40,15 +40,9 @@ async def prepare_chat_context(
         return prepared
 
     async with database.session() as session:
-        if not (include_memories and service.embedding_model and prompt.strip()):
+        if not (include_memories and service.embedding_model and prompt.strip()
+                and await service.is_enabled(session, user_id)):
             return await finish(session, await resolve(session))
-        # Personal recall already justifies one shared embedding. Defer member lookup
-        # until afterwards rather than loading identities we would have to discard.
-        members = None if should_retrieve_personal_memories_for_prompt(prompt) else await resolve(session)
-        if members is not None and not members.related_user_ids:
-            return await finish(session, members)
-        if not await service.is_enabled(session, user_id):
-            return await finish(session, members or await resolve(session))
         await session.commit()
 
     started = time.perf_counter()

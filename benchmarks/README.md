@@ -22,10 +22,12 @@ The simulator replays the [archived Standard decisions](results/2026-12-17-mock-
 with synthetic conversations and disposable SQLite. The CLI blocks socket connections.
 CI checks the 38 original turns and 12 targeted retest turns against archived
 tool results and rescored outcomes, ignoring only the order of saved tickers and
-quote rows. A changed result exits nonzero. The one unrecorded intermediate draft
-uses its final answer as a stand-in. These checks catch harness regressions, not
+quote rows. For an archived forced quote repair, the simulator replays the actual
+assistant draft and tool calls up to that point. It reports the retired steps
+separately, and rejects ambiguous archives. A changed grade or tool result exits
+nonzero. These checks catch harness regressions, not
 changes in a live model's judgment.
-Another 38 turns use scripted Claude responses over mock HTTP with real tool
+Another 41 turns use scripted Claude responses over mock HTTP with real tool
 handlers, including a trading halt with stale search results and a switch from a
 friend's chart back to a personal watchlist. Six checks cover alerts and scoring.
 Ten [memory checkpoints](../src/nycti_benchmarks/memory_timeline.py) exercise
@@ -173,7 +175,7 @@ python scripts/run_live_benchmarks.py --mode fixtures --evidence-mode internal \
   --ledger .local/maintenance/experiment.sqlite3
 ```
 
-Omit `--case-id` to run all 25 scenarios (76 turns). Each repeat advances a simulated clock
+Omit `--case-id` to run all 26 scenarios (79 turns). Each repeat advances a simulated clock
 from July 10, 2026 15:30 UTC by the absolute `scenario_minute` of each turn.
 Recent chatter, actual replies, selected references and chart receipts carry forward.
 Synthetic disclosures in `context` seed an opted-in member once; the real memory
@@ -195,6 +197,8 @@ the corrected note, not the old nickname or the other member's preferences.
 preserving the middle of the title and an unrelated preference.
 `mock-revise-3` shortens a title after a delay, a second member's suggestion
 and an informal confirmation. The final read runs after the chat window expires.
+`mock-clarify-3` asks which item to remove, identifies the title by paraphrase,
+and checks the unrelated preference remains after the conversation expires.
 
 Use `--case-id mock-rank-3 --case-id mock-pay-2` for five turns across two
 conversations. The rank case switches from one member's watchlist to a market-wide

@@ -29,15 +29,10 @@ class WatchlistQuoteContextTests(unittest.TestCase):
         self.assertIn("Shared market-report defaults: AMD, GOOG, INTC, MSFT, MU, SNDK", rendered)
         self.assertIn("Default quote basket: AMD, GOOG, INTC, MSFT, MU, NVDA, QQQ, SNDK, SPCX, SPY", rendered)
 
-    def test_guidance_resolves_quote_sense_and_keeps_the_complete_basket(self):
+    def test_guidance_leaves_basket_selection_to_the_model(self):
         guidance = format_available_tool_guidance(
             available_tool_names={"quote"}, market_watchlist_symbols=("NVDA", "AMD", "MU"),
         )
-        self.assertIn("quotation", guidance)
-        self.assertIn("24-hour", guidance)
-        self.assertIn("complete default basket for a bare quote request", guidance)
-        self.assertIn("Stock rankings are market-wide unless", guidance)
-        self.assertNotIn("basket unless the user narrows it", guidance)
-        self.assertNotIn("Preserve the pending basket", guidance)
-        self.assertIn("indices only", guidance)
-        self.assertIn("listing a watchlist does not request live prices", guidance)
+        self.assertIn("user-specified group", guidance)
+        self.assertIn("membership alone does not request prices", guidance)
+        self.assertNotIn("NVDA", guidance)

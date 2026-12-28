@@ -1,11 +1,9 @@
 """Run-level evidence pipeline: grounding guidance, one bounded answer repair, and safe delivery."""
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
 from nycti.chat.action_confirmation import append_authoritative_action_cards
-from nycti.chat.answer_delivery import normalize_discord_answer
 from nycti.chat.evidence import CitationAudit, EvidenceLedger, strip_evidence_display
 from nycti.chat.loop_messages import append_assistant_tool_call_message
 from nycti.chat.orchestrator_support import increment_metric
@@ -73,98 +71,44 @@ def _decision_lines(run: AgentRun, ledger: EvidenceLedger, tool_names: set[str])
     return lines
 
 
-def request_answer_repair(
-    run: AgentRun,
-    turn: LLMChatTurn,
-    *,
-    metrics: Metrics,
-    request_text: str = "",
-    required_quote_symbols: tuple[str, ...] = (),
-    available_tool_names: set[str] | None = None,
-    quote_verification_prompt: str | None = None,
-) -> bool:
-    """Collect all draft defects before spending the single answer-repair turn."""
-    defects: list[tuple[str, str]] = []  # (requirement, metric counter)
-    if quote_verification_prompt:
-        defects.append((quote_verification_prompt, "quote_verification_correction_count"))
-
-    rendered_report = any(outcome.call.name == "market_report" and outcome.result.receipt for outcome in run.outcomes)
-    required = () if rendered_report else tuple(dict.fromkeys(symbol.upper() for symbol in required_quote_symbols))
-    ledger = run.evidence
-    missing_quotes = tuple(symbol for symbol in required if symbol not in ledger.quotes.attempted)
-    fetch_quotes = bool(missing_quotes and available_tool_names and "quote" in available_tool_names)
-    if fetch_quotes:
-        defects.append((
-            "Quote only the missing required symbols: " + ", ".join(missing_quotes)
-            + ". Use disjoint parallel calls if needed, then cover the whole requested set.",
-            "watchlist_quote_correction_count",
-        ))
-        if metrics is not None:
-            metrics["watchlist_quote_missing_symbols"] = ", ".join(missing_quotes)
-
-    coverage = required or tuple(s for s in ledger.quotes.complete if _mentions_symbol(request_text, s))
-    missing_answer = tuple(symbol for symbol in coverage if not _mentions_symbol(turn.text, symbol))
-    if len(coverage) >= 2 and missing_answer and not missing_quotes:
-        defects.append((
-            "Use the existing quote evidence to include: " + ", ".join(missing_answer)
-            + ". Include price and percent move when available; identify failed quotes as unavailable.",
-            "quote_coverage_correction_count",
-        ))
-        if metrics is not None:
-            metrics["quote_coverage_missing_symbols"] = ", ".join(missing_answer)
-
-    if run.evidence_mode == EvidenceMode.CITED:
-        audit = _audit(run, turn.text, metrics)
-        if ledger.items and not audit.valid:
-            defects.append((
-                "Revise the answer once to satisfy the evidence contract (" + audit.repair_problems()
-                + "). Cite supporting IDs exactly as `[E-…]`, use no URL outside the ledger, "
-                "and state uncertainty where the evidence is insufficient."
-                + ("" if run.evidence_guidance_message else "\n\n" + ledger.render_model_guidance()),
-                "evidence_repair_count",
-            ))
-
-    if not defects or not run.use_correction(CorrectionKind.ANSWER_REPAIR):
+def request_answer_repair(run: AgentRun, turn: LLMChatTurn, *, metrics: Metrics) -> bool:
+    """Only a failed citation contract can ask for a revised draft."""
+    if run.evidence_mode != EvidenceMode.CITED or not run.evidence.items:
+        return False
+    audit = _audit(run, turn.text, metrics)
+    if audit.valid or not run.use_correction(CorrectionKind.ANSWER_REPAIR):
         return False
     append_assistant_tool_call_message(run.messages, turn)
     run.messages.append({
         "role": "user",
         "content": (
-            "Revise this draft once to address the following requirements together. "
-            + ("Call tools only for missing evidence." if fetch_quotes or quote_verification_prompt
-               else "Use existing results. Do not call more tools.")
-            + "\n" + "\n".join(f"- {requirement}" for requirement, _ in defects)
+            "Revise the answer once to satisfy the evidence contract (" + audit.repair_problems()
+            + "). Cite supporting IDs exactly as `[E-…]`, use no URL outside the ledger, "
+            "and state uncertainty where the evidence is insufficient. "
+            "Use existing results. Do not call more tools."
+            + ("" if run.evidence_guidance_message else "\n\n" + run.evidence.render_model_guidance())
         ),
     })
     increment_metric(metrics, "answer_repair_count")
-    for _, counter in defects:
-        increment_metric(metrics, counter)
+    increment_metric(metrics, "evidence_repair_count")
     return True
 
 
 def prepare_answer_for_delivery(run: AgentRun, answer: str, *, metrics: Metrics) -> str:
-    normalized = normalize_discord_answer(answer, request_text=run.request_text)
-    if normalized != answer:
-        increment_metric(metrics, "structured_answer_normalized_count")
     cited = run.evidence_mode == EvidenceMode.CITED
-    safe = normalized if cited else strip_evidence_display(normalized)
+    safe = answer if cited else strip_evidence_display(answer)
     ledger = run.evidence
     if ledger.items:
         _record_ledger_metrics(ledger, metrics)
-        audit = _audit(run, normalized, metrics)
+        audit = _audit(run, answer, metrics)
         safe = audit.sanitize(safe)
-        if safe != normalized:
+        if safe != answer:
             increment_metric(metrics, "evidence_sanitized_answer_count")
         if cited and (sources := ledger.delivery_source_list(audit, safe)):
             safe = f"{safe.rstrip()}\n\n{sources}"
     return append_authoritative_action_cards(
         safe, (o.result.proposal for o in run.outcomes if o.result.proposal is not None),
     )
-
-
-def _mentions_symbol(text: str, symbol: str) -> bool:
-    pattern = rf"(?<![A-Za-z0-9]){re.escape(symbol)}(?![A-Za-z0-9])"
-    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _audit(run: AgentRun, answer: str, metrics: Metrics) -> CitationAudit:

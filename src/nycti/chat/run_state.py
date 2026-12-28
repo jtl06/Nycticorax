@@ -29,7 +29,6 @@ class CorrectionKind(StrEnum):
 @dataclass(slots=True)
 class AgentRun:
     messages: list[dict[str, object]]
-    request_text: str = ""
     budget: AgentBudget = field(default_factory=AgentBudget)
     answer_plan: AnswerPlan | None = None
     evidence_mode: EvidenceMode = EvidenceMode.INTERNAL

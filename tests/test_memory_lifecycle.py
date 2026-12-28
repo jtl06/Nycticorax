@@ -22,7 +22,6 @@ from nycti.memory.lifecycle import (
     MemoryKind,
     MemoryOperation,
     MemoryStatus,
-    build_memory_retrieval_plan,
     effective_memory_confidence,
     memory_is_recallable,
 )
@@ -133,14 +132,6 @@ class _ConsolidationLLMClient:
 
 
 class MemoryLifecyclePolicyTests(unittest.TestCase):
-    def test_dynamic_budget_expands_only_for_memory_heavy_requests(self) -> None:
-        self.assertEqual(2, build_memory_retrieval_plan("Explain a deploy", maximum=8).limit)
-        self.assertEqual(4, build_memory_retrieval_plan("What is my current project?", maximum=8).limit)
-        self.assertEqual(4, build_memory_retrieval_plan("What's my editor?", maximum=8).limit)
-        self.assertEqual(8, build_memory_retrieval_plan("What's our server lore?", maximum=8).limit)
-        self.assertEqual(8, build_memory_retrieval_plan("What do you remember about me?", maximum=8).limit)
-        self.assertTrue(build_memory_retrieval_plan("What editor did I use before?", maximum=8).include_history)
-
     def test_confidence_decays_and_reinforcement_offsets_decay(self) -> None:
         now = datetime.now(timezone.utc)
 

@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 import unittest
 
-from nycti.chat.tools.content import url_extract, default_extract_query
+from nycti.chat.tools.content import url_extract
 from nycti.chat.tools.market_pages import market_page_info
 from nycti.chat.tools.market_page_data import MarketPageObservation
 from nycti.chat.tools.content import UrlExtractToolArguments
@@ -66,7 +66,7 @@ class MarketPageTests(unittest.TestCase):
         for url in ("https://stockscan.io/stocks/NVDA/price-history",
                     "https://stockanalysis.com/stocks/mu/", "https://stockanalysis.com/etf/spy/"):
             with self.subTest(url=url):
-                self.assertIsNotNone(default_extract_query(url))
+                self.assertTrue(market_page_info(url).focus)
         for url in ("https://stockanalysis.com.evil.invalid/stocks/mu/",
                     "https://stockanalysis.com@evil.invalid/stocks/mu/",
                     "https://stockanalysis.com:bad/stocks/mu/", "https://stockanalysis.com/p/private",
@@ -95,8 +95,8 @@ class MarketPageTests(unittest.TestCase):
                 self.assertEqual(1, len(calls))
                 self.assertEqual(payload.url, calls[0]["url"])
                 self.assertEqual(5, calls[0]["chunks_per_source"])
-                self.assertIn(expected_focus, calls[0]["query"])
-                self.assertIn("requested detail", calls[0]["query"])
+                self.assertIn(expected_focus, market_page_info(payload.url).focus)
+                self.assertEqual("requested detail", calls[0]["query"])
                 self.assertIn(evidence, result.content)
                 self.assertIn(expected_note, result.content)
                 self.assertTrue(result.content.startswith("Tavily extract for:"))

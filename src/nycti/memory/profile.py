@@ -20,83 +20,28 @@ MAX_PROFILE_CHARS = 1_600
 # Compose fresh opt-in checks, never a cached list of members.
 ENABLED_USERS = select(UserSettings.user_id).where(UserSettings.memory_enabled.is_(True)).correlate(None)
 
-_FIELD_LABEL = re.compile(r"^(?:[-*] )?(?:\*\*)?(?P<name>[\w -]{1,30}):(?:\*\*)?\s*")
-_REMOVE = r"remove|delete|drop|forget"
-_EDIT = rf"add|append|put|save|{_REMOVE}|replace|change|update|edit|fix"
-_DIRECT_EDIT = re.compile(rf"\b({_EDIT})\s+.+\s+my (?:personal |saved |compact )?profile\b")
-_NOT_MY_EDIT = re.compile(rf"\b(?:don['’]?t|do not|never)\s+(?:{_EDIT})\b|['’]s (?:saved )?profile\b")
+_FIELD_LABEL = re.compile(r"^(?:[-*] )?(?:\*\*)?[\w -]{1,30}:(?:\*\*)?\s*")
 
 
-@dataclass(frozen=True, slots=True, repr=False)
-class ProfileEdit:
-    """Caller-owned evidence and a compare-and-swap snapshot, not a command parser."""
-    before: str | None
-    prompt: str
-    history: str
-    recent: str
-
-    @classmethod
-    def requested(
-        cls, prompt: str, profile: str | None, recent: str = "", caller_history: tuple[str, ...] = (),
-    ) -> ProfileEdit:
-        # Only real messages from this Discord account can supply new facts.
-        return cls("" if profile == "(none)" else profile, prompt.casefold(), "\n".join(caller_history).casefold(), recent)
-
-    @property
-    def direct(self) -> bool:
-        """Catch unverified acknowledgments of explicit commands. Not a gate on tool use."""
-        return bool(_DIRECT_EDIT.search(self.prompt))
-
-    def apply(self, action: str, old: str, new: str, also_remove: tuple[str, ...] = ()) -> str:
-        if self.before is None:
-            raise ValueError("Enable memory first with /memory enable:true.")
-        if not self.prompt.strip() or _NOT_MY_EDIT.search(self.prompt):
-            raise ValueError("I can only change your own profile when you ask.")
-        direct = _DIRECT_EDIT.search(self.prompt)
-        if direct and ((direct[1] == "replace" and action != "replace")
-                       or (re.fullmatch(_REMOVE, direct[1]) and action == "add")):
-            raise ValueError("That edit doesn't match your request.")
-        # Shortening a field is a deletion, not an assertion of a new fact.
-        label = _FIELD_LABEL.match(old)
-        kept = new.removeprefix(label[0]) if label else new
-        if new and (not kept or (kept.casefold() not in self.prompt
-                                 and kept.casefold() not in self.history and kept not in old)):
-            raise ValueError("What should the new wording be?")
-        lines = self.before.splitlines()
-        if action == "add":
-            if any(line.lstrip("-* ").casefold() == new.lstrip("-* ").casefold() for line in lines):
-                raise ValueError("That line is already in your profile.")
-            lines.append(new)
-        else:
-            phrases = (old, *also_remove)
-            if action == "remove" and len(re.findall(rf"\b(?:{_REMOVE})\b", self.prompt)) > len(phrases):
-                raise ValueError("I couldn't match all the requested changes.")
-            for phrase in phrases:
-                if not self._referenced(phrase, lines):
-                    raise ValueError("Which part should I change?")
-            _edit_phrases(lines, phrases, new)
-        edited = "\n".join(lines)
-        if edited == self.before:
-            raise ValueError("That is already in your profile.")
-        if len(edited) > MAX_PROFILE_CHARS:
-            raise ValueError(f"That would exceed the {MAX_PROFILE_CHARS}-character profile limit.")
-        return edited
-
-    def _referenced(self, phrase: str, lines: list[str]) -> bool:
-        """The caller can identify a value or its field without repeating the saved line."""
-        target = _FIELD_LABEL.sub("", phrase).lstrip("-* ").casefold()
-        if not target:
-            return False
-        if target in self.history or (self.direct and target in self.recent.casefold()):
-            return True
-        evidence = self.prompt + "\n" + self.history
-        if target in self.prompt and ("my profile" in evidence or self.direct):
-            return True
-        return any(
-            phrase in line and (label := _FIELD_LABEL.match(line))
-            and f"my {label['name'].casefold()}" in evidence
-            for line in lines
-        )
+def patch_profile(
+    before: str, *, action: str, old: str, new: str, also_remove: tuple[str, ...] = (),
+) -> str:
+    """Validate the patch against the note the model saw, never against chat wording."""
+    lines = before.splitlines()
+    if action == "add":
+        if any(line.lstrip("-* ").casefold() == new.lstrip("-* ").casefold() for line in lines):
+            raise ValueError("That line is already in your profile.")
+        lines.append(new)
+    elif action in {"remove", "replace"}:
+        _edit_phrases(lines, (old, *also_remove), new)
+    else:
+        raise ValueError("Unknown profile operation.")
+    edited = "\n".join(lines)
+    if edited == before:
+        raise ValueError("That is already in your profile.")
+    if len(edited) > MAX_PROFILE_CHARS:
+        raise ValueError(f"That would exceed the {MAX_PROFILE_CHARS}-character profile limit.")
+    return edited
 
 
 def _edit_phrases(lines: list[str], phrases: tuple[str, ...], replacement: str) -> None:

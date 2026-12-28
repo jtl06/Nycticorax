@@ -334,7 +334,7 @@ class HistoryContractTests(unittest.TestCase):
     def test_top_ten_request_never_receives_raw_market_fallback(self):
         raw = ("Twelve Data market quote for: Apple Inc. (AAPL)\nInstrument: NASDAQ\nLast price: USD 352.64\n\n"
                "Yahoo Finance public-company valuation for: AAPL | NasdaqGS\nMarket cap (regular-price basis): USD 5.1238T")
-        run = AgentRun(messages=[], request_text="find the top 10 market cap stonk now")
+        run = AgentRun(messages=[{"role": "user", "content": "find the top 10 market cap stonk now"}])
         run.outcomes.append(tool_outcome(call_id="q", tool_name="quote", arguments='{}',
                                        status=ToolStatus.OK, content=raw))
         answer = fallback_text(run)

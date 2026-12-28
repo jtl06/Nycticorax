@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 import math
@@ -46,27 +45,6 @@ PINNED_TAGS = frozenset({"explicit", "corrected", "pinned"})
 MAX_RELATED_ENTITIES = 6
 MAX_PREDICATE_CHARS = 64
 _KEY_PART_RE = re.compile(r"[^a-z0-9]+")
-_DEEP_MEMORY_TERMS = frozenset(
-    "memory memories remember remembered history before previously relationship relationships "
-    "list watchlist lore traditions jokes".split()
-)
-_PERSONAL_MEMORY_TERMS = frozenset("i im me my mine we our again prefer favorite project plan goal".split())
-_HISTORY_TERMS = frozenset("before previously history used former".split())
-
-
-@dataclass(frozen=True, slots=True)
-class MemoryRetrievalPlan:
-    limit: int
-    include_history: bool
-
-
-def build_memory_retrieval_plan(prompt: str, *, maximum: int) -> MemoryRetrievalPlan:
-    # Relevance tokenization removes pronouns, which matter for the recall budget.
-    tokens = set(re.findall(r"[a-z]+", prompt.casefold()))
-    budget = maximum if tokens & _DEEP_MEMORY_TERMS else 4 if tokens & _PERSONAL_MEMORY_TERMS else 2
-    return MemoryRetrievalPlan(max(1, min(budget, maximum)), bool(tokens & _HISTORY_TERMS))
-
-
 _E = TypeVar("_E", bound=StrEnum)
 
 

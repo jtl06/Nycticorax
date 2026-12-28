@@ -12,12 +12,8 @@ from nycti.chat.context import (
     format_channel_alias_block,
     format_memories_block,
     format_market_watchlist_block,
-    format_personal_profile_block,
     format_related_memories_block,
     select_related_memory_user_ids,
-    required_watchlist_symbols_for_request,
-    should_include_channel_aliases_for_prompt,
-    should_include_datetime_for_prompt,
 )
 from nycti.memory.watchlists import ActiveMarketWatchlist
 from nycti.procedures.service import ProcedureMatch
@@ -30,7 +26,6 @@ class ChatContextTests(unittest.TestCase):
             ("memories", lambda: format_memories_block([]), "(none)"),
             ("channel_aliases", lambda: format_channel_alias_block([]), "(none configured)"),
             ("member_aliases", lambda: format_member_reference_block([], []), "(none matched)"),
-            ("whitespace_personal_profile", lambda: format_personal_profile_block("  "), "(none)"),
         ]
         for name, render, expected in cases:
             with self.subTest(name):
@@ -68,25 +63,12 @@ class ChatContextTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(expected, select_related_memory_user_ids(current_user_id=123, **build()))
 
-    def test_should_include_channel_aliases_only_for_cross_channel_send_requests(self) -> None:
-        for prompt, expected in [
-            ("post this in alerts: deploy is live", True),
-            ("can you send a note to the channel?", True),
-            ("remind me tomorrow to check alerts", False),
-            ("what happened in chat earlier?", False),
-            ("tell him the truth and say hello to MemberC", False),
-        ]:
-            with self.subTest(prompt=prompt):
-                self.assertEqual(
-                    expected, bool(should_include_channel_aliases_for_prompt(prompt=prompt, context_text=""))
-                )
-
     def test_build_user_prompt_keeps_context_but_not_duplicate_tool_instructions(self) -> None:
         rendered = build_user_prompt(
             user_name="MemberC",
             user_id=123,
             user_global_name="matthew",
-            owner_context="Current user is the configured bot owner/admin.",
+            is_owner=True,
             prompt="verify the latest nvda earnings",
             context_block="(no recent context)",
             extended_context_block="- older context summary",
@@ -169,7 +151,6 @@ class ChatContextTests(unittest.TestCase):
     def test_build_user_prompt_omits_empty_placeholder_sections(self) -> None:
         rendered = build_user_prompt(
             user_name="MemberC", user_id=123, user_global_name="MemberC",
-            owner_context="Current user is not the configured bot owner/admin.",
             prompt="what do you think?",
             context_block="(no recent context)",
             extended_context_block="(not requested yet; use `channel_ctx` if older Discord context is needed)",
@@ -183,6 +164,7 @@ class ChatContextTests(unittest.TestCase):
         )
 
         self.assertIn("Current request:\nwhat do you think?", rendered)
+        self.assertNotIn("Owner/admin context:", rendered)
         self.assertNotIn("Recent channel context:", rendered)
         self.assertNotIn("Extended channel context:", rendered)
         self.assertNotIn("Included image context:", rendered)
@@ -208,33 +190,6 @@ class ChatContextTests(unittest.TestCase):
             "Default quote basket: AMD, MU, NVDA, SNDK\nPersonal: AMD, NVDA\nShared market-report defaults: MU, SNDK",
             rendered,
         )
-        self.assertEqual(
-            ("AMD", "MU", "NVDA", "SNDK"),
-            required_watchlist_symbols_for_request("hows stock i care", ("NVDA", "AMD", "MU", "SNDK")),
-        )
-        self.assertEqual(
-            (),
-            required_watchlist_symbols_for_request("NVDA price?", ("NVDA", "AMD")),
-        )
-        for prompt in (
-            "and my watchlist?", "what's on my watchlist?", "remove AMD from my watchlist",
-            "top companies by market cap at the close", "market report: top 10 by value",
-            "full market report", "which of my stocks has the highest market cap?",
-            "top 3 of my stocks", "quote my watchlist but only the ETFs", "compare my portfolio to SPY",
-        ):
-            self.assertEqual((), required_watchlist_symbols_for_request(prompt, ("AMD",)), prompt)
-        for prompt in ("quote my watchlist", "watchlist", "our watchlist today", "stocks",
-                       "overnight report", "  My stocks?! ", "price our portfolio"):
-            self.assertEqual(("AMD",), required_watchlist_symbols_for_request(prompt, ("AMD",)), prompt)
-
-    def test_datetime_context_is_gated_by_request_relevance(self) -> None:
-        for prompt, expected in [
-            ("tell me a joke", False),
-            ("what is NVDA trading at now?", True),
-            ("remind me tomorrow", True),
-        ]:
-            with self.subTest(prompt=prompt):
-                self.assertEqual(expected, bool(should_include_datetime_for_prompt(prompt)))
 
 
 def _memory(category: str, summary: str, **fields: object) -> SimpleNamespace:
@@ -261,7 +216,6 @@ class _MemoryService:
         self.own_hits = list(own_hits)
         self.related = related
         self.enabled_user_ids = enabled_user_ids
-        self.retriever = SimpleNamespace(settings=SimpleNamespace(memory_retrieval_limit=8))
         self.settings_calls = self.embedding_calls = self.embedding_usage_records = 0
         self.own_embeddings: list[object] = []
         self.own_limits: list[int | None] = []
@@ -388,11 +342,11 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
             prepared.market_watchlist_block,
         )
         self.assertEqual(("CUSTOM",), prepared.market_watchlist_symbols)
-        self.assertEqual([8], memory.own_limits)
+        self.assertEqual([None], memory.own_limits)
         self.assertEqual({
             "ctx_member_refs_ms", "ctx_member_alias_ms", "ctx_member_ids_ms", "ctx_related_auth_ms",
             "ctx_settings_ms", "ctx_tz_ms", "ctx_mem_flag_ms", "ctx_profile_ms", "ctx_watchlist_ms",
-            "ctx_embed_ms", "ctx_embed_wait_ms", "ctx_embed_usage_ms", "ctx_snapshot_ms",
+            "ctx_embed_ms", "ctx_embed_wait_ms", "ctx_embed_usage_ms", "ctx_snapshot_ms", "ctx_chan_alias_ms",
             "ctx_mem_query_ms", "ctx_prepare_format_ms", "ctx_prepare_ms", "chat_commit_ms",
             "memory_retrieval_ms",
         }, set(timings))
@@ -411,7 +365,7 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(prepared.memory_enabled)
         self.assertEqual((1, 1, []), (memory.settings_calls, memory.embedding_usage_records, memory.own_limits))
         memory.get_active_market_watchlist.assert_not_awaited()
-        self.assertEqual(("(none)", "(none)", "", (), []), (
+        self.assertEqual(("", "(none)", "", (), []), (
             prepared.personal_profile_block, prepared.memories_block, prepared.memory_snapshot_block,
             prepared.market_watchlist_symbols, prepared.retrieved_memories,
         ))
@@ -430,28 +384,17 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("- MemberA: <@987> (user_id=987", prepared.member_alias_block)
         self.assertIn("also MemberA.global, MemberA_user", prepared.member_alias_block)
 
-    async def test_prepare_channel_alias_lookup_follows_send_hint(self) -> None:
-        cases = [
-            ("no_send_hint_skips_lookup", "remind me tomorrow to check deploy", 0, "(none configured)"),
-            ("send_hint_includes_aliases", "post deploy is live in alerts", 1, "alerts: channel_id=123"),
-        ]
-        for name, prompt, expected_calls, expected_block in cases:
-            with self.subTest(name):
-                channel_alias_service = _channel_aliases()
-                prepared = await self._prepare(
-                    _memory_off(), prompt,
-                    channel_alias_service=channel_alias_service, include_memories=False,
-                )
+    async def test_channel_aliases_and_local_time_do_not_depend_on_send_or_time_verbs(self):
+        for prompt in ("what's new?", "post in alerts", "y ahora?"):
+            with self.subTest(prompt=prompt):
+                aliases = _channel_aliases()
+                prepared = await self._prepare(_memory_off(), prompt, channel_alias_service=aliases,
+                                               include_memories=False, now=datetime(2026, 7, 10, 15, tzinfo=timezone.utc))
+                aliases.list_aliases.assert_awaited_once()
+                self.assertIn("alerts: channel_id=123", prepared.channel_alias_block)
+                self.assertEqual("Friday, July 10, 2026 at 3:00 PM UTC", prepared.current_datetime_text)
 
-                self.assertEqual(channel_alias_service.list_aliases.await_count, expected_calls)
-                if expected_calls:
-                    self.assertIn(expected_block, prepared.channel_alias_block)
-                else:
-                    self.assertEqual(prepared.channel_alias_block, expected_block)
-
-    async def test_prepare_includes_profile_and_cheap_lexical_memory_on_every_enabled_turn(
-        self,
-    ) -> None:
+    async def test_prepare_includes_private_profile_and_hybrid_recall_on_enabled_turns(self):
         memory_service = _MemoryService()
         prepared = await self._prepare(
             memory_service,
@@ -459,64 +402,33 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
             now=datetime(2026, 7, 10, 15, 0, tzinfo=timezone.utc),
         )
 
-        self.assertEqual("Friday, July 10, 2026", prepared.current_datetime_text)
         self.assertEqual(1, memory_service.settings_calls)
-        self.assertEqual(0, memory_service.embedding_calls)
-        self.assertEqual([None], memory_service.own_embeddings)
-        self.assertEqual([2], memory_service.own_limits)
+        self.assertEqual(1, memory_service.embedding_calls)
+        self.assertEqual([memory_service.embedding], memory_service.own_embeddings)
+        self.assertEqual([None], memory_service.own_limits)
         self.assertIn("likes keyboards", prepared.personal_profile_block)
         self.assertIn("Likes concise answers", prepared.memory_snapshot_block)
         self.assertEqual(1, prepared.memory_snapshot_source_count)
         self.assertEqual(("AMD", "MU", "NVDA"), prepared.market_watchlist_symbols)
         self.assertIn("Personal: AMD, NVDA", prepared.market_watchlist_block)
 
-    async def test_prepare_own_memory_embedding_and_budget(self) -> None:
-        keyboards = [_memory("preference", "likes keyboards")]
-        cases = [
-            # name, service factory, prompt, embedding calls, own embeddings ("emb" = hybrid), limits, memories_block
-            ("ticker_prefetch_skips_embedding", _MemoryService, "How are NVDA earnings looking?",
-             0, [None], None, None),
-            ("dollar_ticker_is_lexical", _MemoryService, "check $amd", 0, [None], None, None),
-            ("personal_reminder_is_hybrid", _MemoryService, "remind me about my projects", 1, ["emb"], None, None),
-            ("explicit_recall_expands_budget", _MemoryService, "What do you remember about my projects?",
-             None, None, [8], None),
-            ("lexical_hit_still_uses_hybrid_embedding", lambda: _MemoryService(own_hits=keyboards),
-             _KEYBOARD_PROMPT, 1, ["emb"], None, "likes keyboards"),
-            ("unavailable_embedding_falls_back_to_lexical",
-             lambda: _MemoryService(own_hits=keyboards, embedding=None),
-             _KEYBOARD_PROMPT, 1, [None], None, "likes keyboards"),
-        ]
-        for name, make_service, prompt, calls, own_embeddings, limits, memories in cases:
-            with self.subTest(name):
-                memory_service = make_service()
-                prepared = await self._prepare(memory_service, prompt)
+    async def test_recall_uses_the_configured_limit_and_falls_back_to_lexical_on_embedding_failure(self):
+        for prompt in ("$amd", "otra vez", "what did I like before?", _KEYBOARD_PROMPT):
+            for vector in (None, [0.3, 0.5]):
+                with self.subTest(prompt=prompt, vector=vector):
+                    memory = _MemoryService(embedding=vector, own_hits=[_memory("preference", "likes keyboards")])
+                    prepared = await self._prepare(memory, prompt)
+                    self.assertEqual(1, memory.embedding_calls)
+                    self.assertEqual([vector], memory.own_embeddings)
+                    self.assertEqual([None], memory.own_limits)
+                    self.assertIn("likes keyboards", prepared.memories_block)
 
-                if calls is not None:
-                    self.assertEqual(calls, memory_service.embedding_calls)
-                if own_embeddings is not None:
-                    expected = [memory_service.embedding if e == "emb" else e for e in own_embeddings]
-                    self.assertEqual(expected, memory_service.own_embeddings)
-                if limits is not None:
-                    self.assertEqual(limits, memory_service.own_limits)
-                if memories is not None:
-                    self.assertIn(memories, prepared.memories_block)
+    async def test_excluded_memories_never_embed_or_resolve_owners(self):
+        memory = _MemoryService()
+        await self._prepare(memory, "what should user_id=789 get?", include_memories=False, mentioned_user_ids=[789])
+        self.assertEqual((0, [], []), (memory.embedding_calls, memory.enabled_user_lookups, memory.related_embeddings))
 
-    async def test_prepare_skips_related_embedding_when_not_needed(self) -> None:
-        cases = [
-            ("memories_excluded", _MemoryService(), "what should user_id=789 get?",
-             {"include_memories": False, "mentioned_user_ids": [789]}, []),
-            ("related_users_disabled", _MemoryService(enabled_user_ids=()), "explain photosynthesis",
-             {"mentioned_user_ids": [999]}, [(999,)]),
-        ]
-        for name, memory_service, prompt, options, lookups in cases:
-            with self.subTest(name):
-                await self._prepare(memory_service, prompt, **options)
-
-                self.assertEqual(lookups, memory_service.enabled_user_lookups)
-                self.assertEqual(0, memory_service.embedding_calls)
-                self.assertEqual([], memory_service.related_embeddings)
-
-    async def test_previous_speakers_do_not_trigger_semantic_recall_or_expand_history(self):
+    async def test_previous_speakers_do_not_change_recall_limit_or_select_owners(self):
         member = SimpleNamespace(user_id=789, display_name="MemberA", global_name="", username="membera")
         service = _MemoryService()
         prepared = await self._prepare(
@@ -524,7 +436,7 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
             member_alias_service=_member_refs(member),
         )
         self.assertIn("MemberA", prepared.member_alias_block)
-        self.assertEqual((0, [2], []), (service.embedding_calls, service.own_limits, service.related_embeddings))
+        self.assertEqual((1, [None], []), (service.embedding_calls, service.own_limits, service.related_embeddings))
 
     async def test_personal_recall_resolves_member_aliases_once(self):
         refs = _member_refs()
@@ -543,11 +455,16 @@ class ChatContextBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_related_opt_out_during_embedding_drops_access_but_accounts_for_usage(self):
         memory = _MemoryService()
-        memory.get_enabled_user_ids = AsyncMock(side_effect=[(789,), ()])
+        async def opt_out(**kwargs):
+            memory.enabled_user_ids = ()
+            memory.embedding_calls += 1
+            return SimpleNamespace(embedding=memory.embedding)
+
+        memory.generate_retrieval_query_embedding = opt_out
         await self._prepare(memory, "explain photosynthesis", mentioned_user_ids=iter([789]))
         self.assertEqual(memory.embedding_calls, 1)
         self.assertEqual(memory.embedding_usage_records, 1)
-        self.assertEqual(memory.get_enabled_user_ids.await_count, 2)
+        self.assertEqual(memory.enabled_user_lookups, [(789,)])
         self.assertEqual(memory.related_embeddings, [])
 
     async def test_prepare_reuses_one_hybrid_embedding_for_caller_and_related_users(self) -> None:

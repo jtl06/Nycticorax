@@ -7,7 +7,6 @@ import logging
 from nycti.chat.tools import schemas as spec
 from nycti.chat.tools.schemas import ToolInput, argument
 from nycti.chat.tool_io import RequestScope, SearchRead, ToolExecutionResult, ToolStatus
-from nycti.chat.search_policy import web_search_options_for_query
 from nycti.chat.tools.market_pages import market_page_info, market_page_url
 from nycti.chat.tools.market_page_client import render_market_observation
 from nycti.python_sandbox import PythonSandboxError, run_python_sandbox
@@ -28,21 +27,6 @@ from nycti.youtube import (
 )
 
 LOGGER = logging.getLogger(__name__)
-FINANCIAL_URL_HINTS = (
-    "sec.gov/archives/",
-    "ir.",
-    "investor.",
-    "/investor",
-    "/financial",
-    "/earnings",
-    "/quarterly",
-    "/sec-filings",
-    "/press-release",
-)
-FINANCIAL_EXTRACT_FOCUS = (
-    "exact next-quarter revenue guidance amount and range; latest reported quarter and report date; "
-    "actual revenue; adjusted or non-GAAP diluted EPS"
-)
 _TAVILY_ERRORS = (TavilyAPIKeyMissingError, TavilyHTTPError, TavilyDataError)
 
 
@@ -177,7 +161,7 @@ async def python(runtime, payload: PythonArguments, context) -> ToolExecutionRes
 async def web_search(runtime, payload: WebSearchToolArguments, context: RequestScope) -> ToolExecutionResult:
     queries = payload.queries
     topic, time_range, country = payload.topic, payload.time_range, payload.country
-    overrides = {key: value for key, value in {
+    options = {key: value for key, value in {
         "topic": topic, "time_range": time_range, "country": country,
     }.items() if value is not None}
 
@@ -186,10 +170,6 @@ async def web_search(runtime, payload: WebSearchToolArguments, context: RequestS
 
     async def search_one(query: str) -> ToolExecutionResult:
         nonlocal reused, repeated
-        options = web_search_options_for_query(query, configured_depth=getattr(runtime.tavily_client, "search_depth", ""))
-        options.update(overrides)
-        if overrides and options.get("search_depth") is None:
-            options["search_depth"] = "basic"
         key = (query.casefold(), tuple(sorted(options.items())))
         read = context.web_reads.setdefault(key, SearchRead())
         async with read.lock:
@@ -222,7 +202,7 @@ async def web_search(runtime, payload: WebSearchToolArguments, context: RequestS
         "\n\n".join(r.content for r in results), status,
         {"web_search_query_count": len(queries) - reused, "web_search_reused_count": reused,
          "web_search_all_repeated": int(repeated == len(queries)),
-         **{f"web_search_{key}": value for key, value in overrides.items()}},
+         **{f"web_search_{key}": value for key, value in options.items()}},
         provenance=tuple(dict.fromkeys(url for r in results for url in r.provenance)),
         fallback_reply=next((r.fallback_reply for r in results if r.fallback_reply), ""),
     )
@@ -245,7 +225,6 @@ async def image_search(runtime, payload: ImageSearchArguments, context) -> ToolE
 
 async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> ToolExecutionResult:
     url, query = payload.url, payload.query
-    effective_query = focused_extract_query(url, query)
     page = market_page_info(url)
     direct_client = getattr(runtime, "market_page_client", None)
     if page is not None and direct_client is not None and not query:
@@ -255,11 +234,13 @@ async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> Too
                                        {"url_extract_provider": "direct_market"})
         except (OSError, ValueError, TimeoutError):
             LOGGER.info("Direct market page unavailable; using normal URL extraction.")
+    if runtime.tavily_client is None:
+        return ToolExecutionResult("URL extraction is unavailable for this page.", ToolStatus.ERROR)
     try:
         extract_response = await runtime.tavily_client.extract(
             url=url,
-            query=effective_query,
-            chunks_per_source=5 if default_extract_query(url) else 3,
+            query=query or (page.focus if page else None),
+            chunks_per_source=5 if page or query else 3,
         )
     except _TAVILY_ERRORS as exc:
         failure = _tavily_failure("URL extraction", url, exc)
@@ -267,7 +248,7 @@ async def url_extract(runtime, payload: UrlExtractToolArguments, context) -> Too
         return failure
     result = format_tavily_extract_message(
         extract_response,
-        max_chars=3200 if default_extract_query(url) else 1800,
+        max_chars=3200 if page or query else 1800,
     )
     if context is not None and extract_response.results:
         first = extract_response.results[0]
@@ -321,24 +302,6 @@ async def youtube_transcript(runtime, payload: YouTubeTranscriptToolArguments, c
         format_youtube_transcript_summary_message(result, summary=summary.text, query=query),
         ToolStatus.OK, {"youtube_transcript_summary_tokens": summary.usage.total_tokens},
     )
-
-
-def default_extract_query(url: str) -> str | None:
-    page = market_page_info(url)
-    if page is not None:
-        return page.focus
-    normalized = url.strip().casefold()
-    if any(hint in normalized for hint in FINANCIAL_URL_HINTS):
-        return FINANCIAL_EXTRACT_FOCUS
-    return None
-
-
-def focused_extract_query(url: str, query: str | None) -> str | None:
-    financial_focus = default_extract_query(url)
-    cleaned_query = query.strip() if query and query.strip() else None
-    if financial_focus and cleaned_query:
-        return f"{financial_focus}; additional focus: {cleaned_query}"
-    return financial_focus or cleaned_query
 
 
 TOOLS = (

@@ -90,6 +90,7 @@ class BadBotFeedbackTests(unittest.IsolatedAsyncioTestCase):
             ("bare_phrase", is_bad_bot_feedback, "bad bot", True),
             ("phrase_with_detail", is_bad_bot_feedback, "Bad bot: that price is stale", True),
             ("unanchored_phrase", is_bad_bot_feedback, "is this a bad bot benchmark?", False),
+            ("ordinary_reply", is_bad_bot_feedback, "bad bot jokes aside, can you help?", False),
             ("bare_phrase_has_no_detail", feedback_has_correction_detail, "bad bot", False),
             ("correction_detail", feedback_has_correction_detail, "bad bot: MemberA's catchphrase is suxx2succ", True),
         ):

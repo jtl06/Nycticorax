@@ -12,6 +12,7 @@ import discord
 from nycti.agent import AgentRequest
 from nycti.chat.contracts import AgentReply
 from nycti.diagnostics import is_plsfix_request
+from nycti.discord.channel_access import is_public_channel
 from nycti.discord.common import is_configured_guild
 from nycti.discord.invocation import InvocationReason
 from nycti.discord.progress import DiscordResponseProgress, _send_typing_while_pending, _try_send_typing_once
@@ -101,7 +102,7 @@ class DiscordTurn:
             assert bot.user is not None
             self.request = replace(
                 self.request, context_lines=context.lines, context_message_ids=context.message_ids,
-                reply_report_symbols=context.reply_report_symbols, caller_history=context.caller_history,
+                reply_report_symbols=context.reply_report_symbols,
                 image_attachment_urls=context.image_urls, image_context_lines=context.image_lines,
                 mentioned_user_ids=select_human_mentioned_user_ids(message.mentions, bot_user_id=bot.user.id),
                 depth_override=bot._depth_preferences.get(user_id), progress=self.progress,
@@ -140,6 +141,7 @@ class DiscordTurn:
         )
         bot.agent.after_delivery(
             request, response, complete=delivery.complete,
+            public_source=is_public_channel(message.channel, getattr(message.guild, "default_role", None)),
             memory=bot._background_memory_writer, procedures=bot._background_procedure_learner,
         )
         if metrics is not None:

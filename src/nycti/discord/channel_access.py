@@ -3,6 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 
+def is_public_channel(channel: Any, default_role: Any) -> bool:
+    """Guild-wide learning may use only public messages, never private threads."""
+    return _can_view(_permissions_for(channel, default_role)) and not _thread_is_private(channel)
+
+
 async def member_can_view_channel(channel: Any, member: Any) -> bool:
     """Resolve Discord read access, including private-thread membership."""
 

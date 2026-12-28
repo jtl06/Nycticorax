@@ -49,35 +49,56 @@ class RecordedDecisions:
     """Never let a missing/extra call consume the next request's decisions."""
 
     def __init__(self, rows: list[dict]) -> None:
-        self.rows = rows
+        self.retired_repairs: dict[str, dict] = {}
+        self.rows = [self._decisions(row) for row in rows]
         self.index = self.step = self.tool = 0
         self.errors: list[str] = []
 
-    async def complete_chat_turn(self, **kwargs):
-        row = self.rows[self.index]
-        metrics = row["metrics"]
+    def _decisions(self, row: dict) -> tuple[str, list[dict], list[dict], str]:
+        """Replay the model's answer before any retired server-directed quote repair."""
+        case_id, metrics = row["case_id"], row["metrics"]
         steps = [s for s in metrics["_diagnostic_agent_steps_json"] if s.get("prompt_tokens")]
+        calls = metrics["_diagnostic_tool_fixtures_json"]
+        if len(steps) != metrics["agent_model_turn_count"]:
+            raise ValueError(f"Incomplete archived model turns: {case_id}")
+        if not (metrics.get("quote_verification_correction_count") or metrics.get("quote_coverage_correction_count")):
+            return case_id, steps, calls, row["answer"]
+
+        # A later answer may cite tools the model hadn't run when it first stopped.
+        drafts = [m["content"] for m in metrics["_diagnostic_agent_messages_json"]
+                  if m["role"] == "assistant" and not m.get("tool_calls") and m.get("content")]
+        stops = [i for i, step in enumerate(steps[:-1]) if not step["details"]["tool_calls"]]
+        if len(drafts) != 1 or len(stops) != 1 or metrics.get("evidence_repair_count"):
+            raise ValueError(f"Ambiguous archived repair: {case_id}")
+        end = stops[0] + 1
+        used = sum(step["details"]["tool_calls"] for step in steps[:end])
+        self.retired_repairs[case_id] = {
+            "removed_model_turns": len(steps) - end, "removed_tools": [c["tool"] for c in calls[used:]],
+            "archived_final_answer": row["answer"],
+        }
+        return case_id, steps[:end], calls[:used], drafts[0]
+
+    async def complete_chat_turn(self, **kwargs):
+        case_id, steps, expected, answer = self.rows[self.index]
         if self.step >= len(steps) or steps[self.step]["feature"] != kwargs["feature"]:
-            self.errors.append(row["case_id"])
+            self.errors.append(case_id)
             raise ValueError("Unexpected model turn in replay")
         count = steps[self.step]["details"]["tool_calls"]
-        calls = metrics["_diagnostic_tool_fixtures_json"][self.tool:self.tool + count]
+        calls = expected[self.tool:self.tool + count]
         self.step += 1
         self.tool += count
-        # Intermediate drafts are not recorded. A repair uses the recorded final text as its stand-in.
-        return turn(kwargs["feature"], "" if count else row["answer"], [
+        return turn(kwargs["feature"], "" if count else answer, [
             LLMToolCall(f"replay-{i}", call["tool"], json.dumps(call["arguments"]))
             for i, call in enumerate(calls, self.tool - count)
         ])
 
     async def advance(self, attempt) -> None:
-        row = self.rows[self.index]
-        expected_calls = row["metrics"]["_diagnostic_tool_fixtures_json"]
+        case_id, steps, expected_calls, _ = self.rows[self.index]
         actual_calls = json.loads(attempt.execution.metrics.get("_diagnostic_tool_fixtures_json", "[]"))
-        if (attempt.case.case_id != row["case_id"] or self.step != row["metrics"]["agent_model_turn_count"]
+        if (attempt.case.case_id != case_id or self.step != len(steps)
                 or self.tool != len(expected_calls)
                 or list(map(comparable, actual_calls)) != list(map(comparable, expected_calls))):
-            self.errors.append(row["case_id"])
+            self.errors.append(case_id)
         self.index += 1
         self.tool = self.step = 0
 
@@ -155,6 +176,9 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
         say("I'd just keep northwind."),
         call("profile_update", action="replace", old_text="Count of Pine / northwind", new_text="northwind"),
         say("Northwind."),
+        say("Which part do you want gone?"),
+        call("profile_update", action="remove", old_text="Keeper of the North Gate"),
+        say("You prefer sleeper trains."),
     ]
     # Mock the wire, not the turn, so the real Claude adapter and budget run.
     # Simulate a burst within one TTL. Token counts are fixtures, not measurements.
@@ -191,7 +215,7 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
             offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
             case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1",
                      "mock-order-3", "mock-switch-4", "mock-halt-3", "mock-peak-3", "mock-profile-6",
-                     "mock-trim-3", "mock-revise-3"],
+                     "mock-trim-3", "mock-revise-3", "mock-clarify-3"],
             repeats=1, evidence_mode=EvidenceMode.INTERNAL, on_attempt=reset,
         )
         if batch.observer_errors or next(responses, None) is not None:
@@ -211,6 +235,7 @@ async def replay(path: Path) -> list[dict]:
     return [
         {"case": a.case.case_id, "expected": old["status"], "status": a.status,
          "matched_tools": a.case.case_id not in model.errors, "failures": a.evaluation.failed_checks,
+         **({"retired_quote_repair": repair} if (repair := model.retired_repairs.get(a.case.case_id)) else {}),
          "answer": a.execution.answer if a.execution else ""}
         for a, old in zip(batch.attempts, expected, strict=True)
     ]

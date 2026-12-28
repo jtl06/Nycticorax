@@ -102,7 +102,9 @@ class ToolRunner:
 
         spec = get_tool_spec(tool_call.name)
         content = execution.content.strip()
-        if execution.status != ToolStatus.OK and spec is not None:
+        if execution.input_rejected:
+            content += "\nNothing ran. Correct the arguments using the supplied context if possible."
+        elif execution.status != ToolStatus.OK and spec is not None:
             content = f"{content}\nNext step: {spec.fallback}".strip()
         policy = spec.evidence if spec else Evidence.PRIVATE
         provenance = tool_provenance(policy, content, execution.provenance)

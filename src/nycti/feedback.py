@@ -13,6 +13,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from nycti.diagnostics import format_table, redact_diagnostic_secrets, step_model, text_block
+from nycti.discord.channel_access import is_public_channel
 from nycti.discord.rate_limits import DISCORD_OUTBOUND_CIRCUIT_BREAKER
 from nycti.feedback_store import (
     FEEDBACK_MAX_AGE,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from nycti.agent import AgentRequest
     from nycti.chat.contracts import AgentReply
 
-BAD_BOT_RE = re.compile(r"^\s*bad\s+bot\b", re.IGNORECASE)
+BAD_BOT_RE = re.compile(r"^\s*bad\s+bot\s*(?::|$)", re.IGNORECASE)
 FEEDBACK_CACHE_LIMIT = 24
 FEEDBACK_BUNDLE_CHAR_LIMIT = 240_000
 LOGGER = logging.getLogger(__name__)
@@ -176,7 +177,7 @@ def is_bad_bot_feedback(text: str) -> bool:
 
 def feedback_has_correction_detail(text: str) -> bool:
     match = BAD_BOT_RE.search(text)
-    return match is not None and len(text[match.end() :].strip(" \t\r\n:;,.!-")) >= 3
+    return match is not None and bool(text[match.end() :].strip(" \t\r\n:;,.!-"))
 
 
 async def report_message(bot, guild_id, channel_id, message_id, user_id, event_id, text):
@@ -225,6 +226,7 @@ async def handle_bad_bot_feedback(bot, feedback_message) -> bool:
                 f"Nycti replied: {snapshot.reply_text}",
             ]),
             correction_context=True,
+            public_source=is_public_channel(feedback_message.channel, getattr(feedback_message.guild, "default_role", None)),
         )
     return True
 

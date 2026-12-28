@@ -22,6 +22,10 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    without a separate summary call.
    [Execution planning](../src/nycti/chat/execution_plan.py) intersects the profile,
    configured tools and any caller restrictions before the first model turn.
+   The model interprets ordinary conversation. Only explicit command syntax and
+   concrete inputs like URLs affect routing. Validate tool arguments, access,
+   budgets and outcomes, not the user's words. Add phrasing regressions to
+   the simulator instead of adding keyword lists to the runtime.
    `ExecutionPlan.initial_messages` and the [prompt builders](../src/nycti/prompts.py)
    also generate the local example. Put stable tool guidance on its schema, not in another prompt.
 4. A per-request `AgentRun` holds the deadline, budget, conversation and evidence.
@@ -29,7 +33,8 @@ accepts only synthetic context and cannot borrow a caller's identity or personal
    duplicate calls from budget skips without changing the conversation.
    [ToolSession](../src/nycti/chat/tool_flow.py) records skips and charges only
    scheduled attempts before dispatch. Only a unique matching receipt proves success. A failed read
-   marked retryable may be requested once more; writes cannot be replayed.
+   marked retryable may be requested once more. A single-use tool can receive
+   one corrected input after a preflight rejection. An attempted write cannot be replayed.
    [ToolRunner](../src/nycti/chat/tool_runner.py) overlaps independent work. A report
    waits for watchlist edits; a failed edit must not silently quote the old list.
    A complete report and its save receipt can finish together without a second model turn.
@@ -112,15 +117,17 @@ to [the registry](../src/nycti/chat/tools/registry.py).
   tool recall share [ranking](../src/nycti/memory/retriever.py) over
   [visible rows](../src/nycti/memory/queries.py). [Preferences](../src/nycti/memory/profile.py)
   bind each settings snapshot to its owner. The model resolves profile edits
-  from the conversation. Only the caller's messages in the bounded channel
-  window can supply new wording. Discord IDs establish authorship, not text
-  in rendered lines or attachments. A field may retain part of its existing
-  value. Each patch must target unique, non-overlapping text.
+  from the conversation. The tool receives the caller's saved note and a
+  typed edit, not the original request or history. A patch must target unique,
+  non-overlapping text in the saved note, not a quotation in the request.
   The write checks opt-in and the original note atomically. Only the caller's
   compact note changes; the turn isn't passed to background memory learning.
   The compact user and server views fill in other current facts. Specific server
   conventions use the latest visible confirmation, without rewriting other owners.
-  Only explicit history queries can include closed facts. Expired notes stay hidden.
+  Background extraction uses the model's typed judgments with verbatim author
+  evidence. Only a public channel can supply new shared facts. Ordinary recall
+  uses the configured retrieval limit; only `memory_search(include_history=true)`
+  can request closed facts from chat. Expired notes stay hidden.
 - **Procedures:** opt-in [learning](../src/nycti/procedures/policy.py) accepts
   abstract methods only. Successful delivery alone never promotes a candidate.
 - **Evaluation:** [nycti_benchmarks](../src/nycti_benchmarks/) owns fixtures,

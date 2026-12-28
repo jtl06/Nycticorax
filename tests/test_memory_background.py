@@ -73,7 +73,7 @@ class _FakeMemoryService:
             await self.release_extraction.wait()
         finally:
             self.active_extractions -= 1
-        return [SimpleNamespace(summary=summary) for summary in self.candidates], None
+        return [SimpleNamespace(summary=summary, suggested_visibility="private") for summary in self.candidates], None
 
     async def store_memory_candidate(self, _session: object, *, user_id: int, candidate, **_kwargs: Any):
         self.store_users.append(user_id)
@@ -124,15 +124,15 @@ class BackgroundMemoryWriterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, database.active_sessions)
         self.assertEqual({}, writer._user_locks)
 
-    async def test_ordinary_question_skips_database_and_model_work(self) -> None:
+    async def test_empty_reactions_and_sensitive_content_skip_database_and_model_work(self) -> None:
         writer, service, database = self._writer()
         with patch("nycti.memory.background.asyncio.create_task") as create_task:
-            self.assertFalse(writer.schedule(**{**JOB, "current_message": "Summarize this answer."}))
+            self.assertFalse(writer.schedule(**{**JOB, "current_message": "<:wow:12345>"}))
         create_task.assert_not_called()
-        await writer.run(**{**JOB, "current_message": "What is OpenAI's newest model?"})
+        await writer.run(**{**JOB, "current_message": "My secret is hidden."})
         self.assertEqual((0, 0), (service.extraction_calls, database.commits))
 
-    async def test_reported_correction_bypasses_only_the_cost_gate(self) -> None:
+    async def test_reported_correction_reaches_the_classifier(self) -> None:
         writer, service, _ = self._writer()
         await writer.run(**{
             **JOB, "current_message": "suxx2succ", "recent_context": "MemberB: What would MemberA say?",

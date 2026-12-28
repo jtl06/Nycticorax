@@ -287,10 +287,6 @@ def format_current_datetime_context(now: datetime, timezone_name: str | None = N
     return local_now.strftime(f"%A, %B %d, %Y at %I:%M %p {timezone_label}").replace(" 0", " ")
 
 
-def format_current_date_context(now: datetime, timezone_name: str | None = None) -> str:
-    return _local_time(now, timezone_name).strftime("%A, %B %d, %Y").replace(" 0", " ")
-
-
 def format_discord_message_link(*, guild_id: int | None, channel_id: int, message_id: int) -> str:
     guild_segment = str(guild_id) if guild_id is not None else "@me"
     return f"https://discord.com/channels/{guild_segment}/{channel_id}/{message_id}"

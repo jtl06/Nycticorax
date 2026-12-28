@@ -4,10 +4,6 @@ from nycti.agent_trace import render_trace
 from nycti.prompts import format_available_tool_guidance
 from nycti.chat.contracts import AgentStep
 from nycti.chat.run_state import AgentRun
-from nycti.chat.orchestrator_support import (
-    extract_ticker_candidates,
-    quote_verification_prompt_for_price_answer,
-)
 from nycti.chat.contracts import AnswerProfile
 from nycti.chat.tool_eligibility import (
     READ_ONLY_TOOL_NAMES,
@@ -158,62 +154,10 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertNotIn("quote", hints)
         self.assertIn("not a required tool sequence", hints)
         for tool in ("market_report", "quote"):
-            scoped = render({tool}, market_watchlist_symbols=symbols, required_quote_symbols=symbols)
-            self.assertIn("complete active watchlist: NVDA, AMD, MU, SNDK", scoped)
-            self.assertEqual(1, scoped.count("SNDK"))
-            self.assertIn("unavailable", scoped)
+            scoped = render({tool}, market_watchlist_symbols=symbols)
+            self.assertIn("default basket", scoped)
+            self.assertNotIn("SNDK", scoped)  # Already supplied in the caller's context.
             self.assertLess(len(scoped), 400)
-
-    def test_quote_recovery_covers_terse_stock_now_without_affecting_earnings(self) -> None:
-        prompt = quote_verification_prompt_for_price_answer(
-            request_text="ACME stock now?",
-            answer_text='I cannot verify a current listing for "ACME".',
-            available_tool_names={"quote", "web"},
-            used_tool_names={"web"},
-        )
-
-        self.assertIsNotNone(prompt)
-        self.assertIn("ACME", str(prompt))
-
-        earnings = quote_verification_prompt_for_price_answer(
-            request_text="Compare NVIDIA and AMD latest earnings and guidance.",
-            answer_text="NVDA and AMD both reported results.",
-            available_tool_names={"quote", "web"},
-            used_tool_names={"web"},
-        )
-        self.assertIsNone(earnings)
-
-    def test_quote_recovery_resolves_company_name_before_guessing_ticker(self) -> None:
-        prompt = quote_verification_prompt_for_price_answer(
-            request_text="What's the current price of Example Rocket Company?",
-            answer_text="I found conflicting reports about whether it has a public listing.",
-            available_tool_names={"quote", "web"},
-            used_tool_names={"web"},
-        )
-
-        self.assertIsNotNone(prompt)
-        self.assertIn("exact public ticker is still unverified", str(prompt))
-        self.assertIn("Do not uppercase the company name", str(prompt))
-
-    def test_quote_recovery_treats_terse_market_callback_as_current_quote(self) -> None:
-        prompt = quote_verification_prompt_for_price_answer(
-            request_text="SANDISKK",
-            request_context_text="MemberC: how are storage stocks doing today?",
-            answer_text="SNDK. SanDisk supremacy.",
-            available_tool_names={"quote", "web"},
-            used_tool_names=set(),
-            market_watchlist_symbols=("NVDA", "MU", "SNDK"),
-        )
-
-        self.assertIsNotNone(prompt)
-        self.assertIn("SNDK", str(prompt))
-
-    def test_ticker_candidates_ignore_evidence_ids_and_uppercase_company_names(self) -> None:
-        self.assertEqual(
-            ("SPCX",),
-            extract_ticker_candidates("[E-17] [E-ABC] [S2] Space company now trades as SPCX."),
-        )
-        self.assertEqual((), extract_ticker_candidates("The provider returned SPACEX and [E-]."))
 
 
 if __name__ == "__main__":

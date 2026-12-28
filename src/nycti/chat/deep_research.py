@@ -22,7 +22,6 @@ from nycti.chat.research_evidence import (
     select_sources,
     source_payload,
 )
-from nycti.chat.search_policy import web_search_options_for_query
 from nycti.llm.payloads import parse_json_object_payload
 from nycti.llm.types import LLMUsage, TextModel
 from nycti.tavily.models import TavilySearchResponse
@@ -321,16 +320,7 @@ class WebResearchService:
         cfg = self.config
 
         async def run(_timeout: float) -> TavilySearchResponse:
-            options = web_search_options_for_query(
-                query, configured_depth=getattr(self.tavily_client, "search_depth", ""),
-            )
-            return await self.tavily_client.search(
-                query,
-                max_results=cfg.max_results_per_query,
-                search_depth=options.get("search_depth"),
-                topic=options.get("topic"),
-                time_range=options.get("time_range"),
-            )
+            return await self.tavily_client.search(query, max_results=cfg.max_results_per_query)
 
         status, error, response, latency = await _bounded(deadline, cfg.search_timeout_seconds, run)
         sources = normalize_sources(
