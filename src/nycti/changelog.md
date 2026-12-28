@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28 - Profile follow-ups
+- Refer to a profile field or an earlier request without repeating the whole edit. Nycti can keep just part of an existing value.
+- Use `plsfix` for diagnostics. Ordinary messages like "please fix my title" stay in chat.
+
 ## 2026-12-27 - Personal profile edits
 - After asking to see your profile, you can name multiple phrases to remove in one follow-up. Nycti removes all of them or none.
 - With memory on, ask Nycti to add, change or remove a detail from your own profile. Chat receipts don't repeat the note.

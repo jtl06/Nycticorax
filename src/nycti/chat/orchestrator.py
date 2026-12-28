@@ -77,13 +77,14 @@ class ChatOrchestrator:
         )
         try:
             text = await engine.execute()
-            if (scope.profile_edit and PROFILE_UPDATE_TOOL_NAME in plan.answer.eligible_tool_names
+            if (scope.profile_edit and (scope.profile_edit.direct or PROFILE_UPDATE_TOOL_NAME in run.attempted_tools)
+                    and PROFILE_UPDATE_TOOL_NAME in plan.answer.eligible_tool_names
                     and PROFILE_UPDATE_TOOL_NAME not in run.successful_tools):
                 # A model's acknowledgement cannot stand in for a committed personal edit.
                 if any(o.call.name == PROFILE_UPDATE_TOOL_NAME and o.result.receipt for o in run.outcomes):
                     text = ""  # The server already supplied the refusal or uncertain write receipt.
                 else:
-                    text = "I couldn't verify that edit. Check `/memory profile:true` privately and specify the exact text."
+                    text = "I couldn't verify the change. Check `/memory profile:true` privately."
                 run.final_status = "failed"
                 run.final_failure_reason = run.final_failure_reason or "profile_edit_unverified"
             return run.finish(text), engine.reasoning

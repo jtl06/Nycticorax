@@ -52,7 +52,7 @@ class AssembledContext:
     members: list[object] = field(default_factory=list)
     message_ids: frozenset[int] = frozenset()
     reply_report_symbols: tuple[str, ...] = ()
-    previous_prompt: str = field(default="", repr=False)
+    caller_history: tuple[str, ...] = field(default=(), repr=False)
 
 
 def assemble_context(
@@ -62,10 +62,18 @@ def assemble_context(
     attachment_lines: Sequence[str] = (),
     covered_report_ids: frozenset[int] | set[int] = frozenset(),
     reply_report_symbols: tuple[str, ...] = (),
-    previous_prompt: str = "",
 ) -> AssembledContext:
     message, bot_id = inputs.message, inputs.bot_user_id
     selected = _select_messages(inputs)
+    # Bind evidence to Discord authors, not names in rendered lines, links or attachments.
+    visible_ids = frozenset(item.id for _, item in selected if item.id != message.id)
+    caller = author_id(message)
+    caller_history = tuple(
+        " ".join(item.content.split())[:DEFAULT_CONTEXT_LINE_TEXT_CHAR_LIMIT]
+        for item in inputs.recent
+        if caller is not None and author_id(item) == caller and item.id in visible_ids
+        and item.content and not getattr(item, "edited_at", None)
+    )
     lines = [
         format_message_line(item, prefix=label, include_timestamp=label is not None, bot_user_id=bot_id)
         for label, item in selected
@@ -82,9 +90,9 @@ def assemble_context(
     )
     return AssembledContext(
         lines=lines,
-        previous_prompt=previous_prompt,
+        caller_history=caller_history,
         reply_report_symbols=reply_report_symbols,
-        message_ids=frozenset(item.id for _, item in selected if item.id != message.id),
+        message_ids=visible_ids,
         image_urls=[url for _, url in image_refs],
         image_lines=[f"- image {index}: {label}" for index, (label, _) in enumerate(image_refs, start=1)],
         members=collect_message_members(

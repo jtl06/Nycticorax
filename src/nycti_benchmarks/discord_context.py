@@ -41,7 +41,7 @@ from nycti.market_report_images import IMAGE_PREFIX
 @dataclass(frozen=True, slots=True)
 class LiveBenchmarkMessageContext:
     context_lines: tuple[str, ...] = ()
-    previous_prompt: str = ""
+    caller_history: tuple[str, ...] = ()
     image_attachment_urls: tuple[str, ...] = ()
     image_context_lines: tuple[str, ...] = ()
     timing_metrics: dict[str, int] | None = None
@@ -153,7 +153,7 @@ async def execute_benchmark_case(
     request = MockGuildRequest if guild else ReplayRequest
     reply = await agent.respond(request(
         prompt=case.prompt, actor=case.discord.requester, prepared=prepared, tools=runner,
-        lines=message_context.context_lines, previous_prompt=message_context.previous_prompt,
+        lines=message_context.context_lines, caller_history=message_context.caller_history,
         image_attachment_urls=tuple(image_attachment_urls),
         image_context_lines=tuple(image_context_lines), evidence_mode=evidence_mode, request_started_at=case_started_at,
     ))
@@ -263,7 +263,7 @@ async def build_live_benchmark_message_context(
     assembled = await collector.collect(cast("discord.Message", current), timing_metrics=timings)
     return LiveBenchmarkMessageContext(
         context_lines=tuple(assembled.lines),
-        previous_prompt=assembled.previous_prompt,
+        caller_history=assembled.caller_history,
         image_attachment_urls=tuple(assembled.image_urls),
         image_context_lines=tuple(assembled.image_lines),
         timing_metrics=timings,

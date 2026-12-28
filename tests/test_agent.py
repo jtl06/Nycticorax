@@ -112,7 +112,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/memory profile:true", no_write.text)
 
         async def edit(prompt, action, *, old=None, new=None, extra=None, previous="", user=1):
-            request = replace(self.request, prompt=prompt, previous_prompt=previous, user_id=user, writes=WriteReceipts(),
+            request = replace(self.request, prompt=prompt, caller_history=(previous,) if previous else (),
+                              user_id=user, writes=WriteReceipts(),
                               context_lines=["Nycti: Welcome, Captain Compass!", "Pax: Add 'likes trains' to my profile."])
             args = json.dumps({"action": action, "old_text": old, "new_text": new, "also_remove": extra})
             self.llm.complete_chat_turn.return_value = _turn("", LLMToolCall("edit", "profile_update", args))
@@ -144,6 +145,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
              {"old": "Captain Compass", "extra": ["Compass"], "previous": "show my profile"}),
             ("remove Captain Compass and remove maps", "remove",
              {"old": "Captain Compass", "extra": ["paper maps"], "previous": "show my profile"}),
+            ("please fix my title", "remove", {"old": "Prefers paper maps"}),
+            ("yes, go ahead", "replace", {"old": "Captain Compass", "new": "likes trains", "previous": "fix my title"}),
             ("remove that from my profile", "add", {"new": "that"}),
             ("add likes maps to my profile", "add", {"new": "likes trains"}),
             ("add @Someone to my profile", "add", {"new": "@Someone"}),
@@ -154,8 +157,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("unchanged", text)
                 self.assertEqual(original, profile)
 
+        self.assertEqual(("Updated your profile.", "- Title: Compass\n- Prefers paper maps"),
+                         await edit("pls fix my title", "replace", old="Captain Compass", new="Compass"))
         self.assertEqual(("Removed that from your profile.", "- Prefers paper maps"),
-                         await edit("can u remove that from my profile?", "remove", old="Captain Compass"))
+                         await edit("can u remove that from my profile?", "remove", old="Compass"))
         self.assertEqual(("Removed that from your profile.", ""),
                          await edit("delete Prefers paper maps from my profile", "remove", old="Prefers paper maps"))
         self.assertEqual(("Added to your profile.", "likes maps"),
@@ -168,6 +173,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(("Removed that from your profile.", ""),
                          await edit("remove likes maps and likes trains from my profile", "remove",
                                     old="likes maps", extra=["likes trains"]))
+        self.assertEqual(("Added to your profile.", "don't use nicknames"),
+                         await edit("add 'don't use nicknames' to my profile", "add", new="don't use nicknames"))
+        self.assertEqual(("Updated your profile.", "use first names"),
+                         await edit("yeah use that instead", "replace", old="don't use nicknames",
+                                    new="use first names", previous="replace don't use nicknames with use first names"))
         denied, empty = await edit("add likes maps to my profile", "add", user=3, new="likes maps")
         self.assertIn("unchanged", denied)
         self.assertEqual("", empty)

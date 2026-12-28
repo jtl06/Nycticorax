@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "description": "Timed synthetic channels. Each repeat has its own SQLite state. No live data tools.",
   "mode_defaults": {
     "fixtures": {
@@ -759,6 +759,26 @@
       "discord":{"requester":"Vale"},"prompt":"what title is left on my profile?",
       "checks":{"answer_regex":["sky pilot"],"forbidden_answer_regex":["Admiral|Atlas|Navigator|night trains"],
         "max_tool_calls":0,"max_answer_chars":120}
+    },
+    {
+      "id":"mock-revise-1","mode":"fixtures","scenario_id":"revise","scenario_turn":1,"scenario_minute":0,
+      "discord":{"requester":"Kite"},"context":{"personal_profile":"- Title: Count of Pine / northwind\n- Likes rail trips"},
+      "prompt":"pls fix my title, what would you shorten it to?",
+      "checks":{"answer_regex":["northwind"],"forbidden_tools":["profile_update"],"max_tool_calls":0}
+    },
+    {
+      "id":"mock-revise-2","mode":"fixtures","scenario_id":"revise","scenario_turn":2,"scenario_minute":16,
+      "scenario_reply_turn":1,"discord":{"requester":"Kite","recent_messages":[
+        {"author":"Vale","content":"Make it Southbound instead","minutes_ago":4}]},
+      "prompt":"yeah just go for it",
+      "checks":{"required_tools":["profile_update"],"metric_equals":{"profile_update_action":"replace"},
+        "forbidden_answer_regex":["Count of Pine|southbound|rail trips|unchanged"],"max_tool_calls":1}
+    },
+    {
+      "id":"mock-revise-3","mode":"fixtures","scenario_id":"revise","scenario_turn":3,"scenario_minute":2880,
+      "discord":{"requester":"Kite"},"prompt":"what title did we settle on?",
+      "checks":{"answer_regex":["northwind"],"forbidden_answer_regex":["Count of Pine|southbound|rail trips"],
+        "max_tool_calls":0,"max_answer_chars":100}
     }
   ]
 }

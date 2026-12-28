@@ -8,7 +8,6 @@ from datetime import datetime, timedelta, timezone
 import re
 from typing import Any
 
-PLSFIX_RE = re.compile(r"\bpls\s*fix\b|\bplsfix\b|\bplease\s+fix\b", re.IGNORECASE)
 DIAGNOSTIC_BUNDLE_HOURS = 6
 RECENT_ROW_LIMIT = 24
 SECRET_ASSIGNMENT_RE = re.compile(
@@ -29,7 +28,7 @@ class DiagnosticRequest:
 
 
 def is_plsfix_request(prompt: str) -> bool:
-    return bool(PLSFIX_RE.search(prompt))
+    return bool(re.match(r"^plsfix\b", prompt.strip(), re.IGNORECASE))
 
 
 def redact_diagnostic_secrets(text: str) -> str:

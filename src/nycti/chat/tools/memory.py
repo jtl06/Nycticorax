@@ -118,9 +118,9 @@ async def memory_search(runtime, payload: MemorySearchToolArguments, context) ->
 class ProfileUpdateArguments(ToolInput):
     action: str = argument(choices=("add", "remove", "replace"))
     old_text: str = argument("First exact unique phrase in the profile; null to add.", maximum=MAX_PROFILE_CHARS, default="")
-    new_text: str = argument("New wording from the current request; null to remove.", maximum=MAX_PROFILE_CHARS, default="")
+    new_text: str = argument("Caller's wording or the part of old_text to keep; null to remove.", maximum=MAX_PROFILE_CHARS, default="")
     also_remove: tuple[str, ...] = argument(
-        "For multiple removals only: all remaining exact phrases in request order.", maximum=7, default=(),
+        "For multiple removals only: all remaining exact phrases.", maximum=7, default=(),
     )
     strict_json = True
 
@@ -143,7 +143,7 @@ async def update_profile(runtime, payload: ProfileUpdateArguments, context: Requ
 
     edit = context.profile_edit
     if edit is None:
-        return unchanged("For example: remove [exact text] from my profile.")
+        return unchanged("I couldn't verify the profile for this request.")
     async with runtime.database.session() as session:
         try:
             updated = edit.apply(payload.action, payload.old_text, payload.new_text, payload.also_remove)
@@ -168,10 +168,10 @@ TOOLS = (
     spec.ToolSpec(
         name=spec.PROFILE_UPDATE_TOOL_NAME, schedule=spec.Schedule.SETTINGS,
         description=(
-            "Add, replace or remove text in the caller's own profile on explicit request, including a follow-up. "
-            "Remove all named phrases in ONE call (old_text then also_remove), never rewrite the line. "
-            "Resolve 'that' from visible conversation. Preserve unrelated details; ask if ambiguous. "
-            "Memory opt-in required. Never claim edits without a receipt. For private rewrites use /memory profile_text."
+            "Edit the caller's own profile when asked. Resolve follow-ups from their recent messages, "
+            "including previous failed edits. Don't make them repeat a clear request. "
+            "Preserve unrelated details. To trim a field, replace its old value with the part to keep "
+            "or remove multiple phrases in one call. Ask briefly only if unclear. Never claim a save without a receipt."
         ),
         handler=update_profile, available=spec.scoped, read_only=False, once_per_run=True, timeout_seconds=8,
     ),

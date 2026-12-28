@@ -152,6 +152,9 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
         call("profile_update", action="remove", old_text="Keeper of Atlas, Chief Navigator",
              also_remove=["Admiral Vale"]),
         say("Sky pilot."),
+        say("I'd just keep northwind."),
+        call("profile_update", action="replace", old_text="Count of Pine / northwind", new_text="northwind"),
+        say("Northwind."),
     ]
     # Mock the wire, not the turn, so the real Claude adapter and budget run.
     # Simulate a burst within one TTL. Token counts are fixtures, not measurements.
@@ -187,7 +190,8 @@ async def scripted_checks(*, profile: str = "opus-5-6-medium") -> LiveBenchmarkS
         batch = await run_agent_suite(
             offline_agent(model), load_live_benchmark_manifest(MANIFEST), mode="fixtures",
             case_id=["mock-pay-2", "mock-rank-3", "mock-ytd-1", "mock-copy-4", "mock-card-2", "mock-relative-1",
-                     "mock-order-3", "mock-switch-4", "mock-halt-3", "mock-peak-3", "mock-profile-6", "mock-trim-3"],
+                     "mock-order-3", "mock-switch-4", "mock-halt-3", "mock-peak-3", "mock-profile-6",
+                     "mock-trim-3", "mock-revise-3"],
             repeats=1, evidence_mode=EvidenceMode.INTERNAL, on_attempt=reset,
         )
         if batch.observer_errors or next(responses, None) is not None:

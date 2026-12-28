@@ -54,7 +54,7 @@ class ScriptedIncidentTests(unittest.TestCase):
     def test_scripted_scenarios_rescore_and_archive_the_exact_chart(self):
         request = case("ytd-1")
         batch = self.batch
-        self.assertEqual(35, len(batch.attempts))
+        self.assertEqual(38, len(batch.attempts))
         for attempt in batch.attempts:
             self.assertEqual("pass", attempt.status, (attempt.case.case_id, attempt.evaluation))
         execution = self.executions[request.case_id]
@@ -91,6 +91,13 @@ class ScriptedIncidentTests(unittest.TestCase):
         later = self.initial_request("mock-trim-3")
         self.assertIn("- Title: sky pilot\n- Prefers night trains", later)
         self.assertNotRegex(later, "Admiral|Keeper|Navigator")
+
+    def test_profile_trim_survives_chatter_and_a_delayed_confirmation(self):
+        self.assertIn("Southbound", self.initial_request("mock-revise-2"))
+        self.assertEqual("Updated your profile.", self.executions["mock-revise-2"].answer)
+        later = self.initial_request("mock-revise-3")
+        self.assertIn("- Title: northwind\n- Likes rail trips", later)
+        self.assertNotRegex(later, "Count of Pine|Southbound")
 
     def test_public_chart_then_explicit_personal_scope_uses_actual_receipts(self):
         prompt = self.initial_request("mock-switch-3")

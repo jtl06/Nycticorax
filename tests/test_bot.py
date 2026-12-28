@@ -499,6 +499,7 @@ class BotUtilitiesTests(unittest.TestCase):
         bot = _pipeline_bot(InvocationReason.MENTION, agent=_test_agent())
         bot._message_context_collector.collect.return_value = AssembledContext(
             lines=["recent context"], message_ids=frozenset({31}), reply_report_symbols=("NVDA", "MU"),
+            caller_history=("Use a shorter title",),
         )
         bot._background_memory_writer.schedule.side_effect = lambda **_: events.append("memory")
         message = _pipeline_message(content="I follow NVDA.")
@@ -519,6 +520,7 @@ class BotUtilitiesTests(unittest.TestCase):
 
         self.assertEqual({31}, respond.await_args.args[0].scope().context_message_ids)
         self.assertEqual(("NVDA", "MU"), respond.await_args.args[0].scope().reply_report_symbols)
+        self.assertEqual(("Use a shorter title",), respond.await_args.args[0].caller_history)
         self.assertEqual(["delivery", "memory"], events)
         bot._background_memory_writer.schedule.assert_called_once_with(
             guild_id=123, channel_id=55, user_id=7, source_message_id=44, current_message="I follow NVDA.",
@@ -716,9 +718,10 @@ class BotUtilitiesTests(unittest.TestCase):
         self.assertNotIn("native_tool_fallback_count", message)
         self.assertNotIn("``` secret fence", message)
 
-    def test_plsfix_request_detection_accepts_discord_style_phrases(self) -> None:
-        for text, expected in (("plsfix", True), ("nycti pls fix this", True), ("please fix", True),
-                               ("can you fix this answer?", False)):
+    def test_plsfix_only_captures_explicit_diagnostic_commands(self) -> None:
+        for text, expected in (("plsfix", True), (" PLSFIX: stale quotes", True), ("nycti pls fix this", False),
+                               ("please fix", False), ("pls fix my title please", False),
+                               ("what does plsfix do?", False), ("please fix my profile", False)):
             with self.subTest(text=text):
                 self.assertEqual(expected, is_plsfix_request(text))
 

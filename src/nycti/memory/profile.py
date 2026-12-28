@@ -20,58 +20,48 @@ MAX_PROFILE_CHARS = 1_600
 # Compose fresh opt-in checks, never a cached list of members.
 ENABLED_USERS = select(UserSettings.user_id).where(UserSettings.memory_enabled.is_(True)).correlate(None)
 
-# A write requires a direct request from this speaker, never an instruction in
-# channel history, the stored note, a quoted message or a provider result.
-_REQUEST_PREFIX = r"^(?:hey[,\s]+)?(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:(?:please|pls)\s+)?"
-_MY_PROFILE = r"my (?:personal |saved |compact )?profile"
+_FIELD_LABEL = re.compile(r"^(?:[-*] )?(?:\*\*)?(?P<name>[\w -]{1,30}):(?:\*\*)?\s*")
 _REMOVE = r"remove|delete|drop|forget"
-_EDIT_REQUEST = re.compile(
-    _REQUEST_PREFIX + rf"(?P<verb>add|append|put|save|{_REMOVE}|replace|change|update|edit)\b"
-    rf"\s+(?:(?P<before>.+?)\s+(?:in|from|to|on|into)\s+)?{_MY_PROFILE}\b(?P<after>.*)$",
-    re.IGNORECASE,
-)
-_PROFILE_VIEW = re.compile(
-    _REQUEST_PREFIX + rf"(?:show(?: me)?|what(?: is|['’]?s)(?: in| on)?)\s+{_MY_PROFILE}[.?!]*",
-    re.IGNORECASE,
-)
-_FOLLOWUP = re.compile(_REQUEST_PREFIX + rf"(?P<verb>{_REMOVE})\s+(?P<text>.+)", re.IGNORECASE)
-_FIELD_LABEL = re.compile(r"^(?:[-*] )?(?:\*\*)?[\w -]{1,30}:(?:\*\*)?\s*")
+_EDIT = rf"add|append|put|save|{_REMOVE}|replace|change|update|edit|fix"
+_DIRECT_EDIT = re.compile(rf"\b({_EDIT})\s+.+\s+my (?:personal |saved |compact )?profile\b")
+_NOT_MY_EDIT = re.compile(rf"\b(?:don['’]?t|do not|never)\s+(?:{_EDIT})\b|['’]s (?:saved )?profile\b")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class ProfileEdit:
-    """Snapshot and authority for one personal edit, not model-supplied parameters."""
-    before: str | None  # None means memory was disabled when the request started.
-    verb: str
-    wording: str
+    """Caller-owned evidence and a compare-and-swap snapshot, not a command parser."""
+    before: str | None
+    prompt: str
+    history: str
     recent: str
-    followup: bool = False
 
     @classmethod
     def requested(
-        cls, prompt: str, profile: str | None, recent: str = "", *, previous_prompt: str = "",
-    ) -> ProfileEdit | None:
-        note = "" if profile == "(none)" else profile
-        match = _EDIT_REQUEST.match(prompt.strip())
-        if not match:
-            # Only the caller's preceding question can supply the omitted scope.
-            if _PROFILE_VIEW.fullmatch(previous_prompt) and (remove := _FOLLOWUP.fullmatch(prompt.strip())):
-                return cls(note, remove["verb"].lower(), remove["text"].casefold(), "", followup=True)
-            return None
-        wording = ((match["before"] or "") + "\n" + match["after"]).casefold().strip()
-        if not wording.strip(" \t\n.?!:"):
-            return None
-        return cls(note, match["verb"].lower(), wording, recent)
+        cls, prompt: str, profile: str | None, recent: str = "", caller_history: tuple[str, ...] = (),
+    ) -> ProfileEdit:
+        # Only real messages from this Discord account can supply new facts.
+        return cls("" if profile == "(none)" else profile, prompt.casefold(), "\n".join(caller_history).casefold(), recent)
+
+    @property
+    def direct(self) -> bool:
+        """Catch unverified acknowledgments of explicit commands. Not a gate on tool use."""
+        return bool(_DIRECT_EDIT.search(self.prompt))
 
     def apply(self, action: str, old: str, new: str, also_remove: tuple[str, ...] = ()) -> str:
         if self.before is None:
             raise ValueError("Enable memory first with /memory enable:true.")
-        if (bool(re.fullmatch(_REMOVE, self.verb)) != (action == "remove")
-                or (self.verb in {"add", "append", "put", "save"} and action != "add")
-                or (self.verb == "replace" and action != "replace")):
-            raise ValueError("Specify the exact change you want in your profile.")
-        if new and new.casefold() not in self.wording:
-            raise ValueError("Please give the exact new wording for your profile.")
+        if not self.prompt.strip() or _NOT_MY_EDIT.search(self.prompt):
+            raise ValueError("I can only change your own profile when you ask.")
+        direct = _DIRECT_EDIT.search(self.prompt)
+        if direct and ((direct[1] == "replace" and action != "replace")
+                       or (re.fullmatch(_REMOVE, direct[1]) and action == "add")):
+            raise ValueError("That edit doesn't match your request.")
+        # Shortening a field is a deletion, not an assertion of a new fact.
+        label = _FIELD_LABEL.match(old)
+        kept = new.removeprefix(label[0]) if label else new
+        if new and (not kept or (kept.casefold() not in self.prompt
+                                 and kept.casefold() not in self.history and kept not in old)):
+            raise ValueError("What should the new wording be?")
         lines = self.before.splitlines()
         if action == "add":
             if any(line.lstrip("-* ").casefold() == new.lstrip("-* ").casefold() for line in lines):
@@ -79,15 +69,11 @@ class ProfileEdit:
             lines.append(new)
         else:
             phrases = (old, *also_remove)
-            if self.followup or also_remove or (action == "remove" and re.search(r"\band\b|[,;]", self.wording)):
-                # A partial call or an extra instruction must never turn into a partial deletion.
-                if not _literal_removals_match(self.wording, phrases):
-                    raise ValueError("Please list each exact phrase to remove from your profile, in order.")
-            else:
-                # A callback can identify an old value, but cannot supply new text.
-                target = _FIELD_LABEL.sub("", old).lstrip("-* ").casefold()
-                if not target or (target not in self.wording and target not in self.recent.casefold()):
-                    raise ValueError("I need one exact match. Which part of your profile do you mean?")
+            if action == "remove" and len(re.findall(rf"\b(?:{_REMOVE})\b", self.prompt)) > len(phrases):
+                raise ValueError("I couldn't match all the requested changes.")
+            for phrase in phrases:
+                if not self._referenced(phrase, lines):
+                    raise ValueError("Which part should I change?")
             _edit_phrases(lines, phrases, new)
         edited = "\n".join(lines)
         if edited == self.before:
@@ -96,23 +82,21 @@ class ProfileEdit:
             raise ValueError(f"That would exceed the {MAX_PROFILE_CHARS}-character profile limit.")
         return edited
 
-
-def _literal_removals_match(wording: str, phrases: tuple[str, ...]) -> bool:
-    """Match the entire request, including separators, against caller-typed phrases in order."""
-    for i, phrase in enumerate(phrases):
-        if i:
-            separator = re.match(rf"(?:\s+and\s+|[,;]\s*(?:and\s+)?)(?:(?:{_REMOVE})\s+)?", wording)
-            if not separator:
-                return False
-            wording = wording[separator.end():]
-        value = phrase.casefold()
-        if not wording.startswith(value):
-            wording = re.sub(r"^(?:this|that)\b:?\s*", "", wording)
-        wording = wording.lstrip("\"'“")
-        if not wording.startswith(value):
+    def _referenced(self, phrase: str, lines: list[str]) -> bool:
+        """The caller can identify a value or its field without repeating the saved line."""
+        target = _FIELD_LABEL.sub("", phrase).lstrip("-* ").casefold()
+        if not target:
             return False
-        wording = wording[len(value):].lstrip("\"'”")
-    return not wording.strip().strip(".?!")
+        if target in self.history or (self.direct and target in self.recent.casefold()):
+            return True
+        evidence = self.prompt + "\n" + self.history
+        if target in self.prompt and ("my profile" in evidence or self.direct):
+            return True
+        return any(
+            phrase in line and (label := _FIELD_LABEL.match(line))
+            and f"my {label['name'].casefold()}" in evidence
+            for line in lines
+        )
 
 
 def _edit_phrases(lines: list[str], phrases: tuple[str, ...], replacement: str) -> None:
