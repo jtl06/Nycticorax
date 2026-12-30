@@ -116,8 +116,12 @@ switching. Run one replica. Nycti does not make automatic backups.
   methods require memory opt-in and confirmation, not background discovery.
 - `OPENAI_EMBEDDING_MODEL` adds semantic retrieval. `OPENAI_VISION_MODEL` configures
   an optional image-summary step. Set `EMOJI_AUTO_IMPORT_LIMIT=0` to disable managed emoji imports.
-- Set `ANTHROPIC_CHAT_PROFILE=opus-5-6-medium` for Claude Opus 5.6 at standard speed.
-  `ANTHROPIC_SPEND_CAP_USD=80` limits the bot's Claude usage to $80 per rolling 32 days
+- Set `ANTHROPIC_CHAT_PROFILE=opus-5-6-medium` for Opus chat and
+  `ANTHROPIC_MEMORY_PROFILE=sonnet-5-6-medium` for Sonnet memory extraction and
+  consolidation. Each is optional. Memory falls back to `OPENAI_MEMORY_MODEL`
+  (or `OPENAI_EFFICIENCY_MODEL`) without changing the embedding provider.
+  Both use `ANTHROPIC_API_KEY`. `ANTHROPIC_SPEND_CAP_USD=80` limits their combined
+  Claude usage to $80 per rolling 32 days
   or 90% of `ANTHROPIC_CREDIT`, whichever is lower.
   Claude can reuse the static tools and system prompt for five minutes.
   `/logs` shows cache usage and net savings. Model fallback, spending limits and private diagnostics are in

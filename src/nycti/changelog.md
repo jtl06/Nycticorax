@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-30 - Sonnet memory
+- Sonnet 5.6 Medium now picks and consolidates opted-in memories. Chat and embeddings stay on their existing models. Memory and chat share one Claude spending limit.
+
+## 2026-12-28 - Memory simulator
+- Compare live memory models on synthetic conversations, including corrections, expiry, private facts, shared jokes and consolidation. The default simulator stays offline.
+
 ## 2026-12-28 - Corrections, personal methods and page alerts
 - Mention Nycti again or reply to its progress message to steer your pending answer.
 - Undo your own saved profile or watchlist change within two minutes, before another settings edit.

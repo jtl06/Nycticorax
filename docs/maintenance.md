@@ -11,11 +11,16 @@ bot for local work. Never share tokens, database files or incident bundles.
 - `OPENAI_DAILY_TOKEN_BUDGETS` takes comma-separated `model=limit` entries.
   Configure `OPENAI_DAILY_TOKEN_FALLBACK_MODEL` when using it. Local limits do not
   establish eligibility for provider credits.
-- Leave `ANTHROPIC_CHAT_PROFILE` blank to disable. `opus-5-6-medium` uses
+- Leave `ANTHROPIC_CHAT_PROFILE` blank to disable Claude chat. `opus-5-6-medium` uses
   `claude-opus-5-6` at medium effort and standard speed. This profile and the
   alternatives `opus-medium` (Opus 5.5), `sonnet-medium`, `fable-low-standard` and `fable-low-fast`
   route eligible foreground text, selected context and tool results to Anthropic.
-  Set `ANTHROPIC_API_KEY` and `ANTHROPIC_CREDIT` in whole dollars. All profiles
+- `ANTHROPIC_MEMORY_PROFILE=sonnet-5-6-medium` sends opted-in memory extraction
+  and consolidation to `claude-sonnet-5-6` at medium effort and standard speed.
+  On provider rejection or budget exhaustion the configured OpenAI memory route
+  can run within the same eight-second deadline. Clear the profile to return to
+  that route. Other background tasks and embeddings are independent.
+- Set `ANTHROPIC_API_KEY` and `ANTHROPIC_CREDIT` in whole dollars. All profiles
   share a rolling 32-day limit of 90% of that credit. To lower that limit, set
   `ANTHROPIC_SPEND_CAP_USD` in whole dollars (e.g. 80; blank keeps 90%, zero
   sends every call to the fallback). Changing profiles or lowering the cap

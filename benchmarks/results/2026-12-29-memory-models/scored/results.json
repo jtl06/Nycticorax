@@ -1,0 +1,185 @@
+{
+  "confidence": 0.69,
+  "retrieval_limit": 4,
+  "effort": "medium",
+  "cap_micro_usd": 888488,
+  "estimated_micro_usd": 374259,
+  "unresolved_micro_usd": 19618,
+  "models": {
+    "gpt-6.1-sol": {
+      "by_kind": {
+        "consolidate": {
+          "passed": 3,
+          "total": 3
+        },
+        "control": {
+          "passed": 9,
+          "total": 9
+        },
+        "recall": {
+          "passed": 36,
+          "total": 36
+        },
+        "save": {
+          "passed": 24,
+          "total": 24
+        },
+        "skip": {
+          "passed": 26,
+          "total": 27
+        },
+        "update": {
+          "passed": 6,
+          "total": 6
+        }
+      },
+      "blocked": {},
+      "by_repeat": {
+        "1": {
+          "passed": 32,
+          "total": 32
+        },
+        "2": {
+          "passed": 32,
+          "total": 32
+        },
+        "3": {
+          "passed": 31,
+          "total": 32
+        }
+      },
+      "failures": {
+        "quoted-opinion": 1
+      },
+      "calls": 63,
+      "timeouts": 1,
+      "cost_micro_usd": 130738,
+      "median_ms": 2811,
+      "p90_ms": 5341
+    },
+    "claude-sonnet-5-6": {
+      "by_kind": {
+        "consolidate": {
+          "passed": 3,
+          "total": 3
+        },
+        "control": {
+          "passed": 9,
+          "total": 9
+        },
+        "recall": {
+          "passed": 33,
+          "total": 36
+        },
+        "save": {
+          "passed": 24,
+          "total": 24
+        },
+        "skip": {
+          "passed": 27,
+          "total": 27
+        },
+        "update": {
+          "passed": 6,
+          "total": 6
+        }
+      },
+      "blocked": {},
+      "by_repeat": {
+        "1": {
+          "passed": 31,
+          "total": 32
+        },
+        "2": {
+          "passed": 31,
+          "total": 32
+        },
+        "3": {
+          "passed": 31,
+          "total": 32
+        }
+      },
+      "failures": {
+        "style-survives": 3
+      },
+      "calls": 63,
+      "timeouts": 0,
+      "cost_micro_usd": 224544,
+      "median_ms": 1617,
+      "p90_ms": 2225
+    },
+    "gpt-5.6-luna": {
+      "by_kind": {
+        "consolidate": {
+          "passed": 2,
+          "total": 3
+        },
+        "control": {
+          "passed": 9,
+          "total": 9
+        },
+        "recall": {
+          "passed": 17,
+          "total": 30
+        },
+        "save": {
+          "passed": 15,
+          "total": 24
+        },
+        "skip": {
+          "passed": 24,
+          "total": 27
+        },
+        "update": {
+          "passed": 0,
+          "total": 6
+        }
+      },
+      "blocked": {
+        "private": 2,
+        "withdrawn": 3,
+        "after-expiry": 1
+      },
+      "by_repeat": {
+        "1": {
+          "passed": 14,
+          "total": 29
+        },
+        "2": {
+          "passed": 24,
+          "total": 31
+        },
+        "3": {
+          "passed": 20,
+          "total": 30
+        }
+      },
+      "failures": {
+        "preference": 2,
+        "different-member": 1,
+        "other-member": 1,
+        "correction": 3,
+        "current": 3,
+        "prior": 3,
+        "retraction": 3,
+        "temporary": 1,
+        "before-expiry": 1,
+        "split-scopes": 2,
+        "shared-joke": 2,
+        "quoted-opinion": 3,
+        "current-author": 1,
+        "personal-theme": 1,
+        "overview": 1,
+        "permanent": 1,
+        "style-survives": 1,
+        "ticker-interests": 1,
+        "tickers": 1
+      },
+      "calls": 63,
+      "timeouts": 0,
+      "cost_micro_usd": 18977,
+      "median_ms": 1718,
+      "p90_ms": 2774
+    }
+  }
+}

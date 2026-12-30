@@ -61,7 +61,7 @@ class BackgroundMemoryWriter:
         if self._jobs.start():
             LOGGER.info(
                 "Started background memory queue worker model=%s capacity=%s.",
-                getattr(self.settings, "openai_memory_model", "(configured service)"),
+                getattr(self.settings, "memory_model", "(configured service)"),
                 self._jobs.queue.maxsize,
             )
 
@@ -164,6 +164,7 @@ class BackgroundMemoryWriter:
                         consolidated = summary is not None
 
         LOGGER.info(
-            "Memory outcome message=%s correction=%s candidates=%s stored=%s embedded=%s consolidation_applied=%s.",
-            job["source_message_id"], correction, len(candidates), stored, embedded, consolidated,
+            "Memory outcome message=%s model=%s correction=%s candidates=%s stored=%s embedded=%s consolidation_applied=%s.",
+            job["source_message_id"], extraction.usage.model if extraction else "none",
+            correction, len(candidates), stored, embedded, consolidated,
         )

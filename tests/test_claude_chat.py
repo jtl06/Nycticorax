@@ -1,19 +1,25 @@
 import asyncio
+from dataclasses import replace
 import json
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
+from sqlalchemy import select
 
 from nycti.chat.loop_messages import append_assistant_tool_call_message
 from nycti.config import Settings, ConfigurationError
+from nycti.db.models import Memory, UsageEvent
 from nycti.db.session import Database
 from nycti.llm.claude_budget import ClaudeBudget, WINDOW
 from nycti.llm.claude_chat import ClaudeChat, PROFILES
+from nycti.llm.types import LLMUsage
+from nycti.memory.background import BackgroundMemoryWriter
+from nycti.memory.extractor import complete_memory
 from nycti.prompts import get_system_prompt
-from nycti.runtime import open_runtime
+from nycti.runtime import build_application, open_runtime
 
 
 class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
@@ -46,6 +52,8 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_shares_pool_but_not_conversation_state(self):
         async with open_runtime(self.settings) as runtime:
+            self.assertIsNone(runtime.memory_client)
+            self.assertEqual(self.settings.memory_model, self.settings.openai_memory_model)
             first = runtime.foreground_factory()
             first.disabled = True
             first.tool_turns["call"] = (b"prefix", [{"type": "thinking", "thinking": "private"}])
@@ -57,6 +65,97 @@ class ClaudeChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(second.fallback, runtime.llm_client)
             self.assertFalse(first.http.is_closed)
         self.assertTrue(first.http.is_closed)
+
+    async def test_memory_and_consolidation_use_sonnet_with_chat_budget_but_separate_models(self):
+        settings = replace(self.settings, anthropic_chat_profile="opus-5-6-medium",
+                           anthropic_memory_profile="sonnet-5-6-medium", openai_memory_model="gpt-5.6-luna",
+                           memory_consolidation_min_memories=3, anthropic_spend_cap_usd=80)
+        facts = [dict(evidence=f"I prefer {value}.", predicate=key, memory=f"Prefers {value}", value=value,
+                      confidence=0.99, category="preference") for key, value in
+                 (("editor", "Helix"), ("language", "Rust"), ("os", "Linux"))]
+        outputs = iter([dict(should_store=True, contains_sensitive=False, facts=facts),
+                        dict(should_consolidate=True, summary="Uses Helix for Rust on Linux.", source_ids=[1, 2, 3])])
+        requests = []
+
+        def respond(req):
+            requests.append(json.loads(req.content))
+            return httpx.Response(200, json={
+                "model": "claude-sonnet-5-6", "usage": {"input_tokens": 100, "output_tokens": 20},
+                "stop_reason": "end_turn", "content": [{"type": "text", "text": json.dumps(next(outputs))}],
+            })
+
+        async with open_runtime(settings) as runtime, httpx.AsyncClient(transport=httpx.MockTransport(respond)) as mock:
+            chat = runtime.foreground_factory()
+            self.assertEqual("claude-opus-5-6", chat.model)
+            self.assertEqual("claude-sonnet-5-6", settings.memory_model)
+            self.assertIs(chat.budget, runtime.memory_client.budget)
+            self.assertIs(chat.http, runtime.memory_client.http)
+            agent, services = build_application(runtime)
+            self.addAsyncCleanup(agent.close)
+            writer = BackgroundMemoryWriter(settings=settings, database=runtime.database, memory_service=services.memory)
+            async with runtime.database.session_factory.begin() as db:
+                await services.memory.set_enabled(db, 1, True)
+            with (patch.object(chat.http, "post", mock.post),
+                  patch.object(runtime.llm_client, "complete_chat_turn", new_callable=AsyncMock) as fallback):
+                for user in (2, 1):
+                    await writer.run(user_id=user, guild_id=1, channel_id=2, source_message_id=user,
+                                     current_message=" ".join(f["evidence"] for f in facts), recent_context="")
+                fallback.assert_not_awaited()
+            self.assertEqual([560, 480], [r["max_tokens"] for r in requests])
+            for request in requests:
+                self.assertEqual("claude-sonnet-5-6", request["model"])
+                self.assertEqual({"effort": "medium"}, request["output_config"])
+                self.assertIsInstance(request["system"], str)
+                self.assertNotIn("tools", request)
+                self.assertNotIn("speed", request)
+            async with runtime.database.session() as db:
+                events = list(await db.scalars(select(UsageEvent).order_by(UsageEvent.id)))
+                notes = list(await db.scalars(select(Memory).order_by(Memory.id)))
+            self.assertEqual(["memory_extract", "memory_consolidate"], [e.feature for e in events])
+            self.assertEqual({("anthropic", "claude-sonnet-5-6", 0.0004, 1)},
+                             {(e.provider, e.model, e.estimated_cost_usd, e.user_id) for e in events})
+            self.assertEqual(["fact", "fact", "fact", "summary"], [m.memory_kind for m in notes])
+            self.assertEqual({1}, {m.user_id for m in notes})
+            self.assertIsNotNone(await chat.budget.reserve(80_000_000 - 800))
+            self.assertIsNone(await chat.budget.reserve(1))
+            with patch.object(runtime.llm_client, "create_embedding", new_callable=AsyncMock) as embed:
+                await services.memory.llm_client.create_embedding(model="gemini", feature="memory_store_embed", text="test")
+                embed.assert_awaited_once_with(model="gemini", feature="memory_store_embed", text="test")
+
+    async def test_memory_only_fallback_does_not_disable_later_sonnet_calls(self):
+        settings = replace(self.settings, anthropic_chat_profile="", anthropic_memory_profile="sonnet-5-6-medium",
+                           openai_memory_model="gpt-5.6-luna")
+        async with open_runtime(settings) as runtime:
+            self.assertIsNone(runtime.foreground_factory)
+            client = runtime.memory_client
+            fallback = SimpleNamespace(text="fallback", usage=LLMUsage("memory_extract", "gpt-5.6-luna", 1, 1, 2, 0))
+            ok = httpx.Response(200, request=httpx.Request("POST", "https://example.invalid"), json={
+                "model": "claude-sonnet-5-6", "usage": {"input_tokens": 100, "output_tokens": 20},
+                "content": [{"type": "text", "text": "recovered"}], "stop_reason": "end_turn",
+            })
+            with (patch.object(runtime.llm_client, "complete_chat_turn", return_value=fallback) as overflow,
+                  patch.object(client.http, "post", side_effect=[httpx.Response(429), ok]) as post):
+                for expected in ("fallback", "recovered", "fallback"):
+                    result = await complete_memory(client, settings.openai_memory_model, feature="memory_extract",
+                                                   system="system", prompt="prompt", max_tokens=560)
+                    self.assertEqual(expected, result.text)
+                    if expected == "recovered":
+                        client.budget.limit = 0
+                self.assertEqual(2, post.await_count)
+                self.assertEqual(2, overflow.await_count)
+                self.assertEqual("gpt-5.6-luna", overflow.await_args.kwargs["model"])
+                self.assertEqual(8, overflow.await_args.kwargs["request_timeout_seconds"])
+                self.assertEqual(0, overflow.await_args.kwargs["request_max_retries"])
+
+    def test_memory_only_profile_requires_sonnet_56_credentials_and_credit(self):
+        env = {"DISCORD_TOKEN": "test", "OPENAI_API_KEY": "test", "DATABASE_URL": "sqlite:///:memory:",
+               "ANTHROPIC_MEMORY_PROFILE": "sonnet-5-6-medium", "ANTHROPIC_API_KEY": "test", "ANTHROPIC_CREDIT": "100"}
+        self.assertEqual("claude-sonnet-5-6", Settings.from_env(env).memory_model)
+        for change, reason in (({"ANTHROPIC_MEMORY_PROFILE": "sonnet-medium"}, "ANTHROPIC_MEMORY_PROFILE"),
+                               ({"ANTHROPIC_API_KEY": ""}, "ANTHROPIC_API_KEY"),
+                               ({"ANTHROPIC_CREDIT": "0"}, "ANTHROPIC_CREDIT")):
+            with self.subTest(change=change), self.assertRaisesRegex(ConfigurationError, reason):
+                Settings.from_env(env | change)
 
     async def test_concurrent_and_restart_and_rolling_boundary(self):
         a, b = await asyncio.gather(self.budget.reserve(100_000_000), self.budget.reserve(100_000_000))

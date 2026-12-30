@@ -143,13 +143,25 @@ class Settings:
     anthropic_credit_usd: int = _env(0, key="ANTHROPIC_CREDIT")
     anthropic_spend_cap_usd: int | None = _env(None, parse=int)
     anthropic_chat_profile: str = ""
+    anthropic_memory_profile: str = _env("", choices=("", "sonnet-5-6-medium"))
+
+    @property
+    def memory_model(self) -> str:
+        """Configured writer for diagnostics, independent of the OpenAI fallback."""
+        if self.anthropic_memory_profile:
+            from nycti.llm.claude_chat import PROFILES
+
+            return PROFILES[self.anthropic_memory_profile].model
+        return self.openai_memory_model
 
     def __post_init__(self) -> None:
         if self.anthropic_chat_profile not in (
             "", "opus-5-6-medium", "opus-medium", "sonnet-medium", "fable-low-fast", "fable-low-standard",
         ):
             raise ConfigurationError("Invalid ANTHROPIC_CHAT_PROFILE")
-        if self.anthropic_chat_profile and (not self.anthropic_api_key or self.anthropic_credit_usd <= 0):
+        if (self.anthropic_chat_profile or self.anthropic_memory_profile) and (
+            not self.anthropic_api_key or self.anthropic_credit_usd <= 0
+        ):
             raise ConfigurationError("Claude requires ANTHROPIC_API_KEY and positive ANTHROPIC_CREDIT")
         cap = self.anthropic_spend_cap_usd
         if cap is not None and (not _is_int(cap) or cap < 0):

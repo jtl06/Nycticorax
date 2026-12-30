@@ -38,7 +38,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_discord_retry_reuses_process_resources(self):
         from nycti.main import run
 
-        settings = SimpleNamespace(maintenance_mode=False, io_max_workers=1, discord_token="test", anthropic_chat_profile="")
+        settings = SimpleNamespace(maintenance_mode=False, io_max_workers=1, discord_token="test",
+                                   anthropic_chat_profile="", anthropic_memory_profile="")
         first, second = MagicMock(), MagicMock()
         first.start = AsyncMock(side_effect=RuntimeError("retry"))
         second.start = AsyncMock()

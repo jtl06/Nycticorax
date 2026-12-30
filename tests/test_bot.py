@@ -65,7 +65,7 @@ def _test_agent():
         return AgentReply("benchmark answer", kwargs["metrics"], StopReason.FINAL_TEXT, "success"), []
 
     return Agent(
-        settings=SimpleNamespace(openai_chat_model="test-chat", openai_memory_model="test-memory",
+        settings=SimpleNamespace(openai_chat_model="test-chat", memory_model="test-memory",
                                  openai_vision_model=None, channel_context_limit=10, discord_admin_user_id=None),
         database=SimpleNamespace(session=Mock()),
         context_builder=SimpleNamespace(memory_service=None, resolve_members=AsyncMock(), prepare=AsyncMock()),

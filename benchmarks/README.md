@@ -37,6 +37,34 @@ the writer, prompt and search over 90 simulated days, including corrections,
 joke labels, expiry and opt-out. Extraction decisions are scripted, not inferred.
 Use `--output NEW.json` to keep the synthetic tool exchanges and observations.
 
+### Live memory comparison
+
+[December 29 results](results/2026-12-29-memory-models/results.md) ·
+[raw traces](results/2026-12-29-memory-models/scored/traces.jsonl) ·
+[scores](results/2026-12-29-memory-models/scored/results.json)
+
+With a **new approved budget** and both `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`
+in the process environment, run:
+
+```sh
+python scripts/benchmark_memory.py --max-usd "$APPROVED_USD" --output benchmarks/results/NEW-memory
+```
+
+This is separate from the offline simulator. It rotates GPT-6.1 Sol, Claude
+Sonnet 5.6 and GPT-5.6 Luna through three repeats at medium effort. Each
+conversation starts with disposable SQLite. The production writer, prompt
+and search paths use a fixed clock, confidence 0.69, retrieval limit four
+and no embeddings. No real Discord messages, foreground replies or fallback.
+The timed calls cover extraction and consolidation, not user-visible chat
+latency. Failed prerequisites can't earn credit for missing memories.
+
+The new directory contains `results.json`, synthetic `traces.jsonl` (messages,
+returned text, usage, persisted facts and recall) and `ledger.jsonl`. Usage is
+estimated at standard list prices before credits. Each call reserves the full
+output allowance and a conservative input bound before sending. Unverified
+calls keep their holds. The directory can't be reused; count prior spend and
+unresolved holds before approving another attempt.
+
 For an on-demand stress run, choose a **new** JSON file:
 
 ```sh
@@ -245,6 +273,7 @@ it cannot measure a change to the model, data feeds, prompt or tool code.
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 29: Sol, Sonnet and Luna on memory extraction and recall](results/2026-12-29-memory-models/results.md)
 - [December 27: blind review of saved replies and offline simulations](results/2026-12-27-offline-discord/results.md)
 - [December 19: Fable Standard watchlist scope and short replies, five turns and retests](results/2026-12-19-fable-scope/results.md)
 - [December 19: live Fable Standard YTD watchlist chart, three mock Discord runs](results/2026-12-19-fable-ytd/results.md)

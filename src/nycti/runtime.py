@@ -12,7 +12,7 @@ from nycti.agent import Agent
 from nycti.channel_aliases import ChannelAliasService
 from nycti.chat.context import ChatContextBuilder
 from nycti.chat.deep_research import DeepResearchConfig, WebResearchService
-from nycti.llm.types import ChatModel
+from nycti.llm.types import ChatModel, MemoryModel
 from nycti.chat.orchestrator import ChatOrchestrator
 from nycti.chat.run_telemetry import AgentRunTelemetryWriter
 from nycti.chat.tool_runner import ToolRunner
@@ -74,6 +74,7 @@ class Runtime:
     database: Database
     llm_client: OpenAIClient
     foreground_factory: Callable[[], ChatModel] | None = None
+    memory_client: MemoryModel | None = None
 
 
 @asynccontextmanager
@@ -86,21 +87,27 @@ async def open_runtime(settings: Settings, *, transport: LLMTransport | None = N
         client = build_llm_client(settings, database, transport=transport)
         stack.push_async_callback(client.close)
         foreground = None
-        if settings.anthropic_chat_profile:
+        memory_client = None
+        if settings.anthropic_chat_profile or settings.anthropic_memory_profile:
             import httpx
 
             from nycti.llm.claude_budget import WINDOW, ClaudeBudget
-            from nycti.llm.claude_chat import ClaudeChat
+            from nycti.llm.claude_chat import ClaudeChat, ClaudeMemory
 
             budget = ClaudeBudget(database, settings.anthropic_credit_usd, cap_usd=settings.anthropic_spend_cap_usd)
             http = await stack.enter_async_context(httpx.AsyncClient())
-            foreground = partial(ClaudeChat, client, budget=budget, http=http)
+            if settings.anthropic_chat_profile:
+                foreground = partial(ClaudeChat, client, budget=budget, http=http)
+            if settings.anthropic_memory_profile:
+                memory_client = ClaudeMemory(client, budget, http)
             LOGGER.info(
-                "Claude foreground profile=%s credit_usd=%d rolling_limit_usd=%.2f window_days=%d overflow=%s",
-                settings.anthropic_chat_profile, settings.anthropic_credit_usd,
-                budget.limit / 1_000_000, WINDOW // 86400, settings.openai_chat_model,
+                "Claude foreground profile=%s memory_profile=%s credit_usd=%d rolling_limit_usd=%.2f "
+                "window_days=%d overflow=%s memory_overflow=%s",
+                settings.anthropic_chat_profile or "off", settings.anthropic_memory_profile or "off",
+                settings.anthropic_credit_usd, budget.limit / 1_000_000, WINDOW // 86400,
+                settings.openai_chat_model, settings.openai_memory_model,
             )
-        yield Runtime(settings, database, client, foreground)
+        yield Runtime(settings, database, client, foreground, memory_client)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -121,9 +128,10 @@ def build_application(
 ) -> tuple[Agent, Services]:
     """Build the shared production agent graph used by every execution mode."""
     settings, database, llm_client = runtime.settings, runtime.database, runtime.llm_client
+    memory_client = runtime.memory_client or llm_client
     memory_service = MemoryService(
-        extractor=MemoryExtractor(settings, llm_client), retriever=MemoryRetriever(settings),
-        llm_client=llm_client, embedding_model=settings.openai_embedding_model,
+        extractor=MemoryExtractor(settings, memory_client), retriever=MemoryRetriever(settings),
+        llm_client=memory_client, embedding_model=settings.openai_embedding_model,
     )
     aliases = ChannelAliasService()
     tavily = TavilyClient(settings.tavily_api_key, search_depth=settings.tavily_search_depth)
@@ -171,11 +179,11 @@ async def isolated_agent(
         # Settings loads .env lazily. Overlay the database without changing process state.
         database_url = f"sqlite+aiosqlite:///{directory}/test.db"
         base = settings or Settings.from_env(overrides={
-            "DATABASE_URL": database_url, "ANTHROPIC_CHAT_PROFILE": "",
+            "DATABASE_URL": database_url, "ANTHROPIC_CHAT_PROFILE": "", "ANTHROPIC_MEMORY_PROFILE": "",
         })
         settings = replace(
             base, database_url=database_url, error_debug_channel_id=None, persist_bad_bot_diagnostics=False,
-            anthropic_chat_profile="",
+            anthropic_chat_profile="", anthropic_memory_profile="",
             openai_daily_token_budgets=(), openai_daily_token_fallback_model=None,
             openai_daily_token_fallback_reasoning_effort=None,
             openai_chat_model=model or base.openai_chat_model,

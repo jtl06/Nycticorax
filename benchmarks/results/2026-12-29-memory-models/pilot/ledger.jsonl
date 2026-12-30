@@ -1,0 +1,44 @@
+{"cap_micro_usd": 1000000, "rates_nano": {"gpt-6.1-sol": [2000, 10000, 2500, 100], "claude-sonnet-5-6": [2000, 10000, 2500, 100], "gpt-5.6-luna": [200, 1200, 250, 20]}}
+{"call": 1, "model": "gpt-6.1-sol", "reserve_micro_usd": 33545}
+{"call": 1, "cost_micro_usd": 2168}
+{"call": 2, "model": "gpt-6.1-sol", "reserve_micro_usd": 33700}
+{"call": 3, "model": "gpt-6.1-sol", "reserve_micro_usd": 34080}
+{"call": 3, "cost_micro_usd": 2714}
+{"call": 4, "model": "gpt-6.1-sol", "reserve_micro_usd": 33700}
+{"call": 4, "cost_micro_usd": 2666}
+{"call": 5, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32005}
+{"call": 5, "cost_micro_usd": 3706}
+{"call": 6, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32160}
+{"call": 6, "cost_micro_usd": 3992}
+{"call": 7, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32540}
+{"call": 7, "cost_micro_usd": 4370}
+{"call": 8, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32160}
+{"call": 8, "cost_micro_usd": 3674}
+{"call": 9, "model": "gpt-5.6-luna", "reserve_micro_usd": 3467}
+{"call": 9, "cost_micro_usd": 283}
+{"call": 10, "model": "gpt-5.6-luna", "reserve_micro_usd": 3483}
+{"call": 10, "cost_micro_usd": 366}
+{"call": 11, "model": "gpt-5.6-luna", "reserve_micro_usd": 3521}
+{"call": 11, "cost_micro_usd": 299}
+{"call": 12, "model": "gpt-5.6-luna", "reserve_micro_usd": 3483}
+{"call": 12, "cost_micro_usd": 270}
+{"call": 13, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32045}
+{"call": 13, "cost_micro_usd": 3806}
+{"call": 14, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32425}
+{"call": 14, "cost_micro_usd": 3158}
+{"call": 15, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32595}
+{"call": 15, "cost_micro_usd": 2636}
+{"call": 16, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32240}
+{"call": 16, "cost_micro_usd": 2990}
+{"call": 17, "model": "claude-sonnet-5-6", "reserve_micro_usd": 32910}
+{"call": 17, "cost_micro_usd": 2674}
+{"call": 18, "model": "gpt-5.6-luna", "reserve_micro_usd": 3471}
+{"call": 18, "cost_micro_usd": 234}
+{"call": 19, "model": "gpt-5.6-luna", "reserve_micro_usd": 3509}
+{"call": 19, "cost_micro_usd": 308}
+{"call": 20, "model": "gpt-5.6-luna", "reserve_micro_usd": 3526}
+{"call": 20, "cost_micro_usd": 236}
+{"call": 21, "model": "gpt-5.6-luna", "reserve_micro_usd": 3491}
+{"call": 22, "model": "gpt-5.6-luna", "reserve_micro_usd": 3558}
+{"call": 22, "cost_micro_usd": 186}
+{"call": 23, "model": "gpt-6.1-sol", "reserve_micro_usd": 33585}

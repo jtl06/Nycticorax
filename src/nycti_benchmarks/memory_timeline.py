@@ -1,4 +1,4 @@
-"""A clocked, disposable Discord memory history. Only the extraction decisions are scripted."""
+"""Clocked writes and recall for the offline timeline and opt-in model comparison."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -14,6 +14,35 @@ from nycti.replay import benchmark_actor_id
 from nycti_benchmarks.contracts import LIVE_BENCHMARK_FIXTURE_NOW as START
 from nycti_benchmarks.fixtures import LiveBenchmarkFixtureExecutor
 from nycti_benchmarks.mock_discord import MockGuild
+
+
+async def write_message(
+    writer: BackgroundMemoryWriter, minute: int, user: int, message: str, *, context: str = "",
+    correction: bool = False, public: bool = True,
+) -> None:
+    # The service clock is process-wide: simulated conversations run serially.
+    with patch("nycti.memory.service._now", return_value=START + timedelta(minutes=minute)):
+        await writer.run(user_id=user, guild_id=9_001, channel_id=9_002, source_message_id=minute + 1,
+                         current_message=message, recent_context=context, correction_context=correction,
+                         public_source=public)
+
+
+async def probe_memory(
+    guild: MockGuild, minute: int, user: int, query: str, *, owner: int | None = None, history: bool = False,
+) -> tuple[str, str, ToolStatus]:
+    prepared = await prepare_chat_context(
+        guild.builder, guild.db, guild_id=9_001, user_id=user, prompt=query, context_text="",
+        mentioned_user_ids=(owner,) if owner else (), include_memories=True,
+        now=START + timedelta(minutes=minute),
+    )
+    result = await LiveBenchmarkFixtureExecutor(guild=guild, minute=minute).execute(
+        tool_name="memory_search", scope=RequestScope(user_id=user),
+        arguments=json.dumps({"query": query, "owner_user_ids": [owner] if owner else None,
+                              "include_history": history}),
+    )
+    context = "\n".join((prepared.memory_snapshot_block, prepared.memories_block,
+                        prepared.mentioned_user_memories_block))
+    return context, result.content, result.status
 
 
 async def simulate_memory_timeline() -> dict[str, dict]:
@@ -38,36 +67,23 @@ async def simulate_memory_timeline() -> dict[str, dict]:
                 json.dumps({"should_store": True, "contains_sensitive": False, "facts": [fact]}),
                 LLMUsage("memory_extract", "scripted", 12, 8, 20, 0),
             )
-            with patch("nycti.memory.service._now", return_value=START + timedelta(minutes=minute)):
-                await writer.run(user_id=user, guild_id=9_001, channel_id=9_002, source_message_id=minute + 1,
-                                 current_message=message, recent_context="", correction_context=correction, public_source=True)
+            await write_message(writer, minute, user, message, correction=correction)
 
         async def check(name: str, minute: int, user: int, query: str, *, owner: int | None = None,
                         expect: tuple[str, ...] = (), absent: tuple[str, ...] = (), history: tuple[str, ...] = ()) -> None:
-            prepared = await prepare_chat_context(
-                guild.builder, guild.db, guild_id=9_001, user_id=user, prompt=query, context_text="",
-                mentioned_user_ids=(owner,) if owner else (), include_memories=True,
-                now=START + timedelta(minutes=minute),
-            )
-            result = await LiveBenchmarkFixtureExecutor(guild=guild, minute=minute).execute(
-                tool_name="memory_search", scope=RequestScope(user_id=user),
-                arguments=json.dumps({"query": query, "owner_user_ids": [owner] if owner else None,
-                                      "include_history": bool(history)}),
-            )
-            context = "\n".join((prepared.memory_snapshot_block, prepared.memories_block,
-                                prepared.mentioned_user_memories_block))
+            context, search, status = await probe_memory(guild, minute, user, query, owner=owner, history=bool(history))
             failures: list[str] = []
-            for source, text in (("context", context), ("search", result.content)):
+            for source, text in (("context", context), ("search", search)):
                 failures.extend(f"{source} missing {term}" for term in expect if term not in text)
                 failures.extend(f"{source} exposed {term}" for term in absent if term in text)
             for term in history:
-                if term in context or term not in result.content:
+                if term in context or term not in search:
                     failures.append(f"expected {term} only in explicit history search")
-            if result.status != (ToolStatus.OK if expect or history else ToolStatus.EMPTY):
-                failures.append(f"unexpected search status: {result.status}")
+            if status != (ToolStatus.OK if expect or history else ToolStatus.EMPTY):
+                failures.append(f"unexpected search status: {status}")
             results["memory-" + name] = {
                 "status": "fail" if failures else "pass", "failures": failures,
-                "minute": minute, "query": query, "context": context, "search": result.content,
+                "minute": minute, "query": query, "context": context, "search": search,
             }
 
         await consent(nova, True)

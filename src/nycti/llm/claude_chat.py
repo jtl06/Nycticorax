@@ -1,6 +1,8 @@
-"""First-party Messages API route scoped to one foreground conversation."""
+"""First-party Messages API with isolated chat and background conversations."""
 from __future__ import annotations
 
+import asyncio
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import logging
@@ -12,7 +14,7 @@ import httpx
 from nycti.llm.claude_budget import ClaudeProfile, ClaudeTokens, InvalidBilling
 from nycti.llm.endpoint import ChatProvider
 from nycti.llm.tool_calls import LLMToolCall
-from nycti.llm.types import LLMChatTurn, LLMProviderAttempt, ParsedTurn, TurnOptions
+from nycti.llm.types import EmbeddingResult, LLMChatTurn, LLMProviderAttempt, LLMResult, ParsedTurn, TurnOptions
 from nycti.prompts import get_system_prompt
 
 if TYPE_CHECKING:
@@ -24,6 +26,7 @@ LOGGER = logging.getLogger(__name__)
 PROFILES = {
     "opus-5-6-medium": ClaudeProfile("claude-opus-5-6", "medium", "standard", 4000, 20000, 5000, 200),
     "opus-medium": ClaudeProfile("claude-opus-5-5", "medium", "standard", 4000, 20000, 5000, 200),
+    "sonnet-5-6-medium": ClaudeProfile("claude-sonnet-5-6", "medium", "standard", 2000, 10000, 2500, 100),
     "sonnet-medium": ClaudeProfile("claude-sonnet-5-5", "medium", "standard", 2000, 10000, 2500, 100),
     "fable-low-fast": ClaudeProfile("claude-fable-5-2", "low", "fast", 16000, 80000, 20000, 400),
     "fable-low-standard": ClaudeProfile("claude-fable-5-2", "low", "standard", 8000, 40000, 10000, 200),
@@ -40,11 +43,13 @@ def _prefix(payload: dict[str, Any], messages: list) -> bytes:
 class ClaudeChat(ChatProvider):
     """Claude under its own rolling dollar budget; any doubt hands the turn to the metered configured route."""
 
-    def __init__(self, fallback: OpenAIClient, *, budget: ClaudeBudget, http: httpx.AsyncClient) -> None:
+    def __init__(
+        self, fallback: OpenAIClient, *, budget: ClaudeBudget, http: httpx.AsyncClient, profile: str | None = None,
+    ) -> None:
         self.fallback = fallback
         self.budget = budget
         self.http = http
-        self.profile = PROFILES[fallback.settings.anthropic_chat_profile]
+        self.profile = PROFILES[profile or fallback.settings.anthropic_chat_profile]
         self.model = self.profile.model
         self.disabled = False
         # Keep signed reasoning out of Discord, diagnostics and fallback requests.
@@ -180,3 +185,22 @@ class ClaudeChat(ChatProvider):
             finish_reason="tool_calls" if calls else "length" if reason == "max_tokens" else "stop",
         ).to_turn(feature=kwargs["feature"], provider="anthropic", requested_model=self.model,
                   attempts=[attempt], cost_usd=cost / 1_000_000)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ClaudeMemory:
+    """Share the Claude pool and cap, never a conversation's state or failure flag."""
+
+    fallback: OpenAIClient
+    budget: ClaudeBudget
+    http: httpx.AsyncClient
+
+    async def complete_chat(self, **options: Any) -> LLMResult:
+        chat = ClaudeChat(self.fallback, budget=self.budget, http=self.http,
+                          profile=self.fallback.settings.anthropic_memory_profile)
+        # The model supplied by the memory writer remains the configured overflow route.
+        async with asyncio.timeout(options.get("request_timeout_seconds")):
+            return await chat.complete_chat(**options)
+
+    async def create_embedding(self, *, model: str, feature: str, text: str | list[str]) -> EmbeddingResult:
+        return await self.fallback.create_embedding(model=model, feature=feature, text=text)

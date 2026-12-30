@@ -1,0 +1,176 @@
+{
+  "units": "Costs in micro USD before credits; score arrays are [passed, evaluated].",
+  "approved": 1000000,
+  "reported_usage_cost": 414995,
+  "unresolved": 90394,
+  "maximum": 505389,
+  "remaining": 494611,
+  "pilot": {
+    "dir": "pilot",
+    "budget": 1000000,
+    "records": 40,
+    "calls": 23,
+    "reserved": 23,
+    "metered": 20,
+    "settled": 40736,
+    "outstanding": 70776,
+    "holds": [
+      "2",
+      "21",
+      "23"
+    ],
+    "reasons": {
+      "2": "timeout",
+      "21": "timeout",
+      "23": "interrupted"
+    },
+    "totalCeiling": 111512,
+    "balance": 888488,
+    "minAvailable": 888488
+  },
+  "scored": {
+    "dir": "scored",
+    "budget": 888488,
+    "records": 315,
+    "calls": 189,
+    "reserved": 189,
+    "metered": 188,
+    "settled": 374259,
+    "outstanding": 19618,
+    "holds": [
+      "179"
+    ],
+    "reasons": {
+      "179": "timeout"
+    },
+    "totalCeiling": 393877,
+    "balance": 494611,
+    "minAvailable": 482515
+  },
+  "models": {
+    "gpt-6.1-sol": {
+      "extraction": [
+        56,
+        57
+      ],
+      "correct_saves_and_updates": [
+        30,
+        30
+      ],
+      "correct_skips": [
+        26,
+        27
+      ],
+      "recall": [
+        36,
+        36
+      ],
+      "blocked_recall": 0,
+      "consolidation": [
+        3,
+        3
+      ],
+      "all_excluding_controls_and_blocked": [
+        95,
+        96
+      ],
+      "backend_calls": 63,
+      "latency_ms": {
+        "median": 2811,
+        "p90": 5341,
+        "mean": 3154,
+        "min": 1361,
+        "max": 8003
+      },
+      "input_tokens_reported": 39519,
+      "output_tokens_reported": 5170
+    },
+    "claude-sonnet-5-6": {
+      "extraction": [
+        57,
+        57
+      ],
+      "correct_saves_and_updates": [
+        30,
+        30
+      ],
+      "correct_skips": [
+        27,
+        27
+      ],
+      "recall": [
+        33,
+        36
+      ],
+      "blocked_recall": 0,
+      "consolidation": [
+        3,
+        3
+      ],
+      "all_excluding_controls_and_blocked": [
+        93,
+        96
+      ],
+      "backend_calls": 63,
+      "latency_ms": {
+        "median": 1617,
+        "p90": 2225,
+        "mean": 1536,
+        "min": 754,
+        "max": 2605
+      },
+      "input_tokens_reported": 64157,
+      "output_tokens_reported": 9623
+    },
+    "gpt-5.6-luna": {
+      "extraction": [
+        39,
+        57
+      ],
+      "correct_saves_and_updates": [
+        15,
+        30
+      ],
+      "correct_skips": [
+        24,
+        27
+      ],
+      "recall": [
+        17,
+        30
+      ],
+      "blocked_recall": 6,
+      "consolidation": [
+        2,
+        3
+      ],
+      "all_excluding_controls_and_blocked": [
+        58,
+        90
+      ],
+      "backend_calls": 63,
+      "latency_ms": {
+        "median": 1718,
+        "p90": 2774,
+        "mean": 1797,
+        "min": 860,
+        "max": 3520
+      },
+      "input_tokens_reported": 40133,
+      "output_tokens_reported": 9108
+    }
+  },
+  "paired_sonnet_vs_sol": {
+    "count": 63,
+    "sonnet_faster": 63,
+    "median_sonnet_minus_sol_ms": -1138,
+    "same_user_prompt_across_all_three": 51,
+    "sonnet_faster_same_prompt": 51
+  },
+  "replay": {
+    "calls": 189,
+    "checks": 315,
+    "isolated_scenes": 54,
+    "identical": true
+  }
+}

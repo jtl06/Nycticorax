@@ -115,7 +115,7 @@ class Agent:
         model = self.settings.openai_chat_model
         metrics: dict[str, int | str] = {
             "chat_model": model, "active_chat_model": model,
-            "memory_model": self.settings.openai_memory_model,
+            "memory_model": self.settings.memory_model,
             "vision_model": self.settings.openai_vision_model or "(none)",
             "image_attachment_count": len(request.image_attachment_urls),
         }

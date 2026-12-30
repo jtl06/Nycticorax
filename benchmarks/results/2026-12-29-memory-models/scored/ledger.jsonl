@@ -1,0 +1,378 @@
+{"cap_micro_usd": 888488, "rates_nano": {"gpt-6.1-sol": [2000, 10000, 2500, 100], "claude-sonnet-5-6": [2000, 10000, 2500, 100], "gpt-5.6-luna": [200, 1200, 250, 20]}}
+{"call": 1, "model": "gpt-6.1-sol", "reserve_micro_usd": 19573}
+{"call": 1, "cost_micro_usd": 2198}
+{"call": 2, "model": "gpt-6.1-sol", "reserve_micro_usd": 19650}
+{"call": 2, "cost_micro_usd": 2172}
+{"call": 3, "model": "gpt-6.1-sol", "reserve_micro_usd": 19840}
+{"call": 3, "cost_micro_usd": 2244}
+{"call": 4, "model": "gpt-6.1-sol", "reserve_micro_usd": 19650}
+{"call": 4, "cost_micro_usd": 2646}
+{"call": 5, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16162}
+{"call": 5, "cost_micro_usd": 3756}
+{"call": 6, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16224}
+{"call": 6, "cost_micro_usd": 4152}
+{"call": 7, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16376}
+{"call": 7, "cost_micro_usd": 4190}
+{"call": 8, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16224}
+{"call": 8, "cost_micro_usd": 3654}
+{"call": 9, "model": "gpt-5.6-luna", "reserve_micro_usd": 2070}
+{"call": 9, "cost_micro_usd": 297}
+{"call": 10, "model": "gpt-5.6-luna", "reserve_micro_usd": 2078}
+{"call": 10, "cost_micro_usd": 338}
+{"call": 11, "model": "gpt-5.6-luna", "reserve_micro_usd": 2091}
+{"call": 11, "cost_micro_usd": 330}
+{"call": 12, "model": "gpt-5.6-luna", "reserve_micro_usd": 2072}
+{"call": 12, "cost_micro_usd": 301}
+{"call": 13, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16178}
+{"call": 13, "cost_micro_usd": 3636}
+{"call": 14, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16330}
+{"call": 14, "cost_micro_usd": 2568}
+{"call": 15, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16398}
+{"call": 15, "cost_micro_usd": 2706}
+{"call": 16, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16256}
+{"call": 16, "cost_micro_usd": 3290}
+{"call": 17, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16524}
+{"call": 17, "cost_micro_usd": 2754}
+{"call": 18, "model": "gpt-5.6-luna", "reserve_micro_usd": 2072}
+{"call": 18, "cost_micro_usd": 272}
+{"call": 19, "model": "gpt-5.6-luna", "reserve_micro_usd": 2091}
+{"call": 19, "cost_micro_usd": 264}
+{"call": 20, "model": "gpt-5.6-luna", "reserve_micro_usd": 2099}
+{"call": 20, "cost_micro_usd": 244}
+{"call": 21, "model": "gpt-5.6-luna", "reserve_micro_usd": 2082}
+{"call": 21, "cost_micro_usd": 321}
+{"call": 22, "model": "gpt-5.6-luna", "reserve_micro_usd": 2115}
+{"call": 22, "cost_micro_usd": 188}
+{"call": 23, "model": "gpt-6.1-sol", "reserve_micro_usd": 19593}
+{"call": 23, "cost_micro_usd": 2132}
+{"call": 24, "model": "gpt-6.1-sol", "reserve_micro_usd": 19783}
+{"call": 24, "cost_micro_usd": 1916}
+{"call": 25, "model": "gpt-6.1-sol", "reserve_micro_usd": 19868}
+{"call": 25, "cost_micro_usd": 1514}
+{"call": 26, "model": "gpt-6.1-sol", "reserve_micro_usd": 19690}
+{"call": 26, "cost_micro_usd": 1926}
+{"call": 27, "model": "gpt-6.1-sol", "reserve_micro_usd": 20025}
+{"call": 27, "cost_micro_usd": 1540}
+{"call": 28, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 28, "cost_micro_usd": 386}
+{"call": 29, "model": "gpt-5.6-luna", "reserve_micro_usd": 2084}
+{"call": 29, "cost_micro_usd": 201}
+{"call": 30, "model": "gpt-5.6-luna", "reserve_micro_usd": 2095}
+{"call": 30, "cost_micro_usd": 224}
+{"call": 31, "model": "gpt-5.6-luna", "reserve_micro_usd": 2076}
+{"call": 31, "cost_micro_usd": 210}
+{"call": 32, "model": "gpt-6.1-sol", "reserve_micro_usd": 19628}
+{"call": 32, "cost_micro_usd": 3180}
+{"call": 33, "model": "gpt-6.1-sol", "reserve_micro_usd": 19715}
+{"call": 33, "cost_micro_usd": 1494}
+{"call": 34, "model": "gpt-6.1-sol", "reserve_micro_usd": 19823}
+{"call": 34, "cost_micro_usd": 1520}
+{"call": 35, "model": "gpt-6.1-sol", "reserve_micro_usd": 19633}
+{"call": 35, "cost_micro_usd": 1484}
+{"call": 36, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16206}
+{"call": 36, "cost_micro_usd": 4824}
+{"call": 37, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16276}
+{"call": 37, "cost_micro_usd": 2472}
+{"call": 38, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16362}
+{"call": 38, "cost_micro_usd": 2554}
+{"call": 39, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16210}
+{"call": 39, "cost_micro_usd": 2674}
+{"call": 40, "model": "gpt-6.1-sol", "reserve_micro_usd": 19623}
+{"call": 40, "cost_micro_usd": 2858}
+{"call": 41, "model": "gpt-6.1-sol", "reserve_micro_usd": 19605}
+{"call": 41, "cost_micro_usd": 1474}
+{"call": 42, "model": "gpt-6.1-sol", "reserve_micro_usd": 19805}
+{"call": 42, "cost_micro_usd": 2976}
+{"call": 43, "model": "gpt-6.1-sol", "reserve_micro_usd": 20093}
+{"call": 43, "cost_micro_usd": 2520}
+{"call": 44, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16202}
+{"call": 44, "cost_micro_usd": 4540}
+{"call": 45, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16188}
+{"call": 45, "cost_micro_usd": 2502}
+{"call": 46, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16348}
+{"call": 46, "cost_micro_usd": 5750}
+{"call": 47, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16590}
+{"call": 47, "cost_micro_usd": 4750}
+{"call": 48, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 48, "cost_micro_usd": 379}
+{"call": 49, "model": "gpt-5.6-luna", "reserve_micro_usd": 2073}
+{"call": 49, "cost_micro_usd": 174}
+{"call": 50, "model": "gpt-5.6-luna", "reserve_micro_usd": 2093}
+{"call": 50, "cost_micro_usd": 451}
+{"call": 51, "model": "gpt-5.6-luna", "reserve_micro_usd": 2108}
+{"call": 51, "cost_micro_usd": 504}
+{"call": 52, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16202}
+{"call": 52, "cost_micro_usd": 4088}
+{"call": 53, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16198}
+{"call": 53, "cost_micro_usd": 2834}
+{"call": 54, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16338}
+{"call": 54, "cost_micro_usd": 4148}
+{"call": 55, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 55, "cost_micro_usd": 323}
+{"call": 56, "model": "gpt-5.6-luna", "reserve_micro_usd": 2074}
+{"call": 56, "cost_micro_usd": 492}
+{"call": 57, "model": "gpt-5.6-luna", "reserve_micro_usd": 2096}
+{"call": 57, "cost_micro_usd": 326}
+{"call": 58, "model": "gpt-6.1-sol", "reserve_micro_usd": 19623}
+{"call": 58, "cost_micro_usd": 2316}
+{"call": 59, "model": "gpt-6.1-sol", "reserve_micro_usd": 19618}
+{"call": 59, "cost_micro_usd": 2370}
+{"call": 60, "model": "gpt-6.1-sol", "reserve_micro_usd": 19793}
+{"call": 60, "cost_micro_usd": 2198}
+{"call": 61, "model": "gpt-5.6-luna", "reserve_micro_usd": 1438}
+{"call": 61, "cost_micro_usd": 201}
+{"call": 62, "model": "gpt-6.1-sol", "reserve_micro_usd": 13410}
+{"call": 62, "cost_micro_usd": 1294}
+{"call": 63, "model": "claude-sonnet-5-6", "reserve_micro_usd": 11072}
+{"call": 63, "cost_micro_usd": 2892}
+{"call": 64, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16162}
+{"call": 64, "cost_micro_usd": 3796}
+{"call": 65, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16224}
+{"call": 65, "cost_micro_usd": 3902}
+{"call": 66, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16376}
+{"call": 66, "cost_micro_usd": 4240}
+{"call": 67, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16224}
+{"call": 67, "cost_micro_usd": 3514}
+{"call": 68, "model": "gpt-5.6-luna", "reserve_micro_usd": 2070}
+{"call": 68, "cost_micro_usd": 277}
+{"call": 69, "model": "gpt-5.6-luna", "reserve_micro_usd": 2078}
+{"call": 69, "cost_micro_usd": 374}
+{"call": 70, "model": "gpt-5.6-luna", "reserve_micro_usd": 2097}
+{"call": 70, "cost_micro_usd": 286}
+{"call": 71, "model": "gpt-5.6-luna", "reserve_micro_usd": 2078}
+{"call": 71, "cost_micro_usd": 273}
+{"call": 72, "model": "gpt-6.1-sol", "reserve_micro_usd": 19573}
+{"call": 72, "cost_micro_usd": 2198}
+{"call": 73, "model": "gpt-6.1-sol", "reserve_micro_usd": 19650}
+{"call": 73, "cost_micro_usd": 2172}
+{"call": 74, "model": "gpt-6.1-sol", "reserve_micro_usd": 19840}
+{"call": 74, "cost_micro_usd": 2244}
+{"call": 75, "model": "gpt-6.1-sol", "reserve_micro_usd": 19650}
+{"call": 75, "cost_micro_usd": 2016}
+{"call": 76, "model": "gpt-5.6-luna", "reserve_micro_usd": 2072}
+{"call": 76, "cost_micro_usd": 277}
+{"call": 77, "model": "gpt-5.6-luna", "reserve_micro_usd": 2087}
+{"call": 77, "cost_micro_usd": 189}
+{"call": 78, "model": "gpt-5.6-luna", "reserve_micro_usd": 2095}
+{"call": 78, "cost_micro_usd": 215}
+{"call": 79, "model": "gpt-5.6-luna", "reserve_micro_usd": 2077}
+{"call": 79, "cost_micro_usd": 246}
+{"call": 80, "model": "gpt-5.6-luna", "reserve_micro_usd": 2111}
+{"call": 80, "cost_micro_usd": 179}
+{"call": 81, "model": "gpt-6.1-sol", "reserve_micro_usd": 19593}
+{"call": 81, "cost_micro_usd": 2132}
+{"call": 82, "model": "gpt-6.1-sol", "reserve_micro_usd": 19783}
+{"call": 82, "cost_micro_usd": 1666}
+{"call": 83, "model": "gpt-6.1-sol", "reserve_micro_usd": 19868}
+{"call": 83, "cost_micro_usd": 1514}
+{"call": 84, "model": "gpt-6.1-sol", "reserve_micro_usd": 19690}
+{"call": 84, "cost_micro_usd": 1696}
+{"call": 85, "model": "gpt-6.1-sol", "reserve_micro_usd": 20025}
+{"call": 85, "cost_micro_usd": 1740}
+{"call": 86, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16178}
+{"call": 86, "cost_micro_usd": 3836}
+{"call": 87, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16330}
+{"call": 87, "cost_micro_usd": 2728}
+{"call": 88, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16398}
+{"call": 88, "cost_micro_usd": 2596}
+{"call": 89, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16256}
+{"call": 89, "cost_micro_usd": 3450}
+{"call": 90, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16524}
+{"call": 90, "cost_micro_usd": 2684}
+{"call": 91, "model": "gpt-6.1-sol", "reserve_micro_usd": 19628}
+{"call": 91, "cost_micro_usd": 3010}
+{"call": 92, "model": "gpt-6.1-sol", "reserve_micro_usd": 19715}
+{"call": 92, "cost_micro_usd": 1494}
+{"call": 93, "model": "gpt-6.1-sol", "reserve_micro_usd": 19823}
+{"call": 93, "cost_micro_usd": 1520}
+{"call": 94, "model": "gpt-6.1-sol", "reserve_micro_usd": 19633}
+{"call": 94, "cost_micro_usd": 1484}
+{"call": 95, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16206}
+{"call": 95, "cost_micro_usd": 4974}
+{"call": 96, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16276}
+{"call": 96, "cost_micro_usd": 2542}
+{"call": 97, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16362}
+{"call": 97, "cost_micro_usd": 2584}
+{"call": 98, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16210}
+{"call": 98, "cost_micro_usd": 2644}
+{"call": 99, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 99, "cost_micro_usd": 376}
+{"call": 100, "model": "gpt-5.6-luna", "reserve_micro_usd": 2084}
+{"call": 100, "cost_micro_usd": 266}
+{"call": 101, "model": "gpt-5.6-luna", "reserve_micro_usd": 2095}
+{"call": 101, "cost_micro_usd": 336}
+{"call": 102, "model": "gpt-5.6-luna", "reserve_micro_usd": 2076}
+{"call": 102, "cost_micro_usd": 221}
+{"call": 103, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16202}
+{"call": 103, "cost_micro_usd": 4620}
+{"call": 104, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16188}
+{"call": 104, "cost_micro_usd": 2502}
+{"call": 105, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16348}
+{"call": 105, "cost_micro_usd": 5860}
+{"call": 106, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16590}
+{"call": 106, "cost_micro_usd": 4720}
+{"call": 107, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 107, "cost_micro_usd": 256}
+{"call": 108, "model": "gpt-5.6-luna", "reserve_micro_usd": 2073}
+{"call": 108, "cost_micro_usd": 175}
+{"call": 109, "model": "gpt-5.6-luna", "reserve_micro_usd": 2093}
+{"call": 109, "cost_micro_usd": 476}
+{"call": 110, "model": "gpt-5.6-luna", "reserve_micro_usd": 2125}
+{"call": 110, "cost_micro_usd": 379}
+{"call": 111, "model": "gpt-6.1-sol", "reserve_micro_usd": 19623}
+{"call": 111, "cost_micro_usd": 3288}
+{"call": 112, "model": "gpt-6.1-sol", "reserve_micro_usd": 19605}
+{"call": 112, "cost_micro_usd": 1474}
+{"call": 113, "model": "gpt-6.1-sol", "reserve_micro_usd": 19805}
+{"call": 113, "cost_micro_usd": 2956}
+{"call": 114, "model": "gpt-6.1-sol", "reserve_micro_usd": 20095}
+{"call": 114, "cost_micro_usd": 3106}
+{"call": 115, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 115, "cost_micro_usd": 338}
+{"call": 116, "model": "gpt-5.6-luna", "reserve_micro_usd": 2074}
+{"call": 116, "cost_micro_usd": 462}
+{"call": 117, "model": "gpt-5.6-luna", "reserve_micro_usd": 2092}
+{"call": 117, "cost_micro_usd": 317}
+{"call": 118, "model": "gpt-6.1-sol", "reserve_micro_usd": 19623}
+{"call": 118, "cost_micro_usd": 2316}
+{"call": 119, "model": "gpt-6.1-sol", "reserve_micro_usd": 19618}
+{"call": 119, "cost_micro_usd": 1700}
+{"call": 120, "model": "gpt-6.1-sol", "reserve_micro_usd": 19793}
+{"call": 120, "cost_micro_usd": 2188}
+{"call": 121, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16202}
+{"call": 121, "cost_micro_usd": 4118}
+{"call": 122, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16198}
+{"call": 122, "cost_micro_usd": 2794}
+{"call": 123, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16338}
+{"call": 123, "cost_micro_usd": 4068}
+{"call": 124, "model": "gpt-6.1-sol", "reserve_micro_usd": 13410}
+{"call": 124, "cost_micro_usd": 1524}
+{"call": 125, "model": "claude-sonnet-5-6", "reserve_micro_usd": 11072}
+{"call": 125, "cost_micro_usd": 2802}
+{"call": 126, "model": "gpt-5.6-luna", "reserve_micro_usd": 1438}
+{"call": 126, "cost_micro_usd": 209}
+{"call": 127, "model": "gpt-5.6-luna", "reserve_micro_usd": 2070}
+{"call": 127, "cost_micro_usd": 244}
+{"call": 128, "model": "gpt-5.6-luna", "reserve_micro_usd": 2078}
+{"call": 128, "cost_micro_usd": 369}
+{"call": 129, "model": "gpt-5.6-luna", "reserve_micro_usd": 2091}
+{"call": 129, "cost_micro_usd": 313}
+{"call": 130, "model": "gpt-5.6-luna", "reserve_micro_usd": 2072}
+{"call": 130, "cost_micro_usd": 284}
+{"call": 131, "model": "gpt-6.1-sol", "reserve_micro_usd": 19573}
+{"call": 131, "cost_micro_usd": 2198}
+{"call": 132, "model": "gpt-6.1-sol", "reserve_micro_usd": 19650}
+{"call": 132, "cost_micro_usd": 2202}
+{"call": 133, "model": "gpt-6.1-sol", "reserve_micro_usd": 19840}
+{"call": 133, "cost_micro_usd": 2244}
+{"call": 134, "model": "gpt-6.1-sol", "reserve_micro_usd": 19650}
+{"call": 134, "cost_micro_usd": 2616}
+{"call": 135, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16162}
+{"call": 135, "cost_micro_usd": 3986}
+{"call": 136, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16224}
+{"call": 136, "cost_micro_usd": 3912}
+{"call": 137, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16376}
+{"call": 137, "cost_micro_usd": 4260}
+{"call": 138, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16224}
+{"call": 138, "cost_micro_usd": 3664}
+{"call": 139, "model": "gpt-6.1-sol", "reserve_micro_usd": 19593}
+{"call": 139, "cost_micro_usd": 2112}
+{"call": 140, "model": "gpt-6.1-sol", "reserve_micro_usd": 19783}
+{"call": 140, "cost_micro_usd": 1736}
+{"call": 141, "model": "gpt-6.1-sol", "reserve_micro_usd": 19868}
+{"call": 141, "cost_micro_usd": 1514}
+{"call": 142, "model": "gpt-6.1-sol", "reserve_micro_usd": 19690}
+{"call": 142, "cost_micro_usd": 1686}
+{"call": 143, "model": "gpt-6.1-sol", "reserve_micro_usd": 20025}
+{"call": 143, "cost_micro_usd": 1540}
+{"call": 144, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16178}
+{"call": 144, "cost_micro_usd": 3696}
+{"call": 145, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16330}
+{"call": 145, "cost_micro_usd": 2868}
+{"call": 146, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16398}
+{"call": 146, "cost_micro_usd": 2716}
+{"call": 147, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16256}
+{"call": 147, "cost_micro_usd": 2830}
+{"call": 148, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16524}
+{"call": 148, "cost_micro_usd": 2644}
+{"call": 149, "model": "gpt-5.6-luna", "reserve_micro_usd": 2072}
+{"call": 149, "cost_micro_usd": 276}
+{"call": 150, "model": "gpt-5.6-luna", "reserve_micro_usd": 2091}
+{"call": 150, "cost_micro_usd": 293}
+{"call": 151, "model": "gpt-5.6-luna", "reserve_micro_usd": 2099}
+{"call": 151, "cost_micro_usd": 233}
+{"call": 152, "model": "gpt-5.6-luna", "reserve_micro_usd": 2082}
+{"call": 152, "cost_micro_usd": 384}
+{"call": 153, "model": "gpt-5.6-luna", "reserve_micro_usd": 2115}
+{"call": 153, "cost_micro_usd": 183}
+{"call": 154, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16206}
+{"call": 154, "cost_micro_usd": 4934}
+{"call": 155, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16276}
+{"call": 155, "cost_micro_usd": 2702}
+{"call": 156, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16362}
+{"call": 156, "cost_micro_usd": 2594}
+{"call": 157, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16210}
+{"call": 157, "cost_micro_usd": 2594}
+{"call": 158, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 158, "cost_micro_usd": 448}
+{"call": 159, "model": "gpt-5.6-luna", "reserve_micro_usd": 2084}
+{"call": 159, "cost_micro_usd": 200}
+{"call": 160, "model": "gpt-5.6-luna", "reserve_micro_usd": 2095}
+{"call": 160, "cost_micro_usd": 251}
+{"call": 161, "model": "gpt-5.6-luna", "reserve_micro_usd": 2076}
+{"call": 161, "cost_micro_usd": 200}
+{"call": 162, "model": "gpt-6.1-sol", "reserve_micro_usd": 19628}
+{"call": 162, "cost_micro_usd": 3280}
+{"call": 163, "model": "gpt-6.1-sol", "reserve_micro_usd": 19715}
+{"call": 163, "cost_micro_usd": 1494}
+{"call": 164, "model": "gpt-6.1-sol", "reserve_micro_usd": 19823}
+{"call": 164, "cost_micro_usd": 1520}
+{"call": 165, "model": "gpt-6.1-sol", "reserve_micro_usd": 19633}
+{"call": 165, "cost_micro_usd": 1484}
+{"call": 166, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 166, "cost_micro_usd": 347}
+{"call": 167, "model": "gpt-5.6-luna", "reserve_micro_usd": 2073}
+{"call": 167, "cost_micro_usd": 175}
+{"call": 168, "model": "gpt-5.6-luna", "reserve_micro_usd": 2093}
+{"call": 168, "cost_micro_usd": 504}
+{"call": 169, "model": "gpt-5.6-luna", "reserve_micro_usd": 2108}
+{"call": 169, "cost_micro_usd": 405}
+{"call": 170, "model": "gpt-6.1-sol", "reserve_micro_usd": 19623}
+{"call": 170, "cost_micro_usd": 3088}
+{"call": 171, "model": "gpt-6.1-sol", "reserve_micro_usd": 19605}
+{"call": 171, "cost_micro_usd": 1474}
+{"call": 172, "model": "gpt-6.1-sol", "reserve_micro_usd": 19805}
+{"call": 172, "cost_micro_usd": 3746}
+{"call": 173, "model": "gpt-6.1-sol", "reserve_micro_usd": 20095}
+{"call": 173, "cost_micro_usd": 3556}
+{"call": 174, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16202}
+{"call": 174, "cost_micro_usd": 4470}
+{"call": 175, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16188}
+{"call": 175, "cost_micro_usd": 2452}
+{"call": 176, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16348}
+{"call": 176, "cost_micro_usd": 5600}
+{"call": 177, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16580}
+{"call": 177, "cost_micro_usd": 4712}
+{"call": 178, "model": "gpt-6.1-sol", "reserve_micro_usd": 19623}
+{"call": 178, "cost_micro_usd": 2316}
+{"call": 179, "model": "gpt-6.1-sol", "reserve_micro_usd": 19618}
+{"call": 180, "model": "gpt-6.1-sol", "reserve_micro_usd": 19793}
+{"call": 180, "cost_micro_usd": 2208}
+{"call": 181, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16202}
+{"call": 181, "cost_micro_usd": 4218}
+{"call": 182, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16198}
+{"call": 182, "cost_micro_usd": 2894}
+{"call": 183, "model": "claude-sonnet-5-6", "reserve_micro_usd": 16338}
+{"call": 183, "cost_micro_usd": 4138}
+{"call": 184, "model": "gpt-5.6-luna", "reserve_micro_usd": 2075}
+{"call": 184, "cost_micro_usd": 339}
+{"call": 185, "model": "gpt-5.6-luna", "reserve_micro_usd": 2074}
+{"call": 185, "cost_micro_usd": 475}
+{"call": 186, "model": "gpt-5.6-luna", "reserve_micro_usd": 2092}
+{"call": 186, "cost_micro_usd": 289}
+{"call": 187, "model": "claude-sonnet-5-6", "reserve_micro_usd": 11072}
+{"call": 187, "cost_micro_usd": 2952}
+{"call": 188, "model": "gpt-5.6-luna", "reserve_micro_usd": 1438}
+{"call": 188, "cost_micro_usd": 212}
+{"call": 189, "model": "gpt-6.1-sol", "reserve_micro_usd": 13410}
+{"call": 189, "cost_micro_usd": 1314}
