@@ -1,0 +1,1732 @@
+{
+  "trace_sha256": "7fd8463835b3fea8336102afefcbd20f347c29130aaa0066594b72f297b98846",
+  "first_utc": "2026-12-31T04:49:34.092041+00:00",
+  "last_start_utc": "2026-12-31T04:50:52.282527+00:00",
+  "exa_starter_milli_usd": 252,
+  "tavily_free_credits": 72,
+  "arms": {
+    "basic": {
+      "n": 36,
+      "median_ms": 646.5,
+      "mean_ms": 673.8,
+      "p90_ms": 821,
+      "max_ms": 936,
+      "hits_per_variant": [
+        1,
+        0,
+        10
+      ],
+      "Earnings": {
+        "n": 18,
+        "first": 5,
+        "top3": 6,
+        "top5": 6,
+        "figures_180": 2,
+        "figures_600": 10,
+        "figures_raw": 10,
+        "figures_all_five": 12
+      },
+      "News": {
+        "n": 18,
+        "first": 3,
+        "top3": 5,
+        "top5": 5
+      }
+    },
+    "live": {
+      "n": 36,
+      "median_ms": 599.5,
+      "mean_ms": 672.1,
+      "p90_ms": 657,
+      "max_ms": 3306,
+      "hits_per_variant": [
+        0,
+        0,
+        9
+      ],
+      "Earnings": {
+        "n": 18,
+        "first": 4,
+        "top3": 4,
+        "top5": 4,
+        "figures_180": 2,
+        "figures_600": 10,
+        "figures_raw": 11,
+        "figures_all_five": 13
+      },
+      "News": {
+        "n": 18,
+        "first": 3,
+        "top3": 5,
+        "top5": 5
+      }
+    },
+    "exa": {
+      "n": 36,
+      "median_ms": 417.5,
+      "mean_ms": 465.4,
+      "p90_ms": 645,
+      "max_ms": 803,
+      "hits_per_variant": [
+        12,
+        11,
+        12
+      ],
+      "Earnings": {
+        "n": 18,
+        "first": 17,
+        "top3": 18,
+        "top5": 18,
+        "figures_180": 8,
+        "figures_600": 18,
+        "figures_raw": 18,
+        "figures_all_five": 18
+      },
+      "News": {
+        "n": 18,
+        "first": 15,
+        "top3": 17,
+        "top5": 17
+      }
+    }
+  },
+  "paired": {
+    "exa_vs_basic": {
+      "faster": 30,
+      "median_delta_ms": -231.5
+    },
+    "exa_vs_live": {
+      "faster": 27,
+      "median_delta_ms": -170.0
+    },
+    "live_vs_basic": {
+      "faster": 29,
+      "median_delta_ms": -37.0
+    },
+    "identical_tavily_top1_urls": 34,
+    "identical_tavily_top3_urls": 32,
+    "identical_tavily_top5_urls": 32
+  },
+  "attempts": [
+    {
+      "qid": "mu-results1",
+      "arm": "basic",
+      "ms": 599,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "public.com",
+        "intellectia.ai",
+        "stockmarketwatch.com",
+        "fullratio.com",
+        "kalkine.ca"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-results1",
+      "arm": "live",
+      "ms": 604,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "public.com",
+        "intellectia.ai",
+        "stockmarketwatch.com",
+        "fullratio.com",
+        "kalkine.ca"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-results1",
+      "arm": "exa",
+      "ms": 384,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.micron.com",
+        "www.investing.com",
+        "www.investing.com",
+        "www.investing.com",
+        "public.com"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide1",
+      "arm": "exa",
+      "ms": 416,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.micron.com",
+        "www.marketwatch.com",
+        "www.tradingview.com",
+        "finviz.com",
+        "www.myfxbook.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide1",
+      "arm": "live",
+      "ms": 576,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.investing.com",
+        "finance.yahoo.com",
+        "finance.yahoo.com",
+        "www.tradingkey.com",
+        "finviz.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 0,
+      "figures_raw": 0,
+      "figures_all_five": 0
+    },
+    {
+      "qid": "mu-guide1",
+      "arm": "basic",
+      "ms": 559,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.investing.com",
+        "finance.yahoo.com",
+        "finance.yahoo.com",
+        "www.tradingkey.com",
+        "finviz.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 0,
+      "figures_raw": 0,
+      "figures_all_five": 0
+    },
+    {
+      "qid": "avgo1",
+      "arm": "live",
+      "ms": 596,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.ainvest.com",
+        "www.tradingview.com",
+        "www.threads.com",
+        "x.com",
+        "www.top1markets.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "avgo1",
+      "arm": "exa",
+      "ms": 389,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.broadcom.com",
+        "finance.yahoo.com",
+        "www.tradingview.com",
+        "finance.yahoo.com",
+        "finance.yahoo.com"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo1",
+      "arm": "basic",
+      "ms": 554,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.ainvest.com",
+        "www.tradingview.com",
+        "www.threads.com",
+        "x.com",
+        "www.top1markets.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "nvda1",
+      "arm": "live",
+      "ms": 563,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.weex.com",
+        "public.com",
+        "earningscompass.app",
+        "chartmill.com",
+        "www.linkedin.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "nvda1",
+      "arm": "basic",
+      "ms": 588,
+      "first_qualifying_rank": 3,
+      "domains": [
+        "www.weex.com",
+        "public.com",
+        "www.sec.gov",
+        "earningscompass.app",
+        "chartmill.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "nvda1",
+      "arm": "exa",
+      "ms": 385,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investor.nvidia.com",
+        "stockanalysis.com",
+        "global.morningstar.com",
+        "www.foxbusiness.com",
+        "exa.ai"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl1",
+      "arm": "exa",
+      "ms": 542,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investor.oracle.com",
+        "www.investing.com",
+        "public.com",
+        "www.investing.com",
+        "exa.ai"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl1",
+      "arm": "basic",
+      "ms": 585,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "public.com",
+        "app.moments.market",
+        "fullratio.com",
+        "www.chartmill.com",
+        "synoptic.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "orcl1",
+      "arm": "live",
+      "ms": 550,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "public.com",
+        "app.moments.market",
+        "fullratio.com",
+        "www.chartmill.com",
+        "synoptic.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "amd1",
+      "arm": "basic",
+      "ms": 910,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "finance.yahoo.com",
+        "www.lighthorse.io",
+        "public.com",
+        "www.chartmill.com",
+        "www.chartmill.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "amd1",
+      "arm": "exa",
+      "ms": 378,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "ir.amd.com",
+        "qz.com",
+        "www.sec.gov",
+        "exa.ai",
+        "www.marketbeat.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "amd1",
+      "arm": "live",
+      "ms": 668,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "finance.yahoo.com",
+        "www.lighthorse.io",
+        "public.com",
+        "www.chartmill.com",
+        "www.chartmill.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "us-close1",
+      "arm": "basic",
+      "ms": 889,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "journalarta.com",
+        "premarketdaily.com",
+        "talkmarkets.com",
+        "portfolio-terminal.com",
+        "www.portfolio-terminal.com"
+      ]
+    },
+    {
+      "qid": "us-close1",
+      "arm": "live",
+      "ms": 566,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "journalarta.com",
+        "premarketdaily.com",
+        "talkmarkets.com",
+        "portfolio-terminal.com",
+        "www.portfolio-terminal.com"
+      ]
+    },
+    {
+      "qid": "us-close1",
+      "arm": "exa",
+      "ms": 645,
+      "first_qualifying_rank": 2,
+      "domains": [
+        "exa.ai",
+        "apnews.com",
+        "apnews.com",
+        "exa.ai",
+        "apnews.com"
+      ]
+    },
+    {
+      "qid": "chip-drop1",
+      "arm": "exa",
+      "ms": 587,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "finance.yahoo.com",
+        "www.tipranks.com",
+        "www.investors.com",
+        "diesignal.com",
+        "www.tokenpost.com"
+      ]
+    },
+    {
+      "qid": "chip-drop1",
+      "arm": "live",
+      "ms": 566,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.tipranks.com",
+        "pro.edgex.exchange",
+        "www.tradingview.com",
+        "coincentral.com",
+        "www.benzinga.com"
+      ]
+    },
+    {
+      "qid": "chip-drop1",
+      "arm": "basic",
+      "ms": 583,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.tipranks.com",
+        "pro.edgex.exchange",
+        "www.tradingview.com",
+        "coincentral.com",
+        "www.benzinga.com"
+      ]
+    },
+    {
+      "qid": "fed1",
+      "arm": "live",
+      "ms": 548,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "kstp.com",
+        "apnews.com",
+        "tickerspark.ai",
+        "www.linkedin.com",
+        "cryptorank.io"
+      ]
+    },
+    {
+      "qid": "fed1",
+      "arm": "exa",
+      "ms": 365,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.federalreserve.gov",
+        "www.cnbc.com",
+        "www.investing.com",
+        "investinglive.com",
+        "www.swissfinancialtime.ch"
+      ]
+    },
+    {
+      "qid": "fed1",
+      "arm": "basic",
+      "ms": 512,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "kstp.com",
+        "apnews.com",
+        "tickerspark.ai",
+        "www.linkedin.com",
+        "cryptorank.io"
+      ]
+    },
+    {
+      "qid": "korea1",
+      "arm": "live",
+      "ms": 567,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.vlsi.kr",
+        "en.sedaily.com",
+        "cbcglobe.com",
+        "blofin.com",
+        "starman.fund"
+      ]
+    },
+    {
+      "qid": "korea1",
+      "arm": "basic",
+      "ms": 605,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.vlsi.kr",
+        "en.sedaily.com",
+        "cbcglobe.com",
+        "blofin.com",
+        "starman.fund"
+      ]
+    },
+    {
+      "qid": "korea1",
+      "arm": "exa",
+      "ms": 386,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "news.jkn.co.kr",
+        "exa.ai",
+        "exa.ai",
+        "www.mk.co.kr",
+        "news.jkn.co.kr"
+      ]
+    },
+    {
+      "qid": "cyber1",
+      "arm": "exa",
+      "ms": 562,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "ph.investing.com",
+        "stocktwits.com",
+        "seekingalpha.com",
+        "www.fxleaders.com",
+        "www.schaeffersresearch.com"
+      ]
+    },
+    {
+      "qid": "cyber1",
+      "arm": "basic",
+      "ms": 561,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.linkedin.com",
+        "finance.yahoo.com",
+        "finance.yahoo.com",
+        "www.tradingkey.com",
+        "finance.yahoo.com"
+      ]
+    },
+    {
+      "qid": "cyber1",
+      "arm": "live",
+      "ms": 528,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.linkedin.com",
+        "finance.yahoo.com",
+        "finance.yahoo.com",
+        "www.tradingkey.com",
+        "finance.yahoo.com"
+      ]
+    },
+    {
+      "qid": "nvda-close1",
+      "arm": "basic",
+      "ms": 680,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "marketxls.com",
+        "quant.localkin.ai",
+        "d2yvyfco2tkrvq.cloudfront.net",
+        "app.stocklight.com",
+        "financefeeds.com"
+      ]
+    },
+    {
+      "qid": "nvda-close1",
+      "arm": "exa",
+      "ms": 341,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investor.nvidia.com",
+        "exa.ai",
+        "stockanalysis.com",
+        "www.heygotrade.com",
+        "closelook.net"
+      ]
+    },
+    {
+      "qid": "nvda-close1",
+      "arm": "live",
+      "ms": 621,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "marketxls.com",
+        "quant.localkin.ai",
+        "d2yvyfco2tkrvq.cloudfront.net",
+        "app.stocklight.com",
+        "financefeeds.com"
+      ]
+    },
+    {
+      "qid": "mu-results2",
+      "arm": "live",
+      "ms": 620,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "x.com",
+        "www.chooserich.live",
+        "aiagentupdate.com",
+        "searchtrendsdaily.com",
+        "www.internetnews.com"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-results2",
+      "arm": "exa",
+      "ms": 369,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.micron.com",
+        "www.itiger.com",
+        "marketunclouded.com",
+        "www.tradingview.com",
+        "www.sec.gov"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-results2",
+      "arm": "basic",
+      "ms": 656,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "x.com",
+        "www.chooserich.live",
+        "aiagentupdate.com",
+        "searchtrendsdaily.com",
+        "www.internetnews.com"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide2",
+      "arm": "live",
+      "ms": 603,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "kalkine.ca",
+        "www.youtube.com",
+        "alphio.ai",
+        "www.theglobeandmail.com",
+        "getnextpick.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide2",
+      "arm": "basic",
+      "ms": 627,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "kalkine.ca",
+        "www.youtube.com",
+        "alphio.ai",
+        "www.theglobeandmail.com",
+        "getnextpick.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide2",
+      "arm": "exa",
+      "ms": 441,
+      "first_qualifying_rank": 3,
+      "domains": [
+        "www.fool.com",
+        "www.investing.com",
+        "investors.micron.com",
+        "exa.ai",
+        "wilmapost.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo2",
+      "arm": "exa",
+      "ms": 336,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.broadcom.com",
+        "finance.yahoo.com",
+        "thebetabites.com",
+        "www.investing.com",
+        "gpujournal.ai"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo2",
+      "arm": "basic",
+      "ms": 620,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "ownerhandbook.blogspot.com",
+        "fabspeak.com",
+        "aistockwire.com",
+        "technosight.substack.com",
+        "techarcinsights.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 0,
+      "figures_raw": 0,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo2",
+      "arm": "live",
+      "ms": 619,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "ownerhandbook.blogspot.com",
+        "fabspeak.com",
+        "aistockwire.com",
+        "technosight.substack.com",
+        "techarcinsights.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 0,
+      "figures_raw": 0,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "nvda2",
+      "arm": "basic",
+      "ms": 691,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.threads.com",
+        "www.barrons.com",
+        "lician.com",
+        "x.com",
+        "www.instagram.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "nvda2",
+      "arm": "exa",
+      "ms": 355,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investor.nvidia.com",
+        "global.morningstar.com",
+        "stockanaliz.com",
+        "nexqual.com",
+        "globalmarketnews.org"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "nvda2",
+      "arm": "live",
+      "ms": 584,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.threads.com",
+        "www.barrons.com",
+        "lician.com",
+        "x.com",
+        "www.instagram.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl2",
+      "arm": "basic",
+      "ms": 814,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "thetradingtitans.com",
+        "lician.com",
+        "blacklitt.com",
+        "finance.yahoo.com",
+        "www.cmelitegroup.co.tt"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl2",
+      "arm": "live",
+      "ms": 603,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "thetradingtitans.com",
+        "lician.com",
+        "blacklitt.com",
+        "finance.yahoo.com",
+        "www.cmelitegroup.co.tt"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl2",
+      "arm": "exa",
+      "ms": 372,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investor.oracle.com",
+        "stockanalysis.com",
+        "finance.yahoo.com",
+        "news.alphastreet.com",
+        "www.earningswhispers.com"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "amd2",
+      "arm": "exa",
+      "ms": 409,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "ir.amd.com",
+        "www.vestick.com",
+        "longbridge.com",
+        "newsiq.xyz",
+        "www.sec.gov"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "amd2",
+      "arm": "live",
+      "ms": 613,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "en.bloomingbit.io",
+        "x.com",
+        "x.com",
+        "www.sci-tech-today.com",
+        "x.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "amd2",
+      "arm": "basic",
+      "ms": 667,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "en.bloomingbit.io",
+        "x.com",
+        "x.com",
+        "www.sci-tech-today.com",
+        "x.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "us-close2",
+      "arm": "live",
+      "ms": 496,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "247wallst.com",
+        "www.marketwatch.com",
+        "finance.yahoo.com",
+        "247wallst.com",
+        "www.marketwatch.com"
+      ]
+    },
+    {
+      "qid": "us-close2",
+      "arm": "exa",
+      "ms": 603,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "apnews.com",
+        "exa.ai",
+        "exa.ai",
+        "overwi.se",
+        "dailydropnewspaper.com"
+      ]
+    },
+    {
+      "qid": "us-close2",
+      "arm": "basic",
+      "ms": 517,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "247wallst.com",
+        "www.marketwatch.com",
+        "finance.yahoo.com",
+        "247wallst.com",
+        "www.marketwatch.com"
+      ]
+    },
+    {
+      "qid": "chip-drop2",
+      "arm": "live",
+      "ms": 544,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "invezz.com",
+        "fr.qz.com",
+        "briefme.com",
+        "www.tipranks.com",
+        "www.tradingview.com"
+      ]
+    },
+    {
+      "qid": "chip-drop2",
+      "arm": "basic",
+      "ms": 780,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "invezz.com",
+        "fr.qz.com",
+        "briefme.com",
+        "www.tipranks.com",
+        "www.tradingview.com"
+      ]
+    },
+    {
+      "qid": "chip-drop2",
+      "arm": "exa",
+      "ms": 512,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "businessupturn.com",
+        "www.sharespective.com",
+        "finance.yahoo.com",
+        "stocksdownunder.com",
+        "www.finflashapp.com"
+      ]
+    },
+    {
+      "qid": "fed2",
+      "arm": "exa",
+      "ms": 389,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.morningstar.com",
+        "investinglive.com",
+        "www.axios.com",
+        "www.investing.com",
+        "ratesquant.com"
+      ]
+    },
+    {
+      "qid": "fed2",
+      "arm": "basic",
+      "ms": 713,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.rttnews.com",
+        "woyjo.com",
+        "finance.yahoo.com",
+        "financefeeds.com",
+        "cryptorank.io"
+      ]
+    },
+    {
+      "qid": "fed2",
+      "arm": "live",
+      "ms": 534,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.rttnews.com",
+        "woyjo.com",
+        "finance.yahoo.com",
+        "financefeeds.com",
+        "cryptorank.io"
+      ]
+    },
+    {
+      "qid": "korea2",
+      "arm": "basic",
+      "ms": 676,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.alphagbm.com",
+        "shattered.io",
+        "www.simianx.ai",
+        "www.instagram.com",
+        "blog.dexterchia.com"
+      ]
+    },
+    {
+      "qid": "korea2",
+      "arm": "exa",
+      "ms": 803,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.yna.co.kr",
+        "news.jkn.co.kr",
+        "www.ajupress.com",
+        "www.fnnews.com",
+        "exa.ai"
+      ]
+    },
+    {
+      "qid": "korea2",
+      "arm": "live",
+      "ms": 643,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.alphagbm.com",
+        "shattered.io",
+        "www.simianx.ai",
+        "www.instagram.com",
+        "blog.dexterchia.com"
+      ]
+    },
+    {
+      "qid": "cyber2",
+      "arm": "basic",
+      "ms": 617,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.tipranks.com",
+        "www.tokenpost.com",
+        "www.tradingview.com",
+        "www.tokenpost.com",
+        "finance.yahoo.com"
+      ]
+    },
+    {
+      "qid": "cyber2",
+      "arm": "live",
+      "ms": 592,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.tipranks.com",
+        "www.tokenpost.com",
+        "www.tradingview.com",
+        "www.tokenpost.com",
+        "finance.yahoo.com"
+      ]
+    },
+    {
+      "qid": "cyber2",
+      "arm": "exa",
+      "ms": 650,
+      "first_qualifying_rank": 3,
+      "domains": [
+        "seekingalpha.com",
+        "invezz.com",
+        "www.fxleaders.com",
+        "www.galaxytvonline.com",
+        "journalarta.com"
+      ]
+    },
+    {
+      "qid": "nvda-close2",
+      "arm": "exa",
+      "ms": 629,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.heygotrade.com",
+        "exa.ai",
+        "news.jkn.co.kr",
+        "journalarta.com",
+        "celsmar.com"
+      ]
+    },
+    {
+      "qid": "nvda-close2",
+      "arm": "live",
+      "ms": 596,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "tickeron.com",
+        "beststocks.com",
+        "x.com",
+        "www.agentshows.ai",
+        "www.samuelandcotrading.com"
+      ]
+    },
+    {
+      "qid": "nvda-close2",
+      "arm": "basic",
+      "ms": 600,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "tickeron.com",
+        "beststocks.com",
+        "x.com",
+        "www.agentshows.ai",
+        "www.samuelandcotrading.com"
+      ]
+    },
+    {
+      "qid": "mu-results3",
+      "arm": "exa",
+      "ms": 660,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.micron.com",
+        "www.cnbc.com",
+        "qz.com",
+        "stage-investors.micron.com",
+        "www.sec.gov"
+      ],
+      "figures_180": 0,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-results3",
+      "arm": "basic",
+      "ms": 936,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "investors.micron.com",
+        "www.sec.gov",
+        "www.marketbeat.com",
+        "www.indiekings.com",
+        "stockanalyzer9.wordpress.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-results3",
+      "arm": "live",
+      "ms": 646,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.sec.gov",
+        "investors.micron.com",
+        "www.marketbeat.com",
+        "www.indiekings.com",
+        "stockanalyzer9.wordpress.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide3",
+      "arm": "basic",
+      "ms": 752,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "news.natapulse.com",
+        "www.cmelitegroup.co.tt",
+        "www.indiekings.com",
+        "moatpedia.com",
+        "borsite.net"
+      ],
+      "figures_180": 0,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide3",
+      "arm": "exa",
+      "ms": 338,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.sec.gov",
+        "www.theglobeandmail.com",
+        "www.vlsi.kr",
+        "news.insightanalytics.io",
+        "gobull.ai"
+      ],
+      "figures_180": 2,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "mu-guide3",
+      "arm": "live",
+      "ms": 596,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "news.natapulse.com",
+        "www.cmelitegroup.co.tt",
+        "www.indiekings.com",
+        "moatpedia.com",
+        "borsite.net"
+      ],
+      "figures_180": 0,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo3",
+      "arm": "basic",
+      "ms": 751,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.sec.gov",
+        "www.explainx.ai",
+        "app.ultralayer.ai",
+        "phemex.com",
+        "www.chronopin.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo3",
+      "arm": "live",
+      "ms": 3306,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "www.wsj.com",
+        "cellcog.ai",
+        "techjournal.org",
+        "www.prnewswire.com",
+        "www.timesargus.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "avgo3",
+      "arm": "exa",
+      "ms": 351,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.sec.gov",
+        "investors.broadcom.com",
+        "investors.broadcom.com",
+        "www.investing.com",
+        "www.cnbc.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "nvda3",
+      "arm": "exa",
+      "ms": 419,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.sec.gov",
+        "www.sec.gov",
+        "investor.nvidia.com",
+        "s201.q4cdn.com",
+        "positiontracker.trading"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "nvda3",
+      "arm": "live",
+      "ms": 627,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "nvidianews.nvidia.com",
+        "www.mabonchain.com",
+        "pandromeda.com",
+        "www.mexc.com",
+        "univest.in"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "nvda3",
+      "arm": "basic",
+      "ms": 821,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "nvidianews.nvidia.com",
+        "www.mabonchain.com",
+        "pandromeda.com",
+        "www.mexc.com",
+        "univest.in"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl3",
+      "arm": "live",
+      "ms": 664,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.oracle.com",
+        "investor.oracle.com",
+        "valueaddvc.com",
+        "investor.oracle.com",
+        "news.ifyouspent.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl3",
+      "arm": "exa",
+      "ms": 503,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.oracle.com",
+        "www.cnbc.com",
+        "www.nasdaq.com",
+        "finance.yahoo.com",
+        "exa.ai"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "orcl3",
+      "arm": "basic",
+      "ms": 598,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.oracle.com",
+        "investor.oracle.com",
+        "valueaddvc.com",
+        "investor.oracle.com",
+        "news.ifyouspent.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 1,
+      "figures_raw": 1,
+      "figures_all_five": 1
+    },
+    {
+      "qid": "amd3",
+      "arm": "live",
+      "ms": 637,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "newsroom.amd.com",
+        "ir.amd.com",
+        "shattered.io",
+        "www.linkedin.com",
+        "finance.biggo.com.tw"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "amd3",
+      "arm": "basic",
+      "ms": 763,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "newsroom.amd.com",
+        "ir.amd.com",
+        "www.sec.gov",
+        "shattered.io",
+        "www.linkedin.com"
+      ],
+      "figures_180": 1,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "amd3",
+      "arm": "exa",
+      "ms": 507,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.sec.gov",
+        "www.sec.gov",
+        "ir.amd.com",
+        "newsroom.amd.com",
+        "ir.amd.com"
+      ],
+      "figures_180": 0,
+      "figures_600": 2,
+      "figures_raw": 2,
+      "figures_all_five": 2
+    },
+    {
+      "qid": "us-close3",
+      "arm": "exa",
+      "ms": 447,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "apnews.com",
+        "www.cnbc.com",
+        "www.investing.com",
+        "portfolio-terminal.com",
+        "www.cnbc.com"
+      ]
+    },
+    {
+      "qid": "us-close3",
+      "arm": "basic",
+      "ms": 710,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "portfolio-terminal.com",
+        "www.youtube.com",
+        "note.com",
+        "finansignal.com",
+        "premarketdaily.com"
+      ]
+    },
+    {
+      "qid": "us-close3",
+      "arm": "live",
+      "ms": 627,
+      "first_qualifying_rank": 0,
+      "domains": [
+        "portfolio-terminal.com",
+        "www.youtube.com",
+        "note.com",
+        "finansignal.com",
+        "premarketdaily.com"
+      ]
+    },
+    {
+      "qid": "chip-drop3",
+      "arm": "basic",
+      "ms": 619,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.tipranks.com",
+        "invezz.com",
+        "optionspilot.app",
+        "ucapital.com",
+        "www.tradingview.com"
+      ]
+    },
+    {
+      "qid": "chip-drop3",
+      "arm": "exa",
+      "ms": 583,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.investing.com",
+        "www.investing.com",
+        "www.benzinga.com",
+        "www.tipranks.com",
+        "finance.yahoo.com"
+      ]
+    },
+    {
+      "qid": "chip-drop3",
+      "arm": "live",
+      "ms": 568,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.tipranks.com",
+        "invezz.com",
+        "optionspilot.app",
+        "ucapital.com",
+        "www.tradingview.com"
+      ]
+    },
+    {
+      "qid": "fed3",
+      "arm": "basic",
+      "ms": 606,
+      "first_qualifying_rank": 2,
+      "domains": [
+        "www.regardsofwallstreet.com",
+        "msa-securities.com",
+        "www.bydfi.com",
+        "fattail.ai",
+        "fattail.ai"
+      ]
+    },
+    {
+      "qid": "fed3",
+      "arm": "live",
+      "ms": 657,
+      "first_qualifying_rank": 2,
+      "domains": [
+        "www.regardsofwallstreet.com",
+        "msa-securities.com",
+        "www.bydfi.com",
+        "fattail.ai",
+        "fattail.ai"
+      ]
+    },
+    {
+      "qid": "fed3",
+      "arm": "exa",
+      "ms": 524,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "www.federalreserve.gov",
+        "www.cnbc.com",
+        "www.axios.com",
+        "seekingalpha.com",
+        "www.morningstar.com"
+      ]
+    },
+    {
+      "qid": "korea3",
+      "arm": "exa",
+      "ms": 315,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "en.yna.co.kr",
+        "www.businesskorea.co.kr",
+        "www.koreatimes.co.kr",
+        "www.yna.co.kr",
+        "www.yna.co.kr"
+      ]
+    },
+    {
+      "qid": "korea3",
+      "arm": "live",
+      "ms": 630,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "aiagentupdate.com",
+        "diesignal.com",
+        "worldonomics.in",
+        "swanpapa.com",
+        "admiralmarkets.com"
+      ]
+    },
+    {
+      "qid": "korea3",
+      "arm": "basic",
+      "ms": 745,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "aiagentupdate.com",
+        "diesignal.com",
+        "worldonomics.in",
+        "swanpapa.com",
+        "admiralmarkets.com"
+      ]
+    },
+    {
+      "qid": "cyber3",
+      "arm": "live",
+      "ms": 586,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "premarketdaily.com",
+        "x.com",
+        "www.gate.com",
+        "stocktitan.net",
+        "onetrader.in"
+      ]
+    },
+    {
+      "qid": "cyber3",
+      "arm": "exa",
+      "ms": 531,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "finance.yahoo.com",
+        "www.marketwatch.com",
+        "finance.yahoo.com",
+        "en.oninvest.com",
+        "www.briefing.com"
+      ]
+    },
+    {
+      "qid": "cyber3",
+      "arm": "basic",
+      "ms": 637,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "premarketdaily.com",
+        "x.com",
+        "www.gate.com",
+        "stocktitan.net",
+        "onetrader.in"
+      ]
+    },
+    {
+      "qid": "nvda-close3",
+      "arm": "live",
+      "ms": 650,
+      "first_qualifying_rank": 2,
+      "domains": [
+        "www.insidearbitrage.com",
+        "www.wsj.com",
+        "www.youtube.com",
+        "www.statmuse.com",
+        "www.statmuse.com"
+      ]
+    },
+    {
+      "qid": "nvda-close3",
+      "arm": "basic",
+      "ms": 714,
+      "first_qualifying_rank": 2,
+      "domains": [
+        "www.insidearbitrage.com",
+        "www.wsj.com",
+        "www.youtube.com",
+        "www.statmuse.com",
+        "www.statmuse.com"
+      ]
+    },
+    {
+      "qid": "nvda-close3",
+      "arm": "exa",
+      "ms": 328,
+      "first_qualifying_rank": 1,
+      "domains": [
+        "stockanalysis.com",
+        "stooq.com",
+        "www.heygotrade.com",
+        "indicatorstack.com",
+        "wallstreetdigest.com"
+      ]
+    }
+  ]
+}

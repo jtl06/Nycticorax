@@ -5,16 +5,16 @@ import re
 from nycti.tavily.models import TavilyExtractResponse, TavilySearchResponse
 
 _URL = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
-_SNIPPET_LIMIT = 180
+_SNIPPET_LIMIT = 600
 _LINK_ALLOWANCE = 256
 
 
-def _search_snippet(raw: str) -> str:
+def _search_snippet(raw: str, *, limit: int = _SNIPPET_LIMIT) -> str:
     """Keep a link crossing the excerpt boundary usable, without expanding ordinary prose."""
     text = " ".join(raw.split())
-    cut = _SNIPPET_LIMIT - 3
+    cut = limit - 3
     for link in _URL.finditer(text):
-        if link.start() >= _SNIPPET_LIMIT:
+        if link.start() >= limit:
             break
         markdown = text[:link.start()].endswith("](")
         url = link.group()
@@ -22,16 +22,16 @@ def _search_snippet(raw: str) -> str:
                 or link.end() > cut + _LINK_ALLOWANCE):
             # Never offer a broken destination as an extractable URL.
             return text[:link.start() - (1 if markdown else 0)].rstrip() + " [link omitted]"
-        if len(text) > _SNIPPET_LIMIT and link.start() <= cut <= link.end():
+        if len(text) > limit and link.start() <= cut <= link.end():
             return text[:link.end()] + (" ..." if link.end() < len(text) else "")
-    return text if len(text) <= _SNIPPET_LIMIT else text[:cut] + "..."
+    return text if len(text) <= limit else text[:cut].rstrip() + "..."
 
 
-def format_tavily_search_message(response: TavilySearchResponse, *, max_items: int = 5) -> str:
+def format_search_message(response: TavilySearchResponse, *, max_items: int = 5) -> str:
     if not response.results:
         return f"No web results found for: {response.query}"
 
-    lines = [f"Tavily web results for: {response.query}"]
+    lines = [f"{response.provider} web results for: {response.query}"]
     for index, result in enumerate(response.results[:max_items], start=1):
         snippet = _search_snippet(result.content)
         line = f"{index}. {result.title}\n{result.url}"

@@ -14,7 +14,7 @@ _PACKET_MARKERS = (
     "Yahoo Finance public-company valuation for:", "Yahoo Finance price history for:",
     "Yahoo Finance annual performance for ", "Direct market page for:",
     "Web research evidence follows.", "Deep research evidence for:", "Economy-model reduction:",
-    "Tavily web results for:", "Tavily extract for:", "Tavily image results for:",
+    "Exa web results for:", "Tavily web results for:", "Tavily extract for:", "Tavily image results for:",
     "YouTube transcript for:", "YouTube transcript evidence for:", "YouTube transcript summary for:",
     "Older Discord channel context (", "Visible memory matches follow.", "; owner_user_id=",
     "Now correct the answer without dwelling on the log.",

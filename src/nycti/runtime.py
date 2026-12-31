@@ -8,6 +8,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+import httpx
+
 from nycti.agent import Agent
 from nycti.channel_aliases import ChannelAliasService
 from nycti.chat.context import ChatContextBuilder
@@ -44,6 +46,7 @@ LOGGER = logging.getLogger(__name__)
 
 def build_web_research_service(
     settings: Settings, llm_client: OpenAIClient, tavily_client: TavilyClient,
+    *, exa_client: httpx.AsyncClient | None = None,
 ) -> WebResearchService | None:
     if not getattr(tavily_client, "api_key", None):
         return None
@@ -51,7 +54,7 @@ def build_web_research_service(
     model = fallback.settings.openai_chat_model if fallback is not None else settings.openai_memory_model
     return WebResearchService(
         llm_client=fallback if fallback is not None else llm_client, tavily_client=tavily_client,
-        config=DeepResearchConfig(economy_model=model),
+        config=DeepResearchConfig(economy_model=model), exa_client=exa_client,
     )
 
 
@@ -75,6 +78,7 @@ class Runtime:
     llm_client: OpenAIClient
     foreground_factory: Callable[[], ChatModel] | None = None
     memory_client: MemoryModel | None = None
+    exa_client: httpx.AsyncClient | None = None
 
 
 @asynccontextmanager
@@ -88,9 +92,15 @@ async def open_runtime(settings: Settings, *, transport: LLMTransport | None = N
         stack.push_async_callback(client.close)
         foreground = None
         memory_client = None
+        exa = None
+        if settings.exa_api_key:
+            exa = await stack.enter_async_context(httpx.AsyncClient(
+                headers={"Authorization": f"Bearer {settings.exa_api_key}"}, follow_redirects=False,
+            ))
+        LOGGER.info("Web search: primary=%s fallback=%s",
+                    "Exa Auto" if exa else "Tavily" if settings.tavily_api_key else "off",
+                    "Tavily" if exa and settings.tavily_api_key else "off")
         if settings.anthropic_chat_profile or settings.anthropic_memory_profile:
-            import httpx
-
             from nycti.llm.claude_budget import WINDOW, ClaudeBudget
             from nycti.llm.claude_chat import ClaudeChat, ClaudeMemory
 
@@ -107,7 +117,7 @@ async def open_runtime(settings: Settings, *, transport: LLMTransport | None = N
                 settings.anthropic_credit_usd, budget.limit / 1_000_000, WINDOW // 86400,
                 settings.openai_chat_model, settings.openai_memory_model,
             )
-        yield Runtime(settings, database, client, foreground, memory_client)
+        yield Runtime(settings, database, client, foreground, memory_client, exa)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,8 +149,8 @@ def build_application(
         bot=discord_client, settings=settings, database=database, llm_client=llm_client,
         market_data_client=TwelveDataClient(settings.twelve_data_api_key, base_url=settings.twelve_data_base_url),
         yahoo_finance_client=YahooFinanceClient(),
-        tavily_client=tavily,
-        deep_research_service=build_web_research_service(settings, llm_client, tavily),
+        tavily_client=tavily, exa_client=runtime.exa_client,
+        deep_research_service=build_web_research_service(settings, llm_client, tavily, exa_client=runtime.exa_client),
         youtube_client=YouTubeTranscriptClient(
             enabled=settings.youtube_transcript_enabled, timeout_seconds=settings.youtube_transcript_timeout_seconds,
         ),

@@ -11,6 +11,7 @@ from nycti.chat.tools.registry import TOOL_SPECS, get_tool_spec
 
 if TYPE_CHECKING:
     import discord
+    import httpx
 
     from nycti.channel_aliases import ChannelAliasService
     from nycti.chat.deep_research import WebResearchService
@@ -40,6 +41,7 @@ class ChatToolExecutor:
     channel_alias_service: ChannelAliasService
     reminder_service: ReminderService
     bot: discord.Client | None
+    exa_client: httpx.AsyncClient | None = None
     yahoo_finance_client: YahooFinanceClient | None = None
     youtube_client: YouTubeTranscriptClient | None = None
     deep_research_service: WebResearchService | None = None

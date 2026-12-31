@@ -39,7 +39,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         from nycti.main import run
 
         settings = SimpleNamespace(maintenance_mode=False, io_max_workers=1, discord_token="test",
-                                   anthropic_chat_profile="", anthropic_memory_profile="")
+                                   anthropic_chat_profile="", anthropic_memory_profile="",
+                                   exa_api_key=None, tavily_api_key=None)
         first, second = MagicMock(), MagicMock()
         first.start = AsyncMock(side_effect=RuntimeError("retry"))
         second.start = AsyncMock()

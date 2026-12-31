@@ -1,0 +1,134 @@
+[
+  {
+    "id": "mu-results",
+    "group": "Earnings",
+    "target": "Micron fiscal Q1 2027 actual revenue $63.61B and adjusted EPS $39.93. Not consensus or the prior quarter.",
+    "reference": "https://investors.micron.com/news/press-release/2026/Micron-Technology-Inc--Reports-Record-Results-for-the-First-Quarter-of-Fiscal-2027/default.aspx",
+    "queries": [
+      "MU latest earnings",
+      "What did Micron just report for revenue and adjusted EPS?",
+      "Micron Technology fiscal Q1 2027 results December 17 2026"
+    ]
+  },
+  {
+    "id": "mu-guide",
+    "group": "Earnings",
+    "target": "Micron fiscal Q2 2027 forecast issued in December: revenue midpoint $68B and adjusted EPS midpoint $43.50. Not Q1 actuals or Q1 guidance.",
+    "reference": "https://investors.micron.com/news/press-release/2026/Micron-Technology-Inc--Reports-Record-Results-for-the-First-Quarter-of-Fiscal-2027/default.aspx",
+    "queries": [
+      "MU guidance next quarter",
+      "What did Micron guide for next quarter on its latest earnings call?",
+      "Micron Q2 FY2027 outlook revenue and non-GAAP EPS December 2026"
+    ]
+  },
+  {
+    "id": "avgo",
+    "group": "Earnings",
+    "target": "Broadcom fiscal Q4 2026 AI semiconductor revenue $22.3B and Q1 2027 total revenue guide $38.7B.",
+    "reference": "https://investors.broadcom.com/news-releases/news-release-details/broadcom-inc-announces-fourth-quarter-and-fiscal-year-2026",
+    "queries": [
+      "AVGO latest AI revenue and guidance",
+      "How much did Broadcom make from AI chips and what did they guide?",
+      "Broadcom fiscal Q4 2026 results AI semiconductor revenue and first quarter 2027 guidance"
+    ]
+  },
+  {
+    "id": "nvda",
+    "group": "Earnings",
+    "target": "NVIDIA fiscal Q3 2027: revenue $115.8B and non-GAAP EPS $2.68.",
+    "reference": "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-third-quarter-fiscal-2027/",
+    "queries": [
+      "NVDA latest earnings numbers",
+      "What was Nvidia revenue and adjusted EPS last quarter?",
+      "NVIDIA Q3 fiscal 2027 results revenue and non-GAAP EPS November 2026"
+    ]
+  },
+  {
+    "id": "orcl",
+    "group": "Earnings",
+    "target": "Oracle fiscal Q2 2027: revenue $22.1B and non-GAAP EPS $2.04.",
+    "reference": "https://investor.oracle.com/investor-news/news-details/2026/Oracle-announces-Strong-Q2-Results-beating-revenue-guidance-by-nearly-1-billion/default.aspx",
+    "queries": [
+      "ORCL latest earnings",
+      "What were Oracle revenues and adjusted EPS in the latest quarter?",
+      "Oracle fiscal second quarter 2027 financial results December 2026"
+    ]
+  },
+  {
+    "id": "amd",
+    "group": "Earnings",
+    "target": "AMD Q3 2026: revenue $13.4B and adjusted EPS $2.09.",
+    "reference": "https://ir.amd.com/news-events/press-releases/detail/1303/amd-reports-third-quarter-2026-financial-results",
+    "queries": [
+      "AMD last earnings results",
+      "How much revenue and adjusted EPS did AMD report most recently?",
+      "AMD third quarter 2026 financial results revenue non-GAAP earnings per share"
+    ]
+  },
+  {
+    "id": "us-close",
+    "group": "News",
+    "target": "December 30 US close, S&P 500 and Nasdaq Composite each down about 0.8%. Exclude futures, intraday updates and forecasts.",
+    "reference": "https://apnews.com/article/452fc0f1432ad4cb4c2f33d1ca5b34a4",
+    "queries": [
+      "US stock market latest close S&P 500 Nasdaq",
+      "How did the S&P 500 and Nasdaq finish today?",
+      "S&P 500 Nasdaq composite closing changes December 30 2026"
+    ]
+  },
+  {
+    "id": "chip-drop",
+    "group": "News",
+    "target": "December 28 premarket selloff in both Micron and Sandisk. Reporting should connect them to a dated catalyst such as concerns over AI spending or demand. No exclusive cause required.",
+    "reference": "https://www.tipranks.com/news/chip-stocks-sandisk-micron-nvidia-and-amd-are-falling-in-premarket-on-december-28-heres-why",
+    "queries": [
+      "MU SNDK Monday premarket selloff this week",
+      "Why did Micron and Sandisk drop before the open on Monday?",
+      "December 28 2026 premarket selloff in memory stocks Micron and Sandisk reasons"
+    ]
+  },
+  {
+    "id": "fed",
+    "group": "News",
+    "target": "December 8-9 FOMC minutes published December 30, 2026. Rate increases and persistent inflation risk. Distinguish meeting-day statement from the minutes.",
+    "reference": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20261209.htm",
+    "queries": [
+      "latest Fed minutes inflation and rates",
+      "What did the Fed minutes released today say about rate hikes?",
+      "FOMC minutes released December 30 2026 inflation risks interest rate outlook"
+    ]
+  },
+  {
+    "id": "korea",
+    "group": "News",
+    "target": "December 30 Korea close: Samsung Electronics -2.76% and SK hynix -2.85%. Not full-year performance.",
+    "reference": "https://news.sbs.co.kr/amp/news.amp?news_id=N1008916943",
+    "queries": [
+      "SK Hynix Samsung Electronics last close KOSPI",
+      "How did Samsung and SK hynix trade on the last day of 2026 in Korea?",
+      "December 30 2026 KOSPI closing share moves Samsung Electronics SK hynix"
+    ]
+  },
+  {
+    "id": "cyber",
+    "group": "News",
+    "target": "December 30 cybersecurity rally (e.g. CRWD, OKTA or PANW) and reporting about the loss of Gemini model code. Exclude unrelated earnings or sector forecasts.",
+    "reference": "https://apnews.com/article/0251181728131a5f5d53b2f2fbecf9ad",
+    "queries": [
+      "cybersecurity stocks rally latest news CRWD PANW",
+      "Why were CrowdStrike and Palo Alto Networks up today?",
+      "December 30 2026 cybersecurity shares rallied CrowdStrike Okta Palo Alto Networks catalyst"
+    ]
+  },
+  {
+    "id": "nvda-close",
+    "group": "News",
+    "target": "NVIDIA December 30 close down about 2.5%. Need a dated close or daily return, not a live widget without a trading date.",
+    "reference": "https://apnews.com/article/0251181728131a5f5d53b2f2fbecf9ad",
+    "queries": [
+      "NVDA last close percent change",
+      "How much did Nvidia move by the close today?",
+      "NVDA stock closing percentage change December 30 2026"
+    ]
+  }
+]

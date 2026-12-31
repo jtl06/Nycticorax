@@ -25,8 +25,11 @@ from nycti.chat.research_evidence import (
 from nycti.llm.payloads import parse_json_object_payload
 from nycti.llm.types import LLMUsage, TextModel
 from nycti.tavily.models import TavilySearchResponse
+from nycti.web_search import search_web
 
 if TYPE_CHECKING:
+    import httpx
+
     from nycti.tavily.client import TavilyClient
 
 _T = TypeVar("_T")
@@ -205,9 +208,11 @@ class WebResearchService:
 
     def __init__(
         self, *, llm_client: TextModel, tavily_client: TavilyClient, config: DeepResearchConfig,
+        exa_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.tavily_client = tavily_client
+        self.exa_client = exa_client
         self.config = config
 
     async def research(
@@ -320,7 +325,8 @@ class WebResearchService:
         cfg = self.config
 
         async def run(_timeout: float) -> TavilySearchResponse:
-            return await self.tavily_client.search(query, max_results=cfg.max_results_per_query)
+            return await search_web(query, exa=self.exa_client, tavily=self.tavily_client,
+                                    max_results=cfg.max_results_per_query)
 
         status, error, response, latency = await _bounded(deadline, cfg.search_timeout_seconds, run)
         sources = normalize_sources(

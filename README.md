@@ -109,8 +109,12 @@ switching. Run one replica. Nycti does not make automatic backups.
 
 [.env.example](.env.example) lists the settings. Enable only what you need:
 
-- `TAVILY_API_KEY` enables search and URL extraction. Yahoo supplies market data;
-  `TWELVE_DATA_API_KEY` adds a second feed.
+- `EXA_API_KEY` enables Exa Auto for web search. Nycti shows the model up to
+  three results per query with 600-character snippets. `TAVILY_API_KEY` enables
+  fallback search when Exa is absent, fails or finds nothing usable, plus
+  image search, page extraction, alerts and deep research. With both keys,
+  deep research searches with Exa first and reads pages with Tavily.
+- Yahoo supplies market data; `TWELVE_DATA_API_KEY` adds a second feed.
 - `PROCEDURAL_MEMORY_ENABLED=true` opts into background discovery of shared
   methods. Only validated methods guide replies. Explicitly taught personal
   methods require memory opt-in and confirmation, not background discovery.

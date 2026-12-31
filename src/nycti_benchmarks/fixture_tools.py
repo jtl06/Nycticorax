@@ -501,6 +501,7 @@ def frozen_runtime(ledger: FixtureLedger, snapshots: Sequence[YahooMarketSnapsho
         settings=SimpleNamespace(openai_memory_model=_ECONOMY_MODEL),
         llm_client=outage,
         tavily_client=web,
+        exa_client=None,
         market_data_client=None if snapshots else FrozenMarketData(ledger),
         yahoo_finance_client=FrozenYahoo(ledger, snapshots),
         youtube_client=FrozenYouTube(ledger),

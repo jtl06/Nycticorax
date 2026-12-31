@@ -17,6 +17,7 @@ class TavilySearchResponse:
     query: str
     results: list[TavilySearchResult]
     images: list[str] | None = None
+    provider: str = "Tavily"
 
 
 @dataclass(frozen=True, slots=True)

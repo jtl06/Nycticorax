@@ -79,7 +79,7 @@ class ConfigValidationTests(unittest.TestCase):
             "openai_embedding_model": None, "openai_embedding_api_key": None, "openai_embedding_base_url": None,
             "twelve_data_api_key": None, "twelve_data_base_url": "https://api.twelvedata.com",
             "openai_base_url": None, "openai_fallback_api_key": None, "openai_fallback_base_url": None,
-            "openai_fallback_chat_model": None, "tavily_api_key": None, "tavily_search_depth": "basic",
+            "openai_fallback_chat_model": None, "exa_api_key": None, "tavily_api_key": None, "tavily_search_depth": "basic",
             "error_debug_channel_id": None, "discord_invocation_modes": ("mention_reply",),
             "discord_invocation_name": "Nycti", "persist_bad_bot_diagnostics": False,
             "reminder_poll_seconds": 60, "python_tool_enabled": True,
@@ -199,6 +199,7 @@ class ConfigValidationTests(unittest.TestCase):
             ("twelve data", {
                 "TWELVE_DATA_API_KEY": "twelve-key", "TWELVE_DATA_BASE_URL": "https://api.twelvedata.example.com",
             }, {"twelve_data_api_key": "twelve-key", "twelve_data_base_url": "https://api.twelvedata.example.com"}),
+            ("exa api key", {"EXA_API_KEY": "  example  "}, {"exa_api_key": "example"}),
             ("tavily api key", {"TAVILY_API_KEY": "tvly-test-key"}, {"tavily_api_key": "tvly-test-key"}),
             ("tavily search depth", {"TAVILY_SEARCH_DEPTH": "fast"}, {"tavily_search_depth": "fast"}),
         ))

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-31 - Web search
+- Nycti searches with Exa Auto first and reads longer snippets for context, including earnings figures and guidance.
+- Tavily backs up searches and still handles image search, page extraction and page alerts.
+
 ## 2026-12-30 - Sonnet memory
 - Sonnet 5.6 Medium now picks and consolidates opted-in memories. Chat and embeddings stay on their existing models. Memory and chat share one Claude spending limit.
 

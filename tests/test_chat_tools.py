@@ -737,7 +737,7 @@ class ChatToolExecutorWebSearchTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_search_status_comes_from_provider_data_not_formatted_blocks(self):
-        with patch("nycti.chat.tools.content.format_tavily_search_message", return_value="Alternate layout"):
+        with patch("nycti.chat.tools.content.format_search_message", return_value="Alternate layout"):
             result = await self._search(_FakeTavilyClient(), '{"query":"test"}')
         self.assertEqual("ok", result.status)
         self.assertEqual("Alternate layout", result.content)

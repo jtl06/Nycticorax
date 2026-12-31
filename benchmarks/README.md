@@ -273,6 +273,7 @@ it cannot measure a change to the model, data feeds, prompt or tool code.
 
 These are records under the scoring rules and revisions shown, not current claims.
 
+- [December 31: Exa Auto vs Tavily Basic and forced-live search](results/2026-12-31-search/results.md)
 - [December 29: Sol, Sonnet and Luna on memory extraction and recall](results/2026-12-29-memory-models/results.md)
 - [December 27: blind review of saved replies and offline simulations](results/2026-12-27-offline-discord/results.md)
 - [December 19: Fable Standard watchlist scope and short replies, five turns and retests](results/2026-12-19-fable-scope/results.md)

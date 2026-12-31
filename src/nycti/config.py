@@ -92,6 +92,7 @@ class Settings:
     openai_embedding_base_url: str | None = None
     twelve_data_api_key: str | None = None
     twelve_data_base_url: str = "https://api.twelvedata.com"
+    exa_api_key: str | None = None
     tavily_api_key: str | None = None
     tavily_search_depth: str = _env("basic", choices=("ultra-fast", "fast", "basic", "advanced"))
     discord_guild_id: int | None = _env(None, parse=int)

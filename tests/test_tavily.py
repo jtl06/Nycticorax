@@ -6,7 +6,7 @@ from nycti.tavily.client import TAVILY_EXTRACT_URL, TAVILY_SEARCH_URL, TavilyCli
 from nycti.tavily.formatting import (
     format_tavily_extract_message,
     format_tavily_image_search_message,
-    format_tavily_search_message,
+    format_search_message,
 )
 from nycti.tavily.models import (
     TavilyAPIKeyMissingError,
@@ -26,17 +26,18 @@ class TavilyFormattingTests(unittest.TestCase):
     def test_search_preserves_the_complete_discovery_link_only(self):
         def snippet(content):
             hit = TavilySearchResult("Archive", _ARTICLE, content)
-            return format_tavily_search_message(TavilySearchResponse("release", [hit])).splitlines()[-1]
+            return format_search_message(TavilySearchResponse("release", [hit])).splitlines()[-1]
 
-        url = "https://example.com/news/" + "long-title-" * 13 + "current-report?id=312"
+        url = "https://example.com/news/" + "long-title-" * 51 + "current-report?id=312"
         linked = f"[New quarterly release]({url})"
         self.assertEqual(linked, snippet(linked))
         self.assertEqual(linked + " ...", snippet(linked + " unrelated stale text" * 200))
         self.assertIn(url, snippet("Notice: " + url + " more"))
-        boundary = "https://example.com/filing".ljust(177, "a")
+        boundary = "https://example.com/filing".ljust(597, "a")
         self.assertEqual(boundary + " ...", snippet(boundary + " stale excerpt"))
-        self.assertEqual("x" * 177 + "...", snippet("x" * 400))
-        for target in ("https://example.com/broken-...", "https://example.com/" + "x" * 500):
+        self.assertEqual("x" * 600, snippet("x" * 600))
+        self.assertEqual("x" * 597 + "...", snippet("x" * 900))
+        for target in ("https://example.com/broken-...", "https://example.com/" + "x" * 900):
             self.assertNotIn("https://", snippet("[New notice](" + target + ")"))
         self.assertNotIn("https://", snippet("[New notice](https://example.com/broken"))
 
@@ -44,13 +45,13 @@ class TavilyFormattingTests(unittest.TestCase):
         cases = (
             (
                 "empty search",
-                format_tavily_search_message,
+                format_search_message,
                 TavilySearchResponse(query="test", results=[]),
                 ("No web results found",),
             ),
             (
                 "search title url snippet",
-                format_tavily_search_message,
+                format_search_message,
                 TavilySearchResponse(
                     query="apple earnings",
                     results=[

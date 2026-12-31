@@ -12,11 +12,12 @@ from nycti.chat.tools.market_page_client import render_market_observation
 from nycti.python_sandbox import PythonSandboxError, run_python_sandbox
 from nycti.tavily.formatting import (
     format_search_fallback,
+    format_search_message,
     format_tavily_extract_message,
     format_tavily_image_search_message,
-    format_tavily_search_message,
 )
 from nycti.tavily.models import TavilyAPIKeyMissingError, TavilyDataError, TavilyHTTPError
+from nycti.web_search import SearchUnavailable, search_web
 from nycti.youtube import (
     YouTubeTranscriptDataError,
     YouTubeTranscriptDisabledError,
@@ -178,12 +179,14 @@ async def web_search(runtime, payload: WebSearchToolArguments, context: RequestS
                 repeated += 1
                 return read.result
             try:
-                response = await runtime.tavily_client.search(query=query, max_results=5, **options)
-            except _TAVILY_ERRORS as exc:
-                return _tavily_failure("Web search", query, exc)
+                response = await search_web(query, exa=runtime.exa_client, tavily=runtime.tavily_client,
+                                            max_results=5, **options)
+            except SearchUnavailable:
+                return ToolExecutionResult("Web search failed for this query.", ToolStatus.ERROR)
             result = ToolExecutionResult(
-                format_tavily_search_message(response, max_items=3),
+                format_search_message(response, max_items=3),
                 ToolStatus.OK if response.results else ToolStatus.EMPTY,
+                {"web_search_provider": response.provider.lower()},
                 provenance=tuple(item.url for item in response.results[:3]),
                 fallback_reply=format_search_fallback(response),
             )
@@ -197,11 +200,13 @@ async def web_search(runtime, payload: WebSearchToolArguments, context: RequestS
 
     results = await asyncio.gather(*(search_one(query) for query in queries))
     statuses = {r.status for r in results}
+    providers = {str(r.metrics["web_search_provider"]) for r in results if "web_search_provider" in r.metrics}
     status = next(status for status in (ToolStatus.OK, ToolStatus.EMPTY, ToolStatus.ERROR) if status in statuses)
     return ToolExecutionResult(
         "\n\n".join(r.content for r in results), status,
         {"web_search_query_count": len(queries) - reused, "web_search_reused_count": reused,
          "web_search_all_repeated": int(repeated == len(queries)),
+         "web_search_provider": ",".join(sorted(providers)) or "none",
          **{f"web_search_{key}": value for key, value in options.items()}},
         provenance=tuple(dict.fromkeys(url for r in results for url in r.provenance)),
         fallback_reply=next((r.fallback_reply for r in results if r.fallback_reply), ""),
@@ -315,7 +320,8 @@ TOOLS = (
             "queries for regional research and translate the results. Extract a discovered page only for missing or "
             "conflicting evidence."
         ),
-        handler=web_search, metric="web_search", counter="query_count", available=_tavily, read_only=True,
+        handler=web_search, metric="web_search", counter="query_count", read_only=True,
+        available=lambda r, s: r.exa_client is not None or _tavily(r, s),
         timeout_seconds=15,
         fallback="If search fails, say fresh web lookup failed and avoid guessing current facts.",
     ),
